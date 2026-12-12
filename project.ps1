@@ -1,5 +1,5 @@
 # 開発用コマンドの入口。キャッシュや一時ファイルの出力先をすべて techo-app の中にしてから実行する。
-# Node.js と Git は新しくインストールせず、パソコンにすでにあるもの（OpenAI Codex の Node.js、GitHub Desktop の Git）を使う。
+# Node.js は新しくインストールせず、パソコンにすでにあるもの（OpenAI Codex の Node.js）を使う。Git は Git for Windows を使う。
 #   .\project.ps1 install          依存パッケージの導入
 #   .\project.ps1 test             単体テスト（Vitest）
 #   .\project.ps1 build            src/ から dist/（PWA版）を作る
@@ -17,10 +17,10 @@ Set-Location -LiteralPath $PSScriptRoot
 $projectRoot = (Get-Location).Path
 
 if ($Task -eq 'git') {
-  $git = Get-ChildItem "$env:LOCALAPPDATA\GitHubDesktop\app-*\resources\app\git\cmd\git.exe" -ErrorAction SilentlyContinue |
-    Sort-Object { [version]($_.FullName -replace '^.*\\app-([\d.]+)\\.*$', '$1') } | Select-Object -Last 1
-  if (-not $git) { throw 'GitHub Desktop の Git が見つかりません。' }
-  & $git.FullName -C $projectRoot @Rest
+  $git = (Get-Command git.exe -ErrorAction SilentlyContinue).Source
+  if (-not $git -and (Test-Path "$env:ProgramFiles\Git\cmd\git.exe")) { $git = "$env:ProgramFiles\Git\cmd\git.exe" }
+  if (-not $git) { throw 'Git for Windows が見つかりません。' }
+  & $git -C $projectRoot @Rest
   exit $LASTEXITCODE
 }
 
