@@ -3,6 +3,9 @@ import {
   FIXED_TABS, TRASH_TTL, addItem, canIndent, clearDone, commitItem, createUserTab, deleteItem, deleteTab, indentItem, initialData, insertAfter,
   moveChild, moveParent, moveTab, neighborTab, outdentItem, pendingCount, purgeTrash, renameTab, restoreTab, setActive, setItemText, tabTitle,
   toggleItem, validateData, type Data, type ListItem, type ListTab,
+  allOccurrences, changeRule, commitDailyItem, dailyItemsOn, dailyPendingCount, dateLabel, deleteDailyItem, deleteRule, finishRule,
+  isDailyChecked, moveDailyItem, newDailyItem, newRule, nthWeekday, occurrencesOf, recDueCount, ruleText, setDailyCheck, setDailyName,
+  setRuleName, toggleOccurrence,
 } from './model';
 
 const P = (id: string, text: string, children: ListItem['children'] = [], done = false): ListItem => ({ id, text, done, children });
@@ -96,6 +99,88 @@ describe('ユーザータブ', () => {
   it('検証で、親項目の子の一覧がなければ空にそろえる', () => {
     const data = validateData({ version: 1, tabs: [{ id: 'l', type: 'list', title: 'x', todo: [{ id: 'a', text: 'a', done: false }], done: [] }], activeId: 'l', trash: [] });
     expect((data.tabs[0] as ListTab).todo[0].children).toEqual([]);
+  });
+});
+
+describe('毎日タブ', () => {
+  const named = (data: Data, id: string, name: string, today: string) => commitDailyItem(newDailyItem(data, id, today), id, name, '', today);
+  it('段階2までの（毎日・定期のない）データは、空の毎日・定期で読み込む', () => {
+    const data = validateData({ version: 1, tabs: [], activeId: 'calendar', trash: [] });
+    expect(data.daily).toEqual({ items: [], checks: {} });
+    expect(data.recurring).toEqual({ rules: [], checks: {} });
+    expect(() => validateData({ ...initialData(), daily: { items: 'x', checks: {} } })).toThrow();
+  });
+  it('オンにした記録は日ごと。日付が変わると記録のない新しい日になる。件数は今日まだオンにしていない数', () => {
+    let data = named(named(initialData(), 'a', '体操', '2026-12-10'), 'b', '日記', '2026-12-10');
+    data = setDailyCheck(data, '2026-12-10', 'a', true);
+    expect(dailyPendingCount(data, '2026-12-10')).toBe(1);
+    expect(dailyPendingCount(data, '2026-12-11')).toBe(2);
+    expect(isDailyChecked(data, '2026-12-11', 'a')).toBe(false);
+  });
+  it('削除した項目は今日から消え、昨日までの履歴には残る。今日追加した項目は完全に消す', () => {
+    let data = named(initialData(), 'a', '体操', '2026-12-10');
+    data = setDailyCheck(data, '2026-12-10', 'a', true);
+    data = deleteDailyItem(data, 'a', '2026-12-12');
+    expect(dailyItemsOn(data, '2026-12-11').map(i => i.id)).toEqual(['a']);
+    expect(dailyItemsOn(data, '2026-12-12')).toEqual([]);
+    data = deleteDailyItem(named(data, 'b', 'x', '2026-12-12'), 'b', '2026-12-12');
+    expect(data.daily.items.map(i => i.id)).toEqual(['a']);
+  });
+  it('入力中に空にしても元の名前のまま。空で確定すると削除、改行は空白', () => {
+    let data = named(initialData(), 'a', '体操', '2026-12-10');
+    data = setDailyName(data, 'a', '', '体操');
+    expect(data.daily.items[0].name).toBe('体操');
+    expect(commitDailyItem(data, 'a', '朝の\n体操', '体操', '2026-12-12').daily.items[0].name).toBe('朝の 体操');
+    expect(commitDailyItem(data, 'a', ' ', '体操', '2026-12-12').daily.items[0].deleted).toBe('2026-12-12');
+    expect(commitDailyItem(newDailyItem(initialData(), 'n', '2026-12-12'), 'n', '', '', '2026-12-12').daily.items).toEqual([]);
+  });
+  it('並び替えは今ある項目だけで、削除済みの項目の位置は変えない', () => {
+    let data = named(named(named(initialData(), 'a', 'A', '2026-12-01'), 'b', 'B', '2026-12-01'), 'c', 'C', '2026-12-01');
+    data = deleteDailyItem(data, 'b', '2026-12-05');
+    data = moveDailyItem(data, 1, 0);
+    expect(data.daily.items.map(i => i.id)).toEqual(['c', 'b', 'a']);
+  });
+});
+
+describe('定期タブ', () => {
+  it('第n○曜日と最終○曜日', () => {
+    expect(nthWeekday(2026, 12, 2, 2)).toBe(8);    // 2026年12月 第2火曜
+    expect(nthWeekday(2026, 12, 5, 4)).toBe(31);   // 最終木曜
+    expect(nthWeekday(2026, 2, 1, 0)).toBe(1);     // 2026年2月1日は日曜
+    expect(ruleText({ from: '2026-01-01', months: [3, 6, 9, 12], week: 5, dow: 0 })).toBe('3・6・9・12月 最終日曜');
+    expect(dateLabel('2026-12-08', '2026-12-13')).toBe('12/8(火)');
+    expect(dateLabel('2025-12-09', '2026-12-13')).toBe('2025/12/9(火)');
+  });
+  it('予定日は登録日から今年の12月31日まで。名前のない（登録中の）項目は出さない', () => {
+    let data = setRuleName(newRule(initialData(), 'r', '2026-10-01'), 'r', '槽洗浄');
+    data = changeRule(data, 'r', { week: 2, dow: 2 }, '2026-10-01'); // 登録した日の変更は書き換え
+    expect(data.recurring.rules[0].history).toHaveLength(1);
+    expect(occurrencesOf(data.recurring.rules[0], '2026-12-13')).toEqual(['2026-10-13', '2026-11-10', '2026-12-08']);
+    expect(allOccurrences(newRule(data, 'x', '2026-10-01'), '2026-12-13')).toHaveLength(3);
+  });
+  it('件数は今日以前でまだチェックしていない予定の数。チェックしても並びは変わらない', () => {
+    let data = setRuleName(changeRule(newRule(initialData(), 'r', '2026-10-01'), 'r', { week: 2, dow: 2 }, '2026-10-01'), 'r', '槽洗浄');
+    expect(recDueCount(data, '2026-12-13')).toBe(3);
+    data = toggleOccurrence(data, 'r|2026-11-10');
+    expect(recDueCount(data, '2026-12-13')).toBe(2);
+    expect(allOccurrences(data, '2026-12-13').map(o => o.date)).toEqual(['2026-10-13', '2026-11-10', '2026-12-08']);
+  });
+  it('ルールを変えると、今日より前の予定はチェック済みにし、今日からは新しいルール（履歴を残す）', () => {
+    let data = setRuleName(changeRule(newRule(initialData(), 'r', '2026-10-01'), 'r', { week: 2, dow: 2 }, '2026-10-01'), 'r', '槽洗浄');
+    data = changeRule(data, 'r', { months: [12] }, '2026-11-20');
+    const rule = data.recurring.rules[0];
+    expect(rule.history.map(e => e.from)).toEqual(['2026-10-01', '2026-11-20']);
+    expect(occurrencesOf(rule, '2026-12-13')).toEqual(['2026-10-13', '2026-11-10', '2026-12-08']);
+    expect(data.recurring.checks).toEqual({ 'r|2026-10-13': true, 'r|2026-11-10': true });
+    expect(changeRule(data, 'r', { months: [12] }, '2026-11-21')).toBe(data); // 同じルールなら何もしない
+  });
+  it('名前を入れずに戻ると、新しい項目は登録しない。今ある項目は元の名前に戻す。削除するとチェックも消す', () => {
+    expect(finishRule(newRule(initialData(), 'r', '2026-12-01'), 'r', true, '').recurring.rules).toEqual([]);
+    let data = setRuleName(newRule(initialData(), 'r', '2026-12-01'), 'r', '槽洗浄');
+    data = finishRule(setRuleName(data, 'r', ' '), 'r', false, '槽洗浄');
+    expect(data.recurring.rules[0].name).toBe('槽洗浄');
+    data = deleteRule(toggleOccurrence(data, 'r|2026-12-06'), 'r');
+    expect(data.recurring).toEqual({ rules: [], checks: {} });
   });
 });
 

@@ -4,6 +4,9 @@ import {
   addItem, canIndent, clearDone, commitItem, createId, createUserTab, deleteItem, deleteTab, doneCount, findItem, indentItem, insertAfter,
   isUserTab, moveChild, moveParent, moveTab, neighborTab, outdentItem, pendingCount, purgeTrash, renameTab, restoreTab, setActive, setItemText,
   tabTitle, toggleItem, updateUserTab, TRASH_TTL, TYPE_LABEL,
+  ALL_MONTHS, DOW, MONTH_PRESETS, WEEK_LABEL, allOccurrences, changeRule, cleanText, commitDailyItem, curRule, dailyDoneCount, dailyFirstDay,
+  dailyItemsOn, dailyPendingCount, dateLabel, daysBefore, deleteDailyItem, deleteRule, isDailyChecked, moveDailyItem, moveRule, newDailyItem,
+  newRule, occKey, occurrencesOf, recDueCount, ruleText, sameSet, setDailyCheck, setDailyName, setRuleName, finishRule, todayKey, toggleOccurrence,
   type Data, type ListChild, type ListTab, type MemoTab, type Tab, type TrashEntry, type UserTab, type UserTabType,
 } from './model';
 import { loadData, openAppDatabase, persistData, requestPersistence, type AppDatabase } from './storage';
@@ -35,6 +38,8 @@ const ICON = {
   agenda: 'M3 14h4v-4H3v4zm0 5h4v-4H3v4zM3 9h4V5H3v4zm5 5h13v-4H8v4zm0 5h13v-4H8v4zM8 5v4h13V5H8z',
   daily: 'M17 7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h10c2.76 0 5-2.24 5-5s-2.24-5-5-5zm0 8c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3z',
   recurring: 'M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z',
+  edit: 'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z',
+  back: 'M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z',
 } as const;
 type IconName = keyof typeof ICON;
 function Icon({ name, size = 24 }: { name: IconName; size?: number }) {
@@ -257,9 +262,15 @@ function PopupMenu({ popup, onClose }: { popup: PopupState; onClose: () => void 
 }
 
 /* ---------- タブ列 ---------- */
-const badgeCount = (tab: Tab) => tab.type === 'list' ? pendingCount(tab) : 0;
+/** 件数バッジ（リスト：未完了の数、毎日：今日まだオンにしていない数、定期：今日以前でまだチェックしていない数）。 */
+function badgeCount(tab: Tab, data: Data, today: string): number {
+  if (tab.type === 'list') return pendingCount(tab);
+  if (tab.type === 'daily') return dailyPendingCount(data, today);
+  if (tab.type === 'recurring') return recDueCount(data, today);
+  return 0;
+}
 
-function TabBar({ tabs, activeId, onSelect, onMenu }: { tabs: Tab[]; activeId: string; onSelect: (id: string) => void; onMenu: () => void }) {
+function TabBar({ tabs, activeId, onSelect, onMenu, badge }: { tabs: Tab[]; activeId: string; onSelect: (id: string) => void; onMenu: () => void; badge: (tab: Tab) => number }) {
   const scroller = useRef<HTMLDivElement>(null), anim = useRef(0), first = useRef(true);
   // 選んだタブをタブ列の中央に持ってくる（左右に余白があるので、端のタブも中央に来る）。
   useLayoutEffect(() => {
@@ -282,10 +293,10 @@ function TabBar({ tabs, activeId, onSelect, onMenu }: { tabs: Tab[]; activeId: s
   return <nav className="tabbar" aria-label="タブ" onContextMenu={e => e.preventDefault()}>
     <div ref={scroller} className="tabs" role="tablist" onTouchStart={() => cancelAnimationFrame(anim.current)}>
       {tabs.map(tab => {
-        const n = badgeCount(tab);
+        const n = badge(tab);
         return <button key={tab.id} type="button" role="tab" aria-selected={tab.id === activeId} className={`tab${tab.id === activeId ? ' active' : ''}`} data-id={tab.id} onClick={() => onSelect(tab.id)}>
           <span className="tab-label">{tabTitle(tab)}</span>
-          {n > 0 && <span className="badge" aria-label={`未完了${n}件`}>{n}</span>}
+          {n > 0 && <span className="badge" aria-label={`${n}件`}>{n}</span>}
         </button>;
       })}
     </div>
@@ -455,8 +466,290 @@ function ListView({ tab, preview, doneOpen, onToggleDone, change, latest, openPo
   </div>;
 }
 
+/* ---------- 毎日タブ ---------- */
+/** 毎日の1行（行のどこを押してもオン・オフが切り替わる）。メイン画面と履歴で共通。 */
+function DailyRow({ name, on, onToggle }: { name: string; on: boolean; onToggle?: () => void }) {
+  return <div className={`row daily-row${on ? ' on' : ''}`} role="switch" aria-checked={on} aria-label={name} onClick={onToggle}>
+    <div className="row-main"><div className="text">{name}</div><div className="switch"><div className="knob" /></div></div>
+  </div>;
+}
+
+function DailyView({ data, today, preview, update }: { data: Data; today: string; preview: boolean; update: (fn: (d: Data) => Data) => void }) {
+  const items = dailyItemsOn(data, today);
+  return <>
+    <div className="daily-today">{dateLabel(today, today)}</div>
+    {items.length
+      ? <div className="card">{items.map(it => <DailyRow key={it.id} name={it.name} on={isDailyChecked(data, today, it.id)}
+        onToggle={preview ? undefined : () => update(d => setDailyCheck(d, today, it.id, !isDailyChecked(d, today, it.id)))} />)}</div>
+      : <div className="rec-empty">右上の編集ボタンから項目を追加</div>}
+  </>;
+}
+
+/* ---------- 定期タブ ---------- */
+function CheckMark() { return <><div className="ring" /><Icon name="check" /></>; }
+
+function RecurringView({ data, today, preview, update, scrollKey }: { data: Data; today: string; preview: boolean; update: (fn: (d: Data) => Data) => void; scrollKey: number }) {
+  const root = useRef<HTMLDivElement>(null);
+  const occ = allOccurrences(data, today);
+  // 直近の未実行の予定が、タブ列のすぐ下に来るようにスクロールする（隣のタブとして見せるときも同じ位置）
+  useLayoutEffect(() => {
+    const el = root.current, target = el?.querySelector<HTMLElement>('.rec-row:not(.done)');
+    if (!el || !target) return;
+    const label = el.querySelector<HTMLElement>(`.rec-date[data-date="${target.dataset.date}"]`) ?? target;
+    const peek = el.closest<HTMLElement>('.peek');
+    if (peek) peek.scrollTop = Math.max(0, label.getBoundingClientRect().top - peek.getBoundingClientRect().top + peek.scrollTop - 4);
+    else window.scrollTo(0, Math.max(0, label.getBoundingClientRect().top + window.scrollY - tabbarBottom() - 4));
+  }, [scrollKey]);
+  if (!occ.length) {
+    return <div className="rec-empty">{data.recurring.rules.some(r => r.name) ? '今年の予定はありません' : 'タイトル右の編集ボタンから、定期的な予定を登録できます'}</div>;
+  }
+  const days: { date: string; list: typeof occ }[] = [];
+  for (const o of occ) {
+    if (days.at(-1)?.date !== o.date) days.push({ date: o.date, list: [] });
+    days.at(-1)!.list.push(o);
+  }
+  return <div ref={root} className="rec-list">
+    {days.map(day => <section key={day.date}>
+      <div className={`rec-date${day.date === today ? ' today' : ''}`} data-date={day.date}>{dateLabel(day.date, today)}</div>
+      <div className="card rec-day">{day.list.map(o => {
+        const done = !!data.recurring.checks[o.key];
+        return <div key={o.key} className={`row rec-row${done ? ' done' : ''}${!done && o.date < today ? ' overdue' : ''}`} data-date={o.date}>
+          <div className="row-main">
+            <div className="check" role="checkbox" aria-checked={done} aria-label={`${o.rule.name}（${dateLabel(o.date, today)}）`}
+              onClick={preview ? undefined : () => update(d => toggleOccurrence(d, o.key))}><CheckMark /></div>
+            <div className="text">{o.rule.name}</div>
+          </div>
+        </div>;
+      })}</div>
+    </section>)}
+    <div className="rec-spacer" />
+  </div>;
+}
+
+/* ---------- 全画面の画面（編集画面・詳細画面）。タブ列の下に出し、戻る操作で閉じる ---------- */
+function Screen({ title, onBack, children }: { title: string; onBack: () => void; children: ReactNode }) {
+  useBackLayer(true, onBack);
+  const [top] = useState(tabbarBottom);
+  const [shown, setShown] = useState(false);
+  useEffect(() => { const id = requestAnimationFrame(() => requestAnimationFrame(() => setShown(true))); return () => cancelAnimationFrame(id); }, []);
+  return <div className={`screen${shown ? ' show' : ''}`} style={{ top }} role="dialog" aria-label={title}
+    onContextMenu={e => { if (!(e.target as Element).closest('textarea')) e.preventDefault(); }}>
+    <div className="screen-head">
+      <button type="button" className="icon-btn" aria-label="戻る" onClick={requestBack}><Icon name="back" /></button>
+      <div className="screen-title">{title}</div>
+    </div>
+    {children}
+  </div>;
+}
+
+/** 毎日の編集画面（［項目］と［履歴］）。 */
+const HISTORY_CHUNK = 60; // 履歴は下にスクロールするたびに、この日数ずつ描き足す
+function DailyEditor({ data, today, update, latest, openPopup, onBack }: {
+  data: Data; today: string; update: (fn: (d: Data) => Data, immediate?: boolean) => void; latest: () => Data; openPopup: (p: PopupState) => void; onBack: () => void;
+}) {
+  const [mode, setMode] = useState<'items' | 'history'>('items');
+  const [editId, setEditId] = useState<string | null>(null);
+  const [pressed, setPressed] = useState<string | null>(null);
+  const [shownDays, setShownDays] = useState(HISTORY_CHUNK);
+  const session = useRef<{ id: string; orig: string; text: string } | null>(null);
+  const body = useRef<HTMLDivElement>(null), list = useRef<HTMLDivElement>(null);
+  const todayRef = useRef(today);
+  todayRef.current = today;
+
+  /** 入力を確定する。空なら項目を削除する（リストと同じ）。 */
+  const commit = () => {
+    const s = session.current;
+    if (!s) return;
+    session.current = null;
+    update(d => commitDailyItem(d, s.id, s.text, s.orig, todayRef.current));
+  };
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+  useEffect(() => () => commitRef.current(), []); // 画面を閉じたら確定する
+  const begin = (id: string, orig: string) => { session.current = { id, orig, text: orig }; setEditId(id); };
+  const startEdit = (id: string) => {
+    if (session.current?.id === id) return;
+    commit();
+    const it = latest().daily.items.find(x => x.id === id && !x.deleted);
+    if (it) begin(id, it.name); else setEditId(null);
+  };
+  const endEdit = (id: string) => { if (session.current?.id !== id) return; commit(); setEditId(null); };
+  const add = () => {
+    commit();
+    const id = createId();
+    update(d => newDailyItem(d, id, today));
+    begin(id, '');
+    requestAnimationFrame(() => list.current?.querySelector(`.row[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' }));
+  };
+  /** 改行で確定し、すぐ下に次の項目を作る。 */
+  const enter = (id: string, ta: HTMLTextAreaElement) => {
+    const s = session.current;
+    if (!s || s.id !== id) return;
+    const name = cleanText(s.text);
+    if (!name) { ta.blur(); return; }
+    session.current = null;
+    const nid = createId();
+    update(d => newDailyItem(setDailyName(d, id, name, s.orig), nid, today, id));
+    begin(nid, '');
+  };
+  const startDrag = (id: string, y: number): Sorter | null => {
+    const rows = [...list.current!.querySelectorAll<HTMLElement>('.row')];
+    const index = rows.findIndex(r => r.dataset.id === id), box = body.current!;
+    if (index < 0) return null;
+    return createSorter({
+      groups: rows.map(r => [r]), index, clientY: y, scroller: box,
+      edges: () => { const b = box.getBoundingClientRect(); return { top: b.top, bottom: b.bottom }; },
+      onDrop: (a, b) => update(d => moveDailyItem(d, a, b)),
+    });
+  };
+  const openMenu = (id: string, x: number, y: number) => {
+    setPressed(id);
+    openPopup({ items: [{ label: '削除', danger: true, run: () => update(d => deleteDailyItem(d, id, todayRef.current)) }], x, y, onClose: () => setPressed(null) });
+  };
+  const switchMode = (m: 'items' | 'history') => {
+    blurActive();
+    setMode(m);
+    if (body.current) body.current.scrollTop = 0;
+  };
+
+  const items = data.daily.items.filter(x => !x.deleted);
+  const first = dailyFirstDay(data);
+  const days: string[] = [];
+  if (mode === 'history' && first) for (let i = 0; i < shownDays; i++) { const d = daysBefore(today, i); if (d < first) break; days.push(d); }
+  return <Screen title="毎日の編集" onBack={onBack}>
+    <div className="segments" role="tablist">
+      <button type="button" role="tab" aria-selected={mode === 'items'} className={mode === 'items' ? 'on' : ''} onClick={() => switchMode('items')}>項目</button>
+      <button type="button" role="tab" aria-selected={mode === 'history'} className={mode === 'history' ? 'on' : ''} onClick={() => switchMode('history')}>履歴</button>
+    </div>
+    <div ref={body} className="screen-body" onScroll={e => {
+      const b = e.currentTarget;
+      if (mode === 'history' && b.scrollTop + b.clientHeight > b.scrollHeight - 1000 && first && daysBefore(today, shownDays) >= first) setShownDays(n => n + HISTORY_CHUNK);
+    }}>
+      {mode === 'items' ? <>
+        {items.length > 0 && <div ref={list} className="card">{items.map(it => <div key={it.id} className={`row daily-item${pressed === it.id ? ' pressed' : ''}`} data-id={it.id}>
+          <div className="row-main">
+            {editId === it.id
+              ? <EditBox className="text" value={it.name} label="項目" enterKeyHint="next"
+                onText={text => { const s = session.current; if (s?.id === it.id) { s.text = text; update(d => setDailyName(d, it.id, text, s.orig), false); } }}
+                onEnter={ta => enter(it.id, ta)} onDone={() => endEdit(it.id)} />
+              : <div className="text" data-keep onClick={() => startEdit(it.id)}
+                onPointerDown={e => startPress(e, e.currentTarget.closest<HTMLElement>('.row')!, y => { openMenu(it.id, press?.x ?? e.clientX, y); return 'menu'; })}>{it.name}</div>}
+            <div className="handle" aria-label="長押しで並び替え" onPointerDown={e => startPress(e, e.currentTarget.closest<HTMLElement>('.row')!, y => startDrag(it.id, y))}><Icon name="handle" /></div>
+          </div>
+        </div>)}</div>}
+        {items.length === 0 && <div className="rec-empty">右下の＋ボタンで、毎日やることを追加します</div>}
+      </> : <>
+        {!first && <div className="rec-empty">項目を追加すると、ここに毎日の結果が並びます</div>}
+        {days.map((date, i) => {
+          const dayItems = dailyItemsOn(data, date);
+          return <section key={date} className="daily-day">
+            <div className={`rec-date${i === 0 ? ' today' : ''}`}><span>{dateLabel(date, today)}</span><span className="daily-count">{dailyDoneCount(data, date)}/{dayItems.length}</span></div>
+            {dayItems.length > 0 && <div className="card">{dayItems.map(it => <DailyRow key={it.id} name={it.name} on={isDailyChecked(data, date, it.id)}
+              onToggle={() => update(d => setDailyCheck(d, date, it.id, !isDailyChecked(d, date, it.id)))} />)}</div>}
+          </section>;
+        })}
+      </>}
+    </div>
+    {mode === 'items' && <button type="button" className="fab" data-keep aria-label="項目を追加" onClick={add}><Icon name="add" size={28} /></button>}
+  </Screen>;
+}
+
+/** 定期の編集画面（登録した項目の一覧）。 */
+function RecEditor({ data, update, openPopup, onOpen, onNew, onBack }: {
+  data: Data; update: (fn: (d: Data) => Data) => void; openPopup: (p: PopupState) => void;
+  onOpen: (id: string) => void; onNew: () => void; onBack: () => void;
+}) {
+  const [pressed, setPressed] = useState<string | null>(null);
+  const body = useRef<HTMLDivElement>(null), list = useRef<HTMLDivElement>(null);
+  const rules = data.recurring.rules.filter(r => r.name);
+  const startDrag = (id: string, y: number): Sorter | null => {
+    const rows = [...list.current!.querySelectorAll<HTMLElement>('.rule-row')];
+    const index = rows.findIndex(r => r.dataset.id === id), box = body.current!;
+    if (index < 0) return null;
+    return createSorter({
+      groups: rows.map(r => [r]), index, clientY: y, scroller: box,
+      edges: () => { const b = box.getBoundingClientRect(); return { top: b.top, bottom: b.bottom }; },
+      onDrop: (a, b) => update(d => moveRule(d, a, b)),
+    });
+  };
+  return <Screen title="定期の編集" onBack={onBack}>
+    <div ref={body} className="screen-body">
+      {rules.length > 0
+        ? <div ref={list} className="card rule-card">{rules.map(r => <div key={r.id} className={`row rule-row${pressed === r.id ? ' pressed' : ''}`} data-id={r.id}>
+          <div className="row-main">
+            <div className="rule-text" role="button" onClick={() => onOpen(r.id)}
+              onPointerDown={e => startPress(e, e.currentTarget.closest<HTMLElement>('.row')!, y => {
+                setPressed(r.id);
+                openPopup({ items: [{ label: '削除', danger: true, run: () => update(d => deleteRule(d, r.id)) }], x: press?.x ?? e.clientX, y, onClose: () => setPressed(null) });
+                return 'menu';
+              })}>
+              <div className="rule-name">{r.name}</div>
+              <div className="rule-desc">{ruleText(curRule(r))}</div>
+            </div>
+            <div className="handle" aria-label="長押しで並び替え" onPointerDown={e => startPress(e, e.currentTarget.closest<HTMLElement>('.row')!, y => startDrag(r.id, y))}><Icon name="handle" /></div>
+          </div>
+        </div>)}</div>
+        : <div className="rec-empty">右下の＋ボタンで、定期的な予定を登録します</div>}
+    </div>
+    <button type="button" className="fab" aria-label="予定を追加" onClick={onNew}><Icon name="add" size={28} /></button>
+  </Screen>;
+}
+
+/** 定期の詳細画面（登録・変更）：項目名・ルールと、その項目の予定日の一覧。 */
+function RuleDetail({ data, today, ruleId, isNew, update, onBack }: {
+  data: Data; today: string; ruleId: string; isNew: boolean; update: (fn: (d: Data) => Data, immediate?: boolean) => void; onBack: () => void;
+}) {
+  const nameRef = useRef<HTMLTextAreaElement>(null);
+  const rule = data.recurring.rules.find(r => r.id === ruleId);
+  useLayoutEffect(() => {
+    const ta = nameRef.current;
+    if (!ta) return;
+    autoGrow(ta);
+    if (isNew) ta.focus();
+    return listenEnter(ta, () => ta.blur());
+  }, []);
+  const title = isNew ? '予定の登録' : '予定の詳細';
+  if (!rule) return <Screen title={title} onBack={onBack}><div className="screen-body" /></Screen>;
+  const e = curRule(rule);
+  const change = (patch: Parameters<typeof changeRule>[2]) => update(d => changeRule(d, ruleId, patch, today));
+  const chip = (label: string, on: boolean, onClick: () => void) => <button key={label} type="button" className={`chip${on ? ' on' : ''}`} aria-pressed={on} onClick={onClick}>{label}</button>;
+  const dates = occurrencesOf(rule, today);
+  return <Screen title={title} onBack={onBack}>
+    <div className="screen-body">
+      <div className="field">
+        <div className="field-label">項目名</div>
+        <textarea ref={nameRef} className="field-input" rows={1} enterKeyHint="done" placeholder="項目名（例：洗濯機の槽洗浄）" aria-label="項目名" defaultValue={rule.name}
+          onInput={ev => { autoGrow(ev.currentTarget); const v = ev.currentTarget.value; update(d => setRuleName(d, ruleId, v), false); }} />
+      </div>
+      <div className="field">
+        <div className="field-label">月</div>
+        <div className="chips">{MONTH_PRESETS.map(p => chip(p.label, sameSet(e.months, p.months), () => change({ months: p.months })))}</div>
+        <div className="chips months">{ALL_MONTHS.map(m => chip(`${m}月`, e.months.includes(m), () => {
+          const ms = e.months.includes(m) ? e.months.filter(x => x !== m) : [...e.months, m];
+          if (ms.length) change({ months: ms }); // 0か月にはできない
+        }))}</div>
+      </div>
+      <div className="field"><div className="field-label">週</div><div className="chips">{[1, 2, 3, 4, 5].map(w => chip(WEEK_LABEL[w], e.week === w, () => change({ week: w })))}</div></div>
+      <div className="field"><div className="field-label">曜日</div><div className="chips">{[0, 1, 2, 3, 4, 5, 6].map(d => chip(DOW[d], e.dow === d, () => change({ dow: d })))}</div></div>
+      <div className="rule-summary">{ruleText(e)}</div>
+      <div className="field-label section">予定</div>
+      <div className="card occ-card">{dates.length ? dates.map(d => {
+        const done = !!data.recurring.checks[occKey(rule, d)];
+        return <div key={d} className={`row rec-row static${done ? ' done' : ''}${!done && d < today ? ' overdue' : ''}`}>
+          <div className="row-main"><div className="check"><CheckMark /></div><div className="text">{dateLabel(d, today)}</div></div>
+        </div>;
+      }) : <div className="rec-empty small">今年の予定はありません</div>}</div>
+    </div>
+  </Screen>;
+}
+
 /* ---------- タブの中身（preview はスワイプ中に隣のタブを見せる仮の表示で、操作できない） ---------- */
 type ViewContext = {
+  data: Data;
+  today: string;
+  update: (fn: (d: Data) => Data) => void;
+  openEditor: (type: 'daily' | 'recurring') => void;
+  recScroll: number;
   titleEdit: { id: string; selectAll: boolean } | null;
   editTitle: (id: string) => void;
   finishTitle: (id: string, text: string) => void;
@@ -476,14 +769,26 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
   } else if (tab.type === 'list') {
     body = <ListView tab={tab} preview={preview} doneOpen={ctx.doneOpen.has(tab.id)} onToggleDone={() => ctx.toggleDone(tab.id)}
       change={(fn, immediate) => ctx.change(tab.id, t => fn(t as ListTab), immediate)} latest={() => ctx.latest(tab.id) as ListTab | undefined} openPopup={ctx.openPopup} />;
+  } else if (tab.type === 'daily') {
+    body = <DailyView data={ctx.data} today={ctx.today} preview={preview} update={ctx.update} />;
+  } else if (tab.type === 'recurring') {
+    body = <RecurringView data={ctx.data} today={ctx.today} preview={preview} update={ctx.update} scrollKey={ctx.recScroll} />;
   }
+  const editable = tab.type === 'daily' || tab.type === 'recurring';
   return <>
     {showTitle && <header className="titlebar">
       {editingTitle
         ? <EditBox className="title-edit" value={tabTitle(tab)} label="タイトル" enterKeyHint="done" selectAll={ctx.titleEdit!.selectAll}
           onEnter={ta => ta.blur()} onDone={text => ctx.finishTitle(tab.id, text)} />
-        : <h1 className={`title${isUserTab(tab) ? '' : ' fixed'}`} data-keep={isUserTab(tab) || undefined}
-          onClick={!preview && isUserTab(tab) ? () => ctx.editTitle(tab.id) : undefined}>{tabTitle(tab)}</h1>}
+        : editable
+          // 毎日・定期のタイトルは変えられない。右に編集ボタンを置く
+          ? <div className="title-row">
+            <h1 className="title fixed">{tabTitle(tab)}</h1>
+            <button type="button" className="icon-btn" aria-label={`${tabTitle(tab)}の編集`} tabIndex={preview ? -1 : undefined}
+              onClick={preview ? undefined : () => ctx.openEditor(tab.type as 'daily' | 'recurring')}><Icon name="edit" /></button>
+          </div>
+          : <h1 className={`title${isUserTab(tab) ? '' : ' fixed'}`} data-keep={isUserTab(tab) || undefined}
+            onClick={!preview && isUserTab(tab) ? () => ctx.editTitle(tab.id) : undefined}>{tabTitle(tab)}</h1>}
     </header>}
     <main className={`content content-${tab.type}`} aria-label={preview ? undefined : tabTitle(tab)} aria-hidden={preview || undefined}
       onContextMenu={e => { if (!(e.target as Element).closest('textarea')) e.preventDefault(); }}>
@@ -590,6 +895,10 @@ export default function App() {
   const [titleEdit, setTitleEdit] = useState<{ id: string; selectAll: boolean } | null>(null);
   const [doneOpen, setDoneOpen] = useState<Set<string>>(() => new Set());  // 「実行済み」を開いているリスト（保存しない）
   const [popup, setPopup] = useState<PopupState | null>(null);
+  const [today, setToday] = useState(() => todayKey());
+  const [dailyEditor, setDailyEditor] = useState(false), [recEditor, setRecEditor] = useState(false);
+  const [ruleDetail, setRuleDetail] = useState<{ id: string; isNew: boolean; origName: string } | null>(null);
+  const [recScroll, setRecScroll] = useState(0);   // 増やすと、定期タブを直近の未実行の予定の位置へスクロールする
   const pageRef = useRef<HTMLDivElement>(null), tabbarRef = useRef<HTMLDivElement>(null);
   // 最新のデータ（同じ操作の中で続けて変更しても失わないよう、描画を待たずに更新する）
   const dataRef = useRef<Data | null>(null);
@@ -629,6 +938,31 @@ export default function App() {
     saver.update(next, immediate);
     setData(next);
   }, [saver]);
+  const updateWith = useCallback((fn: (d: Data) => Data, immediate = true) => { if (dataRef.current) update(fn(dataRef.current), immediate); }, [update]);
+
+  /* ---------- 日付の切り替え（開いたままでも0時に毎日タブを新しい日にする） ---------- */
+  useEffect(() => {
+    let timer = 0;
+    // 端末の時刻の変更に備えて、長くても1分ごとに確かめる
+    const watch = () => {
+      setToday(todayKey());
+      const n = new Date(), midnight = new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1);
+      timer = window.setTimeout(watch, Math.min(60000, midnight.getTime() - n.getTime() + 20));
+    };
+    watch();
+    const visible = () => {
+      if (document.visibilityState !== 'visible') return;
+      setToday(todayKey());
+      if (dataRef.current) update(purgeTrash(dataRef.current));
+    };
+    document.addEventListener('visibilitychange', visible);
+    return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
+  }, [update]);
+  const firstDay = useRef(true);
+  useEffect(() => {
+    if (firstDay.current) { firstDay.current = false; return; }
+    if (!hasLayers()) setRecScroll(n => n + 1); // 日付が変わったら、定期タブを直近の未実行の予定の位置にする
+  }, [today]);
 
   /* ---------- タブの切り替え ---------- */
   const sliding = useRef(false);
@@ -756,7 +1090,17 @@ export default function App() {
   }, [switchTab]);
 
   /* ---------- タブの中身の操作 ---------- */
+  const openEditor = (type: 'daily' | 'recurring') => {
+    blurActive();
+    window.scrollTo(0, 0);
+    if (type === 'daily') setDailyEditor(true); else setRecEditor(true);
+  };
   const ctx: ViewContext = {
+    data: data!,
+    today,
+    update: fn => updateWith(fn),
+    openEditor,
+    recScroll,
     titleEdit,
     editTitle: id => setTitleEdit({ id, selectAll: false }),
     finishTitle: (id, text) => {
@@ -791,6 +1135,8 @@ export default function App() {
   const showTrash = () => { update(purgeTrash(dataRef.current!)); setMenuView('trash'); };
 
   const activeTab = data?.tabs.find(t => t.id === data.activeId);
+  // 全画面の画面を開いている間は、タブ（⋮ 以外）とメニューの一部の項目を押せない
+  const screenOpen = dailyEditor || recEditor;
   const footer = version && 'serviceWorker' in navigator ? <UpdateFooter version={version} onSave={() => saver.flush()} /> : undefined;
   let sheet: ReactNode = null;
   if (data) {
@@ -805,17 +1151,30 @@ export default function App() {
       sheet = <><div className="sheet-title">ゴミ箱</div><TrashView trash={data.trash} onRestore={id => update(restoreTab(dataRef.current!, id))} /></>;
     } else {
       sheet = <><div className="sheet-scroll">
-        <SheetItem icon="add" label="新規作成" onClick={() => setMenuView('new')} />
-        <SheetItem icon="reorder" label="タブの並び替え" onClick={() => setMenuView('reorder')} />
-        <SheetItem icon="close" label="タブの削除" disabled={!activeTab || !isUserTab(activeTab)} onClick={deleteActive} />
-        <SheetItem icon="trash" label="ゴミ箱" onClick={showTrash} />
+        <SheetItem icon="add" label="新規作成" disabled={screenOpen} onClick={() => setMenuView('new')} />
+        <SheetItem icon="reorder" label="タブの並び替え" disabled={screenOpen} onClick={() => setMenuView('reorder')} />
+        <SheetItem icon="close" label="タブの削除" disabled={screenOpen || !activeTab || !isUserTab(activeTab)} onClick={deleteActive} />
+        <SheetItem icon="trash" label="ゴミ箱" disabled={screenOpen} onClick={showTrash} />
       </div>{footer}</>;
     }
   } else sheet = footer;
 
-  return <div className="app">
+  const closeRecEditor = () => { setRecEditor(false); setRecScroll(n => n + 1); };
+  const newRuleDetail = () => {
+    const id = createId();
+    updateWith(d => newRule(d, id, today));
+    setRuleDetail({ id, isNew: true, origName: '' });
+  };
+  const openRuleDetail = (id: string) => setRuleDetail({ id, isNew: false, origName: dataRef.current?.recurring.rules.find(r => r.id === id)?.name ?? '' });
+  const closeRuleDetail = () => {
+    const r = ruleDetail;
+    setRuleDetail(null);
+    if (r) updateWith(d => finishRule(d, r.id, r.isNew, r.origName));
+  };
+
+  return <div className={`app${screenOpen ? ' screen-open' : ''}`}>
     <div ref={tabbarRef} className="tabbar-wrap">
-      {data ? <TabBar tabs={data.tabs} activeId={data.activeId} onSelect={id => switchTab(id)} onMenu={openMenu} /> : <nav className="tabbar" aria-label="タブ"><div className="tabs" /><button type="button" className="menu-btn" aria-label="メニュー" onClick={openMenu}><Icon name="more" /></button></nav>}
+      {data ? <TabBar tabs={data.tabs} activeId={data.activeId} onSelect={id => switchTab(id)} onMenu={openMenu} badge={tab => badgeCount(tab, data, today)} /> : <nav className="tabbar" aria-label="タブ"><div className="tabs" /><button type="button" className="menu-btn" aria-label="メニュー" onClick={openMenu}><Icon name="more" /></button></nav>}
     </div>
     {notice && <div className="notice" role="alert">{notice}</div>}
     {storageError && <div className="notice error" role="alert"><span>{storageError}</span><button type="button" onClick={() => loadError ? void init() : void saver.flush().catch(() => {})}>再試行</button></div>}
@@ -823,6 +1182,9 @@ export default function App() {
       {!data ? <div className="loading" role="status">{loadError ? '読み込みエラー' : '読み込み中…'}</div> : activeTab && <TabView key={activeTab.id} tab={activeTab} ctx={ctx} />}
     </div>
     {peek && <div ref={peekRef} key={`${peek.tab.id}:${peek.dir}`} className="peek" style={{ top: peek.top, transform: `translateX(${peek.dir * 100}vw)` }}><TabView tab={peek.tab} preview ctx={ctx} /></div>}
+    {data && dailyEditor && <DailyEditor data={data} today={today} update={updateWith} latest={() => dataRef.current!} openPopup={setPopup} onBack={() => setDailyEditor(false)} />}
+    {data && recEditor && <RecEditor data={data} update={updateWith} openPopup={setPopup} onOpen={openRuleDetail} onNew={newRuleDetail} onBack={closeRecEditor} />}
+    {data && ruleDetail && <RuleDetail key={ruleDetail.id} data={data} today={today} ruleId={ruleDetail.id} isNew={ruleDetail.isNew} update={updateWith} onBack={closeRuleDetail} />}
     <MenuSheet open={menu} onClose={closeMenu}>{sheet}</MenuSheet>
     {popup && <PopupMenu popup={popup} onClose={() => { popup.onClose?.(); setPopup(null); }} />}
   </div>;

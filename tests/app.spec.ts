@@ -252,6 +252,106 @@ test.describe('リストタブ', () => {
   });
 });
 
+test.describe('毎日タブ', () => {
+  test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(new Date('2026-12-13T10:00:00+09:00')); });
+
+  test('編集画面で項目を追加し、メイン画面の行を押してオン・オフ。件数バッジと履歴', async ({ page }) => {
+    await open(page);
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await expect(page.getByText('右上の編集ボタンから項目を追加')).toBeVisible();
+    await expect(page.locator('.daily-today')).toHaveText('12/13(日)');
+    await page.getByRole('button', { name: '毎日の編集' }).tap();
+    const screen = page.getByRole('dialog', { name: '毎日の編集' });
+    await expect(screen).toBeVisible();
+    expect(await page.locator('.tabs').evaluate(el => getComputedStyle(el).pointerEvents)).toBe('none'); // タブは押せない
+    await screen.getByRole('button', { name: '項目を追加' }).tap();
+    await page.keyboard.type('体操');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('日記');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter'); // 空のまま改行：確定して削除
+    expect(await screen.locator('.daily-item .text').allInnerTexts()).toEqual(['体操', '日記']);
+    // 全画面の画面では、新規作成などは押せない。最新版に更新の行は押せる
+    await page.getByRole('button', { name: 'メニュー', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: '新規作成' })).toBeDisabled();
+    await page.goBack();
+    await page.goBack(); // 編集画面を閉じる
+    await expect(screen).toHaveCount(0);
+    await expect(activeTab(page).locator('.badge')).toHaveText('2');
+    await page.getByRole('switch', { name: '体操' }).tap();
+    await expect(page.getByRole('switch', { name: '体操' })).toHaveAttribute('aria-checked', 'true');
+    await expect(activeTab(page).locator('.badge')).toHaveText('1');
+    await page.getByRole('button', { name: '毎日の編集' }).tap();
+    await screen.getByRole('tab', { name: '履歴' }).tap();
+    await expect(screen.locator('.daily-day').first()).toContainText('12/13(日)1/2');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.goBack();
+    await page.reload();
+    await expect(page.getByRole('switch', { name: '体操' })).toHaveAttribute('aria-checked', 'true');
+  });
+
+  test('項目の長押しで削除。今日追加した項目は完全に消える', async ({ page }) => {
+    await open(page);
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await page.getByRole('button', { name: '毎日の編集' }).tap();
+    const screen = page.getByRole('dialog', { name: '毎日の編集' });
+    await screen.getByRole('button', { name: '項目を追加' }).tap();
+    await page.keyboard.type('体操');
+    await screen.locator('.screen-body').tap({ position: { x: 100, y: 300 } });
+    await longPress(page, '.daily-item .text');
+    await page.getByRole('menuitem', { name: '削除' }).tap();
+    await expect(screen.getByText('右下の＋ボタンで、毎日やることを追加します')).toBeVisible();
+    await expect.poll(async () => (await savedData(page))?.daily.items).toEqual([]);
+  });
+});
+
+test.describe('定期タブ', () => {
+  test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(new Date('2026-12-13T10:00:00+09:00')); });
+
+  test('詳細画面で登録し、メイン画面の ○ でチェック。件数は今日以前の未チェックの数', async ({ page }) => {
+    await open(page);
+    await page.getByRole('tab', { name: '定期' }).click();
+    await expect(page.getByText('タイトル右の編集ボタンから、定期的な予定を登録できます')).toBeVisible();
+    await page.getByRole('button', { name: '定期の編集' }).tap();
+    await page.getByRole('dialog', { name: '定期の編集' }).getByRole('button', { name: '予定を追加' }).tap();
+    const detail = page.getByRole('dialog', { name: '予定の登録' });
+    await expect(detail.getByRole('textbox', { name: '項目名' })).toBeFocused();
+    await page.keyboard.type('槽洗浄');
+    await detail.getByRole('button', { name: '第2' }).tap();
+    await detail.getByRole('button', { name: '日', exact: true }).tap();
+    await expect(detail.locator('.rule-summary')).toHaveText('毎月 第2日曜');
+    await expect(detail.locator('.occ-card .text')).toHaveText(['12/13(日)']);
+    await page.goBack();
+    const editor = page.getByRole('dialog', { name: '定期の編集' });
+    await expect(editor.locator('.rule-name')).toHaveText('槽洗浄');
+    await expect(editor.locator('.rule-desc')).toHaveText('毎月 第2日曜');
+    await page.goBack();
+    await expect(page.locator('.rec-date.today')).toHaveText('12/13(日)');
+    await expect(activeTab(page).locator('.badge')).toHaveText('1');
+    await page.getByRole('checkbox', { name: '槽洗浄（12/13(日)）' }).tap();
+    await expect(page.getByRole('checkbox', { name: '槽洗浄（12/13(日)）' })).toHaveAttribute('aria-checked', 'true');
+    await expect(activeTab(page).locator('.badge')).toHaveCount(0);
+  });
+
+  test('名前を入れずに戻ると登録しない。長押しで削除', async ({ page }) => {
+    await open(page);
+    await page.getByRole('tab', { name: '定期' }).click();
+    await page.getByRole('button', { name: '定期の編集' }).tap();
+    const editor = page.getByRole('dialog', { name: '定期の編集' });
+    await editor.getByRole('button', { name: '予定を追加' }).tap();
+    await page.goBack();
+    await expect(editor.getByText('右下の＋ボタンで、定期的な予定を登録します')).toBeVisible();
+    await editor.getByRole('button', { name: '予定を追加' }).tap();
+    await page.keyboard.type('電池交換');
+    await page.goBack();
+    await longPress(page, '.rule-text');
+    await page.getByRole('menuitem', { name: '削除' }).tap();
+    await expect(editor.getByText('右下の＋ボタンで、定期的な予定を登録します')).toBeVisible();
+    await page.goBack();
+    await expect(page.getByText('タイトル右の編集ボタンから、定期的な予定を登録できます')).toBeVisible();
+  });
+});
+
 test.describe('タブの削除・ゴミ箱・並び替え', () => {
   test('固定タブは削除できない。ユーザータブは削除するとゴミ箱へ入り、元に戻すと末尾に戻る', async ({ page }) => {
     await open(page);
@@ -316,6 +416,15 @@ test.describe('画面幅', () => {
         await page.getByRole('tab', { name }).click();
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       }
+      // 定期の詳細画面（ボタンがいちばん多い画面）
+      await page.getByRole('button', { name: '定期の編集' }).tap();
+      await page.getByRole('button', { name: '予定を追加' }).tap();
+      const detail = page.getByRole('dialog', { name: '予定の登録' });
+      await expect(detail).toBeVisible();
+      await page.waitForTimeout(400); // 横から出てくる動きが終わるのを待つ
+      expect(await detail.evaluate(el => el.scrollWidth <= el.clientWidth && [...el.querySelectorAll('.chip')].every(c => c.getBoundingClientRect().right <= window.innerWidth))).toBe(true);
+      await page.goBack();
+      await page.goBack();
       await page.getByRole('button', { name: 'メニュー', exact: true }).click();
       await expect(page.getByRole('dialog', { name: 'メニュー' })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -324,6 +433,7 @@ test.describe('画面幅', () => {
 });
 
 test('外部への通信をせず、コンソールにエラーが出ない', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-01-03T10:00:00+09:00'));
   const errors: string[] = [], requests: string[] = [];
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', e => errors.push(e.message));
@@ -340,6 +450,20 @@ test('外部への通信をせず、コンソールにエラーが出ない', as
   await page.getByRole('checkbox', { name: '卵' }).tap();
   await swipe(page, 200);
   await menuItem(page, 'ゴミ箱');
+  await page.goBack();
+  await page.getByRole('tab', { name: '毎日' }).click();
+  await page.getByRole('button', { name: '毎日の編集' }).tap();
+  await page.getByRole('button', { name: '項目を追加' }).tap();
+  await page.keyboard.type('体操');
+  await page.getByRole('tab', { name: '履歴' }).tap();
+  await page.goBack();
+  await page.getByRole('tab', { name: '定期' }).click();
+  await page.getByRole('button', { name: '定期の編集' }).tap();
+  await page.getByRole('button', { name: '予定を追加' }).tap();
+  await page.keyboard.type('槽洗浄');
+  await page.goBack();
+  await page.goBack();
+  await expect(page.locator('.rec-row').first()).toBeVisible(); // 1/3 に登録したので、今年の予定がある
   expect(errors).toEqual([]);
   expect(requests.every(url => url.startsWith('http://127.0.0.1:4173/') || /^(data|blob):/.test(url))).toBe(true);
 });

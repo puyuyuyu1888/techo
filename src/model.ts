@@ -24,11 +24,23 @@ export type UserTab = MemoTab | ListTab;
 export type Tab = FixedTab | UserTab;
 export type TrashEntry = { deletedAt: number; tab: UserTab };
 
+// 毎日タブ（メモアプリと同じ形）。added / deleted は日付（YYYY-MM-DD）。deleted が null なら今もある項目。
+// checks[日付] は、その日にオンにした項目 ID の一覧。日付が変わると記録のない新しい日になる（＝毎日リセット）。
+export type DailyItem = { id: string; name: string; added: string; deleted: string | null };
+export type Daily = { items: DailyItem[]; checks: Record<string, string[]> };
+// 定期タブ（メモアプリと同じ形）。ルールを変えたときは history に「この日から」の新しいルールを足す。
+// week：1〜4 は第1〜第4、5 は最終。dow：0（日）〜6（土）。checks のキーは「ルールID|日付」。
+export type RuleEntry = { from: string; months: number[]; week: number; dow: number };
+export type Rule = { id: string; name: string; history: RuleEntry[] };
+export type Recurring = { rules: Rule[]; checks: Record<string, true> };
+
 export type Data = {
   version: typeof DATA_VERSION;
   tabs: Tab[];        // タブ列の並び順（固定タブを含む）
   activeId: string;   // 開いているタブ
   trash: TrashEntry[];
+  daily: Daily;
+  recurring: Recurring;
 };
 
 const FIXED_TYPES = new Set<string>(FIXED_TABS.map(t => t.type));
@@ -40,7 +52,7 @@ export function tabTitle(tab: Tab): string {
 }
 
 export function initialData(): Data {
-  return { version: DATA_VERSION, tabs: INITIAL_ORDER.map(type => ({ id: type, type })), activeId: INITIAL_ACTIVE, trash: [] };
+  return { version: DATA_VERSION, tabs: INITIAL_ORDER.map(type => ({ id: type, type })), activeId: INITIAL_ACTIVE, trash: [], daily: { items: [], checks: {} }, recurring: { rules: [], checks: {} } };
 }
 
 export function createId(): string {
@@ -69,6 +81,22 @@ function validTab(x: unknown): x is Tab {
   return validUserTab(x);
 }
 
+const isDateKey = (x: unknown): x is string => isString(x) && /^\d{4}-\d{2}-\d{2}$/.test(x);
+const isInt = (x: unknown, min: number, max: number) => Number.isInteger(x) && (x as number) >= min && (x as number) <= max;
+
+function validDaily(x: unknown): x is Daily {
+  return isObject(x) && Array.isArray(x.items) &&
+    x.items.every(i => isObject(i) && isString(i.id) && isString(i.name) && isDateKey(i.added) && (i.deleted === null || isDateKey(i.deleted))) &&
+    isObject(x.checks) && Object.entries(x.checks).every(([k, v]) => isDateKey(k) && Array.isArray(v) && v.every(isString));
+}
+function validRecurring(x: unknown): x is Recurring {
+  return isObject(x) && Array.isArray(x.rules) &&
+    x.rules.every(r => isObject(r) && isString(r.id) && isString(r.name) && Array.isArray(r.history) && r.history.length > 0 &&
+      r.history.every(e => isObject(e) && isDateKey(e.from) && Array.isArray(e.months) && e.months.length > 0 &&
+        e.months.every(m => isInt(m, 1, 12)) && isInt(e.week, 1, 5) && isInt(e.dow, 0, 6))) &&
+    isObject(x.checks) && Object.values(x.checks).every(v => v === true);
+}
+
 /** 親項目の子の一覧がなければ空の一覧にそろえる。 */
 function normalizeTab<T extends Tab>(tab: T): T {
   if (tab.type !== 'list') return tab;
@@ -83,9 +111,13 @@ function normalizeTab<T extends Tab>(tab: T): T {
 export function validateData(value: unknown): Data {
   if (!isObject(value) || value.version !== DATA_VERSION || !Array.isArray(value.tabs) || !value.tabs.every(validTab) ||
     !isString(value.activeId) || !Array.isArray(value.trash) ||
-    !value.trash.every(e => isObject(e) && typeof e.deletedAt === 'number' && validUserTab(e.tab))) {
+    !value.trash.every(e => isObject(e) && typeof e.deletedAt === 'number' && validUserTab(e.tab)) ||
+    (value.daily !== undefined && !validDaily(value.daily)) || (value.recurring !== undefined && !validRecurring(value.recurring))) {
     throw new Error('保存データの形式が正しくありません。');
   }
+  // 毎日・定期のデータがない（段階2までに保存した）データは、空の毎日・定期で始める。
+  const daily: Daily = value.daily as Daily | undefined ?? { items: [], checks: {} };
+  const recurring: Recurring = value.recurring as Recurring | undefined ?? { rules: [], checks: {} };
   const seen = new Set<string>();
   const tabs: Tab[] = [];
   for (const tab of value.tabs as Tab[]) {
@@ -96,7 +128,7 @@ export function validateData(value: unknown): Data {
   for (const { type } of FIXED_TABS) if (!seen.has(type)) tabs.push({ id: type, type });
   const activeId = tabs.some(t => t.id === value.activeId) ? value.activeId : INITIAL_ACTIVE;
   const trash = (value.trash as TrashEntry[]).filter(e => !seen.has(e.tab.id)).map(e => ({ deletedAt: e.deletedAt, tab: normalizeTab(e.tab) }));
-  return { version: DATA_VERSION, tabs, activeId, trash };
+  return { version: DATA_VERSION, tabs, activeId, trash, daily, recurring };
 }
 
 /* ---------- 操作 ---------- */
@@ -337,4 +369,184 @@ export function moveChild(tab: ListTab, id: string, from: number, to: number): L
     same.splice(to, 0, same.splice(from, 1)[0]);
     parent.children = done ? [...other, ...same] : [...same, ...other];
   });
+}
+
+/* ---------- 日付（すべて端末のローカル時刻。toISOString は UTC になるので使わない） ---------- */
+export const DOW = '日月火水木金土';
+const pad2 = (n: number) => String(n).padStart(2, '0');
+export const dateKey = (y: number, m: number, d: number) => `${y}-${pad2(m)}-${pad2(d)}`;
+export const todayKey = (now = new Date()) => dateKey(now.getFullYear(), now.getMonth() + 1, now.getDate());
+export function parseKey(k: string) { const [y, m, d] = k.split('-').map(Number); return { y, m, d }; }
+const dowOf = (y: number, m: number, d: number) => new Date(y, m - 1, d).getDay();
+/** 「12/13(土)」。今年でなければ年も付ける。 */
+export function dateLabel(k: string, today: string): string {
+  const { y, m, d } = parseKey(k);
+  const s = `${m}/${d}(${DOW[dowOf(y, m, d)]})`;
+  return y === parseKey(today).y ? s : `${y}/${s}`;
+}
+/** n 日前の日付。 */
+export function daysBefore(k: string, n: number): string {
+  const { y, m, d } = parseKey(k), x = new Date(y, m - 1, d - n);
+  return dateKey(x.getFullYear(), x.getMonth() + 1, x.getDate());
+}
+
+/* ---------- 毎日タブ（メモアプリと同じ） ---------- */
+/** その日にあった項目（並び順は編集画面のとおり）。 */
+export const dailyItemsOn = (data: Data, date: string) =>
+  data.daily.items.filter(it => it.name && it.added <= date && (!it.deleted || date < it.deleted));
+export const isDailyChecked = (data: Data, date: string, id: string) => (data.daily.checks[date] ?? []).includes(id);
+export const dailyDoneCount = (data: Data, date: string) => dailyItemsOn(data, date).filter(it => isDailyChecked(data, date, it.id)).length;
+/** 件数バッジ：今日まだオンにしていない項目の数。 */
+export const dailyPendingCount = (data: Data, today: string) => dailyItemsOn(data, today).length - dailyDoneCount(data, today);
+
+function withChecks(checks: Record<string, string[]>, date: string, id: string, on: boolean): Record<string, string[]> {
+  const ids = (checks[date] ?? []).filter(x => x !== id);
+  if (on) ids.push(id);
+  const next = { ...checks };
+  if (ids.length) next[date] = ids; else delete next[date];
+  return next;
+}
+export function setDailyCheck(data: Data, date: string, id: string, on: boolean): Data {
+  return { ...data, daily: { ...data.daily, checks: withChecks(data.daily.checks, date, id, on) } };
+}
+/** 空の項目を作る（afterId の項目のすぐ下。なければ末尾）。 */
+export function newDailyItem(data: Data, id: string, today: string, afterId?: string): Data {
+  const items = [...data.daily.items];
+  const i = afterId ? items.findIndex(x => x.id === afterId) : -1;
+  items.splice(i < 0 ? items.length : i + 1, 0, { id, name: '', added: today, deleted: null });
+  return { ...data, daily: { ...data.daily, items } };
+}
+/** 入力中の名前。空にしている途中は元の名前のままにする（過去の履歴の名前を失わないため）。 */
+export function setDailyName(data: Data, id: string, text: string, orig: string): Data {
+  const name = cleanText(text) || orig;
+  return { ...data, daily: { ...data.daily, items: data.daily.items.map(x => x.id === id && x.name !== name ? { ...x, name } : x) } };
+}
+/** 今日から消す。昨日までの履歴には残す（今日追加した項目・名前のない項目は、完全に消す）。 */
+export function deleteDailyItem(data: Data, id: string, today: string): Data {
+  const it = data.daily.items.find(x => x.id === id);
+  if (!it) return data;
+  let checks = withChecks(data.daily.checks, today, id, false);
+  if (!it.name || it.added >= today) {
+    for (const date of Object.keys(checks)) checks = withChecks(checks, date, id, false);
+    return { ...data, daily: { items: data.daily.items.filter(x => x !== it), checks } };
+  }
+  return { ...data, daily: { items: data.daily.items.map(x => x === it ? { ...x, deleted: today } : x), checks } };
+}
+/** 編集を確定する。空なら項目を削除する。 */
+export function commitDailyItem(data: Data, id: string, text: string, orig: string, today: string): Data {
+  const name = cleanText(text);
+  if (!name) return deleteDailyItem(setDailyName(data, id, '', orig), id, today);
+  return setDailyName(data, id, name, orig);
+}
+/** 今ある項目の並び替え（削除済みの項目の位置はそのまま）。 */
+export function moveDailyItem(data: Data, from: number, to: number): Data {
+  if (from === to) return data;
+  const act = data.daily.items.filter(x => !x.deleted);
+  act.splice(to, 0, act.splice(from, 1)[0]);
+  return { ...data, daily: { ...data.daily, items: data.daily.items.map(x => x.deleted ? x : act.shift()!) } };
+}
+/** 履歴の最初の日（項目がなければ null）。 */
+export const dailyFirstDay = (data: Data) => data.daily.items.filter(x => x.name).map(x => x.added).sort()[0] ?? null;
+
+/* ---------- 定期タブ（メモアプリと同じ） ---------- */
+export const WEEK_LABEL: Record<number, string> = { 1: '第1', 2: '第2', 3: '第3', 4: '第4', 5: '最終' };
+export const ALL_MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+export const MONTH_PRESETS = [
+  { label: '毎月', months: ALL_MONTHS },
+  { label: '奇数月', months: [1, 3, 5, 7, 9, 11] },
+  { label: '偶数月', months: [2, 4, 6, 8, 10, 12] },
+  { label: '3の倍数月', months: [3, 6, 9, 12] },
+];
+export const sameSet = (a: number[], b: number[]) => a.length === b.length && a.every(x => b.includes(x));
+export const curRule = (r: Rule) => r.history[r.history.length - 1];
+export const occKey = (r: Rule, date: string) => `${r.id}|${date}`;
+
+/** y 年 m 月の「第 w ○曜日」の日。w = 5 は最終。 */
+export function nthWeekday(y: number, m: number, w: number, dow: number): number {
+  if (w === 5) {
+    const last = new Date(y, m, 0).getDate();
+    return last - ((dowOf(y, m, last) - dow + 7) % 7);
+  }
+  return 1 + ((dow - dowOf(y, m, 1) + 7) % 7) + 7 * (w - 1);
+}
+/** 「毎月 第2火曜」「3・6・9・12月 最終日曜」など。 */
+export function ruleText(e: RuleEntry): string {
+  const ms = e.months.length === 12 ? '毎月' : `${e.months.join('・')}月`;
+  return `${ms} ${WEEK_LABEL[e.week]}${DOW[e.dow]}曜`;
+}
+/** 1つの項目の予定日（登録日から今年の12/31まで、昇順）。変更履歴ごとに、その期間のルールで作る。 */
+export function occurrencesOf(r: Rule, today: string): string[] {
+  const endYear = parseKey(today).y, end = `${endYear}-12-31`, startYear = parseKey(r.history[0].from).y;
+  const out: string[] = [];
+  r.history.forEach((e, i) => {
+    const until = i + 1 < r.history.length ? r.history[i + 1].from : null; // この日より前まで
+    for (let y = startYear; y <= endYear; y++) for (const m of e.months) {
+      const k = dateKey(y, m, nthWeekday(y, m, e.week, e.dow));
+      if (k >= e.from && k <= end && (!until || k < until)) out.push(k);
+    }
+  });
+  return out.sort();
+}
+export type Occurrence = { rule: Rule; date: string; key: string };
+/** すべての項目の予定を日付順に（同じ日は編集画面の並び順）。名前のない（登録中の）項目は出さない。 */
+export function allOccurrences(data: Data, today: string): Occurrence[] {
+  const list: (Occurrence & { order: number })[] = [];
+  data.recurring.rules.forEach((rule, order) => {
+    if (!rule.name) return;
+    for (const date of occurrencesOf(rule, today)) list.push({ rule, date, order, key: occKey(rule, date) });
+  });
+  return list.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : a.order - b.order);
+}
+/** 件数バッジ：予定日が今日以前で、まだチェックしていない予定の数。 */
+export const recDueCount = (data: Data, today: string) => allOccurrences(data, today).filter(o => o.date <= today && !data.recurring.checks[o.key]).length;
+
+export function toggleOccurrence(data: Data, key: string): Data {
+  const checks = { ...data.recurring.checks };
+  if (checks[key]) delete checks[key]; else checks[key] = true;
+  return { ...data, recurring: { ...data.recurring, checks } };
+}
+const withRule = (data: Data, id: string, fn: (r: Rule) => Rule): Data =>
+  ({ ...data, recurring: { ...data.recurring, rules: data.recurring.rules.map(r => r.id === id ? fn(r) : r) } });
+/** 新しい項目（名前は空。初期のルールは毎月 第1日曜）。 */
+export function newRule(data: Data, id: string, today: string): Data {
+  const rule: Rule = { id, name: '', history: [{ from: today, months: [...ALL_MONTHS], week: 1, dow: 0 }] };
+  return { ...data, recurring: { ...data.recurring, rules: [...data.recurring.rules, rule] } };
+}
+export function deleteRule(data: Data, id: string): Data {
+  const prefix = `${id}|`;
+  const checks = Object.fromEntries(Object.entries(data.recurring.checks).filter(([k]) => !k.startsWith(prefix))) as Record<string, true>;
+  return { ...data, recurring: { rules: data.recurring.rules.filter(r => r.id !== id), checks } };
+}
+/** 入力中の名前（改行は空白）。 */
+export const setRuleName = (data: Data, id: string, text: string) => withRule(data, id, r => ({ ...r, name: text.replace(/[\r\n]+/g, ' ') }));
+/** 詳細画面を閉じたとき。名前を入れずに戻ったら、新しい項目は登録しない（今ある項目は元の名前に戻す）。 */
+export function finishRule(data: Data, id: string, isNew: boolean, origName: string): Data {
+  const r = data.recurring.rules.find(x => x.id === id);
+  if (!r) return data;
+  const name = cleanText(r.name);
+  if (!name && isNew) return deleteRule(data, id);
+  return withRule(data, id, x => ({ ...x, name: name || origName }));
+}
+/**
+ * ルールを変える。今日より前の予定は自動でチェック済みにし、今日からは新しいルールを使う（変更の履歴を残す）。
+ * 今日登録した（または今日変えた）ルールは、そのまま書き換える。
+ */
+export function changeRule(data: Data, id: string, patch: Partial<Omit<RuleEntry, 'from'>>, today: string): Data {
+  const r = data.recurring.rules.find(x => x.id === id);
+  if (!r) return data;
+  const cur = curRule(r);
+  const next: RuleEntry = { from: today, months: patch.months ? [...patch.months].sort((a, b) => a - b) : cur.months, week: patch.week ?? cur.week, dow: patch.dow ?? cur.dow };
+  if (sameSet(cur.months, next.months) && cur.week === next.week && cur.dow === next.dow) return data;
+  const checks = { ...data.recurring.checks };
+  for (const d of occurrencesOf(r, today)) if (d < today) checks[occKey(r, d)] = true;
+  const history = cur.from >= today ? [...r.history.slice(0, -1), { ...cur, months: next.months, week: next.week, dow: next.dow }] : [...r.history, next];
+  return { ...data, recurring: { rules: data.recurring.rules.map(x => x.id === id ? { ...x, history } : x), checks } };
+}
+/** 編集画面の並び替え（名前のある項目の中で from 番目を to 番目へ）。 */
+export function moveRule(data: Data, from: number, to: number): Data {
+  if (from === to) return data;
+  const named = data.recurring.rules.filter(r => r.name);
+  named.splice(to, 0, named.splice(from, 1)[0]);
+  const rules = data.recurring.rules.map(r => r.name ? named.shift()! : r);
+  return { ...data, recurring: { ...data.recurring, rules } };
 }
