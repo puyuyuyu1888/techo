@@ -7,9 +7,9 @@ import path from 'node:path';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const svg = await readFile(path.join(root, 'public/icon.svg'), 'utf8');
-// maskable：背景を全面に塗り、手帳を中央の安全領域（直径80%）に収める。
-const inner = svg.replace(/^<svg[^>]*>/, '').replace(/<\/svg>\s*$/, '').replace(/^<rect[^>]*\/>/, '');
-const maskable = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><rect width="192" height="192" fill="#2F6B4F"/><g transform="translate(96 96) scale(.8) translate(-96 -96)">${inner}</g></svg>`;
+// maskable：背景（ふちの線なし）を端まで塗り、手帳を中央の安全領域（直径80%の円）に収める。
+const inner = svg.trim().replace(/^<svg[^>]*>/, '').replace(/<\/svg>$/, '').replace(/^<rect[^>]*\/>/, '');
+const maskable = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><rect width="192" height="192" fill="#121212"/><g transform="translate(96 96) scale(.8) translate(-96 -96)">${inner}</g></svg>`;
 const icons = [
   { file: 'icon-192.png', size: 192, source: svg },
   { file: 'icon-512.png', size: 512, source: svg },
