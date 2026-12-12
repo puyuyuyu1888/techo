@@ -12,6 +12,7 @@ import {
   saveTitle, setDay, setElapsedTitle, shiftDay, timelineRows, type Entry, type TitleOption,
   activeTitles, applyPreset, buildAiReview, clearEntries, findPreset, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries,
   removePreset, removeTitle, renamePreset, savePreset, setPresetEntries, upsertEntry, type Preset,
+  backupFilename, parseBackup, serializeBackup,
 } from './model';
 import { addImage, deleteImage, listImages, loadData, openAppDatabase, persistData, requestPersistence, setImageOrder, setImageTitle, type AppDatabase } from './storage';
 import { Autosave } from './autosave';
@@ -1402,6 +1403,47 @@ function PresetEditView({ name, entries, titles, onBack, onAdd, onEdit, onElapse
   </Screen>;
 }
 
+/* ---------- 更新履歴（見るだけの画面）。古い順に並べ、最新を一番下にする ---------- */
+// 利用者向けの言葉で書く（書き方は CLAUDE.md 第7章）。古い順に並べ、新しい日付は一番下に追加する。
+type ChangelogDay = { date: string; items: string[] };
+const CHANGELOG: readonly ChangelogDay[] = [];
+function Changelog({ onBack }: { onBack: () => void }) {
+  const body = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { if (body.current) body.current.scrollTop = body.current.scrollHeight; }, []); // 開いたときは一番下（最新）
+  return <Screen title="更新履歴" onBack={onBack}>
+    <div ref={body} className="screen-body sch manager changelog">
+      {CHANGELOG.length ? CHANGELOG.map(day => <section className="changelog-day" key={day.date}>
+        <h2>{day.date}</h2><ul>{day.items.map((item, i) => <li key={i}>{item}</li>)}</ul>
+      </section>) : <p className="confirm-text empty-presets">まだ更新履歴はありません</p>}
+    </div>
+  </Screen>;
+}
+
+/* ---------- バックアップ（エクスポート・インポート）。画像は含めない ---------- */
+function downloadBackup(data: Data): void {
+  if (typeof Blob === 'undefined' || typeof URL.createObjectURL !== 'function' || !('download' in document.createElement('a'))) throw new Error('このブラウザーではファイルを保存できません。');
+  const now = new Date(), url = URL.createObjectURL(new Blob([serializeBackup(data, now)], { type: 'application/json;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url; link.download = backupFilename(now);
+  try { document.body.appendChild(link); link.click(); } finally { link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 30_000); }
+}
+/** インポートの確認。置き換えに成功してから閉じ、失敗したら今のデータを残してカード内に表示する。 */
+function ImportConfirm({ onConfirm, onCancel }: { onConfirm: () => Promise<void>; onCancel: () => void }) {
+  const { error, saving, run } = useSubmit();
+  return <Modal className="time-modal" title="データを置き換えますか？" busy={saving} onClose={onCancel}>
+    <p className="confirm-text">今あるすべてのデータ（タブ・メモ・リスト・毎日・定期・予定・タイトル候補・プリセット）とゴミ箱が、選んだファイルの内容に置き換わります。画像はそのまま残ります。</p>
+    {error && <p className="field-error" role="alert">{error}</p>}
+    <div className="confirm-actions"><button type="button" className="secondary" disabled={saving} onClick={onCancel}>キャンセル</button><button type="button" className="danger-fill" disabled={saving} onClick={() => void run(onConfirm)}>{saving ? '置き換え中…' : '置き換える'}</button></div>
+  </Modal>;
+}
+/** 短い知らせのカード（インポートできない理由など）。 */
+function InfoModal({ title, message, onClose }: { title: string; message: string; onClose: () => void }) {
+  return <Modal className="time-modal" title={title} onClose={onClose}>
+    <p className="confirm-text">{message}</p>
+    <div className="confirm-actions"><button type="button" className="primary" onClick={onClose}>OK</button></div>
+  </Modal>;
+}
+
 /* ---------- タブの中身（preview はスワイプ中に隣のタブを見せる仮の表示で、操作できない） ---------- */
 type ViewContext = {
   data: Data;
@@ -1477,7 +1519,7 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
 }
 
 /* ---------- メニュー（画面の下から出るシート） ---------- */
-type MenuView = 'main' | 'new' | 'reorder' | 'trash';
+type MenuView = 'main' | 'new' | 'reorder' | 'trash' | 'backup';
 function MenuSheet({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
   const [shown, setShown] = useState(false), [mounted, setMounted] = useState(open);
   useBackLayer(open, onClose);
@@ -1601,6 +1643,11 @@ export default function App() {
   const [clearing, setClearing] = useState<{ date: string; entries: Entry[] } | null>(null);
   const [manualCopy, setManualCopy] = useState<string | null>(null);
   const [toast, setToast] = useState('');
+  // 更新履歴の画面、バックアップ（インポートの確認と、読めなかったときの知らせ）
+  const [changelogOpen, setChangelogOpen] = useState(false);
+  const [importing, setImporting] = useState<Data | null>(null);
+  const [info, setInfo] = useState<{ title: string; message: string } | null>(null);
+  const importInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(''), 3000);
@@ -1884,7 +1931,7 @@ export default function App() {
   const showTrash = () => { update(purgeTrash(dataRef.current!)); setMenuView('trash'); };
 
   // 全画面の画面を開いている間は、タブ（⋮ 以外）とメニューの一部の項目を押せない
-  const screenOpen = dailyEditor || recEditor || titlesOpen || presetsOpen || !!presetView;
+  const screenOpen = dailyEditor || recEditor || titlesOpen || presetsOpen || !!presetView || changelogOpen;
   const dayScreen = !!activeDay && !screenOpen; // 日別画面を表示しているとき（AI確認用コピー・全削除・プリセットの作成と読み込み）
   const currentPreset = presetView ? data?.presets.find(p => p.id === presetView.id) : undefined;
   const openTitles = () => { closeMenu(); setTitlesOpen(true); };
@@ -1907,6 +1954,40 @@ export default function App() {
     setClearing({ date, entries });
   };
   const hasEntries = !!(activeDay && data?.days[activeDay]?.entries.length);
+  const exportData = async () => {
+    blurActive();
+    await saver.flush().catch(() => {}); // 保存できなくても、今の内容を書き出す
+    closeMenu();
+    try { downloadBackup(dataRef.current!); } catch (e) { setInfo({ title: 'エクスポートできません', message: (e as Error).message }); }
+  };
+  const startImport = () => {
+    try {
+      if (typeof FileReader === 'undefined' || !importInput.current) throw new Error();
+      importInput.current.click();
+    } catch { closeMenu(); setInfo({ title: 'インポートできません', message: 'このブラウザーではファイルを選択・読み込みできません。' }); }
+  };
+  const readImport = async (file: File) => {
+    closeMenu();
+    try { setImporting(parseBackup(await file.text())); }
+    catch (e) { setInfo({ title: 'インポートできません', message: `${(e as Error).message}今のデータは変更していません。` }); }
+  };
+  /** バックアップの内容に置き換える。保存に成功してから画面に反映し、失敗したら今のデータを残す。 */
+  const replaceAll = async (next: Data) => {
+    blurActive();
+    await saver.flush().catch(() => {});
+    const restored = purgeTrash(next);
+    await persistData(db.current!, restored);
+    saver.accept(restored);
+    dataRef.current = restored;
+    setData(restored); setStorageError('');
+    // 開いている画面をすべて閉じて、最初から表示する
+    setImporting(null); setEntryEditor(null); setPresetEditor(null); setPresetView(null); setPresetsOpen(false); setTitlesOpen(false);
+    setDailyEditor(false); setRecEditor(false); setRuleDetail(null); setChangelogOpen(false); setPresetDialog(null); setClearing(null);
+    setDayOpen({ calendar: null, agenda: null }); setCalMonth(monthOf(todayKey())); agendaPos.current = null;
+    setTitleEdit(null); setDoneOpen(new Set()); setRecScroll(n => n + 1); setImageVersion(v => v + 1);
+    window.scrollTo(0, 0);
+    setToast('インポートしました');
+  };
   const footer = version && 'serviceWorker' in navigator ? <UpdateFooter version={version} onSave={() => saver.flush()} /> : undefined;
   let sheet: ReactNode = null;
   if (data) {
@@ -1919,9 +2000,15 @@ export default function App() {
       sheet = <><div className="sheet-title">タブの並び替え</div><ReorderView tabs={data.tabs} onMove={(a, b) => update(moveTab(dataRef.current!, a, b))} /></>;
     } else if (menuView === 'trash') {
       sheet = <><div className="sheet-title">ゴミ箱</div><TrashView trash={data.trash} onRestore={id => update(restoreTab(dataRef.current!, id))} /></>;
+    } else if (menuView === 'backup') {
+      sheet = <><div className="sheet-title">バックアップ</div><div className="sheet-scroll">
+        <p className="sheet-note">手帳のデータを1つのファイルに書き出し、そのファイルから元に戻せます。画像は含まれません。</p>
+        <SheetItem icon="download" label="エクスポート" onClick={() => void exportData()} />
+        <SheetItem icon="upload" label="インポート" onClick={startImport} />
+      </div></>;
     } else {
       sheet = <><div className="sheet-scroll">
-        {currentPreset && <>
+        {currentPreset && !changelogOpen && <>
           <SheetItem icon="edit" label="名前の変更" onClick={() => { closeMenu(); setPresetAction({ kind: 'rename', preset: currentPreset }); }} />
           <SheetItem icon="trash" label="このプリセットを削除" danger onClick={() => { closeMenu(); setPresetAction({ kind: 'remove', preset: currentPreset }); }} />
         </>}
@@ -1931,8 +2018,10 @@ export default function App() {
         <SheetItem icon="trash" label="ゴミ箱" disabled={screenOpen} onClick={showTrash} />
         <SheetItem icon="label" label="予定タイトル一覧" disabled={screenOpen} onClick={openTitles} />
         <SheetItem icon="preset" label="プリセット管理" disabled={screenOpen} onClick={openPresets} />
+        <SheetItem icon="backup" label="バックアップ" disabled={screenOpen} onClick={() => setMenuView('backup')} />
         {dayScreen && <SheetItem icon="copy" label="AI確認用コピー" onClick={() => void copyForAi()} />}
         {dayScreen && <SheetItem icon="sweep" label="この日の予定を全削除" danger onClick={startClear} />}
+        <SheetItem icon="history" label="更新履歴" disabled={changelogOpen} onClick={() => { closeMenu(); setChangelogOpen(true); }} />
       </div>{footer}</>;
     }
   } else sheet = footer;
@@ -2016,6 +2105,11 @@ export default function App() {
       await commitNow(clearEntries(dataRef.current!, clearing.date)); setClearing(null);
     }} />}
     {manualCopy !== null && <ManualCopy text={manualCopy} onClose={() => setManualCopy(null)} />}
+    {changelogOpen && <Changelog onBack={() => setChangelogOpen(false)} />}
+    <input ref={importInput} type="file" accept=".json,application/json" hidden aria-label="バックアップのファイル"
+      onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ''; if (file) void readImport(file); }} />
+    {importing && <ImportConfirm onCancel={() => setImporting(null)} onConfirm={() => replaceAll(importing)} />}
+    {info && <InfoModal title={info.title} message={info.message} onClose={() => setInfo(null)} />}
     {data && entryEditor && <EntryEditor key={entryEditor.entry.id} state={entryEditor} data={data} onCancel={() => setEntryEditor(null)}
       onAddImages={async files => {
         // 1枚ずつ保存し、失敗したらそこで止める（それまでに保存した画像は残す）

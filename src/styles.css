@@ -491,7 +491,8 @@ textarea.text {
 .sheet { position: fixed; inset: 0; z-index: 100; }
 .scrim { position: absolute; inset: 0; background: rgba(0, 0, 0, .55); opacity: 0; transition: opacity .2s; }
 .sheet.show .scrim { opacity: 1; }
-.sheet.closing { pointer-events: none; } /* 閉じる動きの間は、下の画面の操作を妨げない */
+.sheet.closing { pointer-events: none; }
+.sheet-note { margin: 0; padding: 0 24px 8px; color: var(--text-sub); font-size: 13px; line-height: 1.6; } /* 閉じる動きの間は、下の画面の操作を妨げない */
 .sheet-panel {
   position: absolute;
   left: 0; right: 0; bottom: 0;
@@ -733,6 +734,14 @@ textarea.text {
 .image-thumb { width: 48px; height: 48px; object-fit: cover; border-radius: 6px; flex: 0 0 48px; background: var(--s-surface-2); }
 .image-order-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .image-add { background: var(--s-surface) !important; }
+/* 更新履歴：日付の見出しの下に、変更内容を1件ずつ「・」付きで並べる */
+.changelog-day { padding: 14px 0; border-bottom: 1px solid var(--s-line); }
+.changelog-day:last-child { border-bottom: 0; }
+.changelog-day h2 { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.changelog-day ul { list-style: none; margin: 8px 0 0; padding: 0; }
+.changelog-day li { padding-left: 1em; text-indent: -1em; font-size: 14px; line-height: 1.7; color: var(--s-text-soft); overflow-wrap: anywhere; }
+.changelog-day li + li { margin-top: 4px; }
+.changelog-day li::before { content: '・'; }
 /* AI確認用コピー（自動でコピーできなかったとき） */
 .manual-copy { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .manual-copy .field-error { margin: 0; }

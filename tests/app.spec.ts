@@ -725,6 +725,92 @@ test.describe('予定の追加機能（予定タイトル一覧・プリセッ�
   });
 });
 
+test.describe('メニューの並び・バックアップ・更新履歴', () => {
+  test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(new Date('2026-12-13T10:00:00+09:00')); });
+  const sheet = (page: Page) => page.getByRole('dialog', { name: 'メニュー' });
+  const items = (page: Page) => sheet(page).locator('.sheet-scroll .sheet-item').allInnerTexts();
+
+  test('メニューの項目と並び順。画面に関係する項目は、その画面のときだけ出す', async ({ page }) => {
+    await open(page);
+    await page.getByRole('button', { name: 'メニュー', exact: true }).click();
+    expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', 'プリセット管理', 'バックアップ', '更新履歴']);
+    await page.goBack();
+    await page.getByRole('button', { name: '2026-12-13 今日' }).click();
+    await page.getByRole('button', { name: 'メニュー', exact: true }).click();
+    expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', 'プリセット管理', 'バックアップ', 'AI確認用コピー', 'この日の予定を全削除', '更新履歴']);
+    // 更新履歴：全画面の画面。開いている間は「更新履歴」以外の全体の項目は押せない
+    await sheet(page).getByRole('button', { name: '更新履歴' }).click();
+    const history = page.getByRole('dialog', { name: '更新履歴' });
+    await expect(history.getByText('まだ更新履歴はありません')).toBeVisible();
+    await page.getByRole('button', { name: 'メニュー', exact: true }).click();
+    expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', 'プリセット管理', 'バックアップ', '更新履歴']);
+    for (const name of ['新規作成', '予定タイトル一覧', 'バックアップ', '更新履歴']) await expect(sheet(page).getByRole('button', { name, exact: true })).toBeDisabled();
+    await page.goBack();
+    await page.goBack();
+    await expect(history).toHaveCount(0);
+    await expect(page.locator('.day-head h1')).toHaveText('12月13日'); // 元の画面に戻る
+  });
+
+  test('バックアップ：エクスポートしたファイルをインポートすると同じ状態に戻る。読めないファイルは断る', async ({ page }) => {
+    await open(page);
+    await menuItem(page, '新規作成');
+    await sheet(page).getByRole('button', { name: 'メモ', exact: true }).click();
+    await page.keyboard.type('日記');
+    await page.keyboard.press('Enter');
+    await page.locator('.memo-text').fill('今日のこと');
+    await page.getByRole('tab', { name: 'カレンダー' }).click();
+    await page.getByRole('button', { name: '2026-12-13 今日' }).click();
+    await page.getByLabel('日付タイトル').fill('旅行');
+    await page.getByRole('button', { name: '時刻を追加' }).click();
+    await page.getByLabel('時刻', { exact: true }).fill('08:00');
+    await page.getByRole('combobox', { name: 'タイトル選択' }).selectOption({ label: '起床' });
+    await page.getByRole('button', { name: '決定' }).click();
+    await menuItem(page, 'バックアップ');
+    await expect(sheet(page).getByText('画像は含まれません')).toBeVisible();
+    const [download] = await Promise.all([page.waitForEvent('download'), sheet(page).getByRole('button', { name: 'エクスポート' }).click()]);
+    expect(download.suggestedFilename()).toMatch(/^techo-backup-20261213-\d{4}\.json$/);
+    const json = await new Promise<string>((resolve, reject) => {
+      download.createReadStream().then(stream => { let s = ''; stream.setEncoding('utf8'); stream.on('data', c => s += c); stream.on('end', () => resolve(s)); stream.on('error', reject); }, reject);
+    });
+    const saved = JSON.parse(json);
+    expect(saved.format).toBe('techo-backup');
+    expect(saved.data.days['2026-12-13'].title).toBe('旅行');
+    expect(saved.data.tabs.map((t: { title?: string }) => t.title)).toContain('日記');
+    // データを変えてから、インポートで元に戻す
+    await page.getByRole('tab', { name: '日記' }).click();
+    await menuItem(page, 'タブの削除');
+    await page.getByRole('tab', { name: 'カレンダー' }).click();
+    await page.getByLabel('日付タイトル').fill('変更');
+    const pick = async (buffer: Buffer) => {
+      await menuItem(page, 'バックアップ');
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), sheet(page).getByRole('button', { name: 'インポート' }).click()]);
+      await chooser.setFiles({ name: 'backup.json', mimeType: 'application/json', buffer });
+    };
+    await pick(Buffer.from('{"app":"memo"}'));
+    const info = page.getByRole('dialog', { name: 'インポートできません' });
+    await expect(info).toContainText('手帳のバックアップではありません。今のデータは変更していません。');
+    await info.getByRole('button', { name: 'OK' }).click();
+    await expect(page.getByLabel('日付タイトル')).toHaveValue('変更');
+    await pick(Buffer.from(json));
+    const confirm = page.getByRole('dialog', { name: 'データを置き換えますか？' });
+    await expect(confirm).toContainText('画像はそのまま残ります。');
+    await confirm.getByRole('button', { name: 'キャンセル' }).click();
+    await expect(page.getByLabel('日付タイトル')).toHaveValue('変更');
+    await pick(Buffer.from(json));
+    await confirm.getByRole('button', { name: '置き換える' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'インポートしました' })).toBeVisible();
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '日記']);
+    await expect(page.locator('.month-navigation h2')).toHaveText('12月'); // 開いていた日別画面は閉じる
+    await page.getByRole('button', { name: '2026-12-13 今日 予定あり' }).click();
+    await expect(page.getByLabel('日付タイトル')).toHaveValue('旅行');
+    await expect.poll(async () => (await savedData(page))?.days['2026-12-13'].title).toBe('旅行');
+    await page.reload();
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '日記']);
+    await page.getByRole('tab', { name: '日記' }).click();
+    await expect(page.locator('.memo-text')).toHaveValue('今日のこと');
+  });
+});
+
 test.describe('タブの削除・ゴミ箱・並び替え', () => {
   test('固定タブは削除できない。ユーザータブは削除するとゴミ箱へ入り、元に戻すと末尾に戻る', async ({ page }) => {
     await open(page);
@@ -842,6 +928,12 @@ test.describe('画面幅', () => {
       await page.getByRole('button', { name: 'メニュー', exact: true }).click();
       await expect(page.getByRole('dialog', { name: 'メニュー' })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'バックアップ' }).click();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await page.goBack();
+      await menuItem(page, '更新履歴');
+      await page.waitForTimeout(400);
+      expect(await page.locator('.screen').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     });
   }
 });
@@ -897,6 +989,8 @@ test('外部への通信をせず、コンソールにエラーが出ない', as
   await page.getByRole('dialog', { name: 'AI確認用コピー' }).or(page.getByRole('status').filter({ hasText: 'コピーしました' })).first().waitFor();
   if (await page.getByRole('dialog', { name: 'AI確認用コピー' }).count()) await page.goBack();
   await menuItem(page, '予定タイトル一覧');
+  await page.goBack();
+  await menuItem(page, '更新履歴');
   await page.goBack();
   await page.goBack();
   await page.getByRole('tab', { name: '予定一覧' }).click();

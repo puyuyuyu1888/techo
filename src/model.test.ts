@@ -8,7 +8,7 @@ import {
   setRuleName, toggleOccurrence,
   calendarDays, currentRow, displayTitle, formatElapsed, initialTitles, removeEntry, saveEntry, saveTitle, setDay, setElapsedTitle, timelineRows,
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
-  renamePreset, savePreset, setPresetEntries, type Entry,
+  renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup,
 } from './model';
 
 describe('予定の追加機能', () => {
@@ -69,6 +69,18 @@ describe('予定の追加機能', () => {
     expect(buildAiReview('2026-12-13', d.days['2026-12-13'].entries, d.titles)).not.toContain('仕事');
     expect(longDateLabel('2025-11-06', 2026)).toBe('2025年11月6日（木）');
     expect(longDateLabel('2026-11-22', 2026)).toBe('11月22日（日）');
+  });
+  it('バックアップ：書き出した内容から同じ状態に戻せる。形式の違うファイルは理由を付けて断る', () => {
+    const d = createUserTab(savePreset(base(), '2026-12-13', '平日', 'p1'), 'memo');
+    const json = serializeBackup(d, new Date('2026-12-13T01:02:03Z'));
+    expect(JSON.parse(json)).toMatchObject({ format: 'techo-backup', schemaVersion: 1, exportedAt: '2026-12-13T01:02:03.000Z' });
+    expect(parseBackup(json)).toEqual(d);
+    expect(parseBackup(`﻿${json}`)).toEqual(d);
+    expect(() => parseBackup('{')).toThrow('JSON ファイルとして読み込めませんでした。');
+    expect(() => parseBackup(JSON.stringify({ app: 'memo', tabs: [] }))).toThrow('手帳のバックアップではありません。');
+    expect(() => parseBackup(JSON.stringify({ format: 'techo-backup', schemaVersion: 2, data: d }))).toThrow('対応していないバックアップの版です。');
+    expect(() => parseBackup(JSON.stringify({ format: 'techo-backup', schemaVersion: 1, data: { ...d, tabs: 'x' } }))).toThrow('バックアップの中身が正しくありません。');
+    expect(backupFilename(new Date(2026, 11, 3, 9, 5))).toBe('techo-backup-20261203-0905.json');
   });
   it('この日の予定を全削除：時刻だけを消し、日付タイトルは残す', () => {
     const d = clearEntries(base(), '2026-12-13');
