@@ -352,6 +352,147 @@ test.describe('定期タブ', () => {
   });
 });
 
+test.describe('予定（カレンダー・予定一覧・日別画面）', () => {
+  test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(new Date('2026-12-13T10:00:00+09:00')); });
+  const month = (page: Page) => page.locator('.month-navigation h2');
+  const dayHeading = (page: Page) => page.locator('.day-head h1');
+
+  test('カレンダー：上スワイプで翌月、下スワイプで前月。スワイプでは日付を開かない。今月ボタン', async ({ page }) => {
+    await open(page);
+    await expect(month(page)).toHaveText('12月');
+    await expect(page.getByRole('button', { name: '今月' })).toHaveCount(0);
+    await swipe(page, 0, -200);
+    await expect(month(page)).toHaveText('1月');
+    await expect(page.locator('.year-label')).toHaveText('2027');
+    await expect(page.locator('.day-detail')).toHaveCount(0);
+    await swipe(page, 0, 200);
+    await expect(page.locator('.calendar-day')).toHaveCount(35); // その月に必要な行数（12月は5週、11月は6週）
+    await swipe(page, 0, 200);
+    await expect(month(page)).toHaveText('11月');
+    await expect(page.locator('.calendar-day')).toHaveCount(42);
+    await swipe(page, 0, 30); // 動きが足りない
+    await expect(month(page)).toHaveText('11月');
+    await page.getByRole('button', { name: '今月' }).click();
+    await expect(month(page)).toHaveText('12月');
+    await expect(page.getByRole('button', { name: '今月' })).toHaveCount(0);
+    await swipe(page, -200); // 左右スワイプは今までどおりタブの切り替え
+    await expect(activeTab(page)).toHaveText('毎日');
+  });
+
+  test('日付をタップすると日別画面。左右スワイプで日付を移り、戻ると最後に表示していた日の月。タブをもう一度タップしても戻る', async ({ page }) => {
+    await open(page);
+    await page.getByRole('button', { name: '2026-12-13 今日' }).click();
+    await expect(dayHeading(page)).toHaveText('12月13日');
+    await expect(page.locator('.date-weekday')).toHaveText('日曜日 ・ 今日');
+    await expect(activeTab(page)).toHaveText('カレンダー');
+    await swipe(page, -200);
+    await expect(dayHeading(page)).toHaveText('12月14日');
+    await expect(activeTab(page)).toHaveText('カレンダー'); // タブは切り替わらない
+    await swipe(page, 200);
+    await swipe(page, 200);
+    await expect(dayHeading(page)).toHaveText('12月12日');
+    // 別のタブへ移って戻ると、日別画面のまま
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await page.getByRole('tab', { name: 'カレンダー' }).click();
+    await expect(dayHeading(page)).toHaveText('12月12日');
+    await page.getByRole('tab', { name: 'カレンダー' }).click(); // もう一度タップすると戻る
+    await expect(month(page)).toHaveText('12月');
+    await page.getByRole('button', { name: '2026-12-31' }).click();
+    await swipe(page, -200);
+    await expect(dayHeading(page)).toHaveText('1月1日');
+    await page.goBack();
+    await expect(month(page)).toHaveText('1月');
+    await page.getByRole('button', { name: '2027-01-05' }).click();
+    await page.getByRole('button', { name: 'カレンダーに戻る' }).click();
+    await expect(month(page)).toHaveText('1月');
+    // 別のタブから切り替えたときは今月
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await page.getByRole('tab', { name: 'カレンダー' }).click();
+    await expect(month(page)).toHaveText('12月');
+  });
+
+  test('時刻の追加・修正・削除。経過時間行とそのタイトル、▶、新しいタイトルの追加、同じ時刻は登録できない', async ({ page }) => {
+    await open(page);
+    await page.getByRole('button', { name: '2026-12-13 今日' }).click();
+    const add = async (time: string, free: string, select?: string) => {
+      await page.getByRole('button', { name: '時刻を追加' }).click();
+      const card = page.getByRole('dialog', { name: '新規時刻入力' });
+      await card.getByLabel('時刻', { exact: true }).fill(time);
+      if (free) await card.getByLabel('自由入力タイトル').fill(free);
+      if (select) await card.getByRole('combobox', { name: 'タイトル選択' }).selectOption({ label: select });
+      return card;
+    };
+    let card = await add('08:00', '', '起床');
+    await card.getByRole('button', { name: '決定' }).click();
+    await expect(card).toHaveCount(0);
+    card = await add('11:00', '朝の', '＋ 新しいタイトルを追加');
+    await card.getByLabel('新しいタイトル選択名').fill('散歩');
+    await card.getByRole('button', { name: '追加' }).click();
+    await expect(card.getByRole('combobox', { name: 'タイトル選択' })).toHaveValue(/.+/);
+    await card.getByRole('button', { name: '決定' }).click();
+    await expect(card).toHaveCount(0);
+    await expect(page.locator('.entry-content')).toHaveText(['08:00起床', '11:00朝の散歩']);
+    // 経過時間行（今は10:00なので、▶ は経過時間行）
+    const elapsed = page.locator('.elapsed-row .elapsed-content');
+    await expect(elapsed).toHaveText('（3時間）');
+    await expect(page.locator('.elapsed-row').getByLabel('現在の予定')).toHaveText('▶');
+    await expect(page.locator('.current-icon')).toHaveCount(1);
+    await elapsed.click();
+    await page.keyboard.type('準備');
+    await page.keyboard.press('Enter');
+    await expect(elapsed).toHaveText('準備（3時間）');
+    // 同じ時刻は登録できない
+    card = await add('08:00', '二度寝');
+    await card.getByRole('button', { name: '決定' }).click();
+    await expect(card.getByRole('alert')).toHaveText('同じ時刻が登録されています。');
+    await card.getByRole('button', { name: 'キャンセル' }).click();
+    await expect(card).toHaveCount(0);
+    // 修正：時刻を変えると並べ直す
+    await page.getByRole('button', { name: '08:00を修正' }).click();
+    card = page.getByRole('dialog', { name: '時刻の修正' });
+    await card.getByLabel('時刻', { exact: true }).fill('12:30');
+    await card.getByRole('button', { name: '決定' }).click();
+    await expect(page.locator('.entry-content')).toHaveText(['11:00朝の散歩', '12:30起床']);
+    await expect(elapsed).toHaveText('（1時間30分）');
+    // 削除（経過時間タイトルは区間の開始側の予定に結びつき、最後の時刻になっても残る。消えるときは確認画面に出す）
+    await page.getByRole('button', { name: '12:30を修正' }).click();
+    await page.getByRole('dialog', { name: '時刻の修正' }).getByRole('button', { name: '削除' }).click();
+    const confirm = page.getByRole('dialog', { name: '時刻を削除' });
+    await expect(confirm).toContainText('経過時間タイトル「準備」も削除されます。');
+    await confirm.getByRole('button', { name: '削除' }).click();
+    await expect(page.locator('.entry-content')).toHaveText(['11:00朝の散歩']);
+    await expect.poll(async () => (await savedData(page))?.days['2026-12-13'].entries.map((e: { time: string }) => e.time)).toEqual(['11:00']);
+    expect((await savedData(page)).titles.map((t: { name: string }) => t.name)).toContain('散歩');
+    // カレンダーに点が付く。戻る操作でカードを閉じ、次に日別画面を閉じる
+    await page.getByRole('button', { name: '時刻を追加' }).click();
+    await page.goBack();
+    await expect(page.getByRole('dialog', { name: '新規時刻入力' })).toHaveCount(0);
+    await expect(dayHeading(page)).toHaveText('12月13日');
+    await page.goBack();
+    await expect(page.getByRole('button', { name: '2026-12-13 今日 予定あり' })).toBeVisible();
+  });
+
+  test('予定一覧：今日の行を強調。タップで日別画面、戻ると元の位置。日付タイトルを表示する', async ({ page }) => {
+    await open(page);
+    await page.getByRole('tab', { name: '予定一覧' }).click();
+    const today = page.locator('.ten-day-row.is-today');
+    await expect(today).toHaveText('12月13日（日）');
+    await expect(today).toBeInViewport();
+    // 画面の位置でタップする（locator の click は一覧を少しスクロールしてから押すため）
+    const box = (await page.locator('.ten-day-row[data-date="2026-12-15"] button').boundingBox())!;
+    await page.mouse.click(box.x + 40, box.y + box.height / 2);
+    await expect(dayHeading(page)).toHaveText('12月15日');
+    await expect(page.locator('.date-weekday')).toHaveText('火曜日');
+    await page.getByLabel('日付タイトル').fill('旅行');
+    await page.getByRole('button', { name: '予定一覧に戻る' }).click();
+    await expect(page.locator('.ten-day-row[data-date="2026-12-15"]')).toHaveText('12月15日（火）旅行');
+    expect(await today.evaluate(el => el.getBoundingClientRect().top)).toBeCloseTo(box.y - 130 - 8, -1); // タップしたときと同じ位置（今日が一番上）
+    await expect.poll(async () => (await savedData(page))?.days['2026-12-15']?.title).toBe('旅行');
+    await page.getByRole('tab', { name: 'カレンダー' }).click();
+    await expect(page.getByRole('button', { name: '2026-12-15 予定あり' })).toBeVisible();
+  });
+});
+
 test.describe('タブの削除・ゴミ箱・並び替え', () => {
   test('固定タブは削除できない。ユーザータブは削除するとゴミ箱へ入り、元に戻すと末尾に戻る', async ({ page }) => {
     await open(page);
@@ -425,6 +566,29 @@ test.describe('画面幅', () => {
       expect(await detail.evaluate(el => el.scrollWidth <= el.clientWidth && [...el.querySelectorAll('.chip')].every(c => c.getBoundingClientRect().right <= window.innerWidth))).toBe(true);
       await page.goBack();
       await page.goBack();
+      // カレンダー・日別画面・時刻の入力カード
+      await page.getByRole('tab', { name: 'カレンダー' }).click();
+      const noScroll = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+      expect(await noScroll()).toBe(true);
+      await page.locator('.calendar-day').nth(10).click();
+      await page.getByLabel('日付タイトル').fill('とても長い日付タイトルとても長い日付タイトルとても長い日付タイトル');
+      await page.getByRole('button', { name: '時刻を追加' }).click();
+      const card = page.getByRole('dialog', { name: '新規時刻入力' });
+      await card.getByLabel('時刻', { exact: true }).fill('08:00');
+      await card.getByLabel('自由入力タイトル').fill('とても長い予定のタイトルとても長い予定のタイトル');
+      await card.getByRole('combobox', { name: 'タイトル選択' }).selectOption({ label: '＋ 新しいタイトルを追加' });
+      expect(await card.evaluate(el => [...el.querySelectorAll('input, select, button')].every(c => c.getBoundingClientRect().right <= window.innerWidth))).toBe(true);
+      await card.getByRole('button', { name: 'キャンセル' }).first().click();
+      await card.getByRole('button', { name: '決定' }).click();
+      await page.getByRole('button', { name: '時刻を追加' }).click();
+      await card.getByLabel('時刻', { exact: true }).fill('09:00');
+      await card.getByRole('combobox', { name: 'タイトル選択' }).selectOption({ label: '作業' });
+      await card.getByRole('button', { name: '決定' }).click();
+      await expect(card).toHaveCount(0);
+      expect(await noScroll()).toBe(true);
+      await page.goBack();
+      await page.getByRole('tab', { name: '予定一覧' }).click();
+      expect(await noScroll()).toBe(true);
       await page.getByRole('button', { name: 'メニュー', exact: true }).click();
       await expect(page.getByRole('dialog', { name: 'メニュー' })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -464,6 +628,18 @@ test('外部への通信をせず、コンソールにエラーが出ない', as
   await page.goBack();
   await page.goBack();
   await expect(page.locator('.rec-row').first()).toBeVisible(); // 1/3 に登録したので、今年の予定がある
+  await page.getByRole('tab', { name: 'カレンダー' }).click();
+  await swipe(page, 0, -200);
+  await page.locator('.calendar-day').nth(10).click();
+  await page.getByRole('button', { name: '時刻を追加' }).click();
+  await page.getByLabel('時刻', { exact: true }).fill('07:00');
+  await page.getByRole('combobox', { name: 'タイトル選択' }).selectOption({ label: '起床' });
+  await page.getByRole('button', { name: '決定' }).click();
+  await swipe(page, -200);
+  await page.goBack();
+  await page.getByRole('tab', { name: '予定一覧' }).click();
+  await page.locator('.ten-day-row.is-today button').click();
+  await page.goBack();
   expect(errors).toEqual([]);
   expect(requests.every(url => url.startsWith('http://127.0.0.1:4173/') || /^(data|blob):/.test(url))).toBe(true);
 });

@@ -8,6 +8,8 @@ import {
   dailyItemsOn, dailyPendingCount, dateLabel, daysBefore, deleteDailyItem, deleteRule, isDailyChecked, moveDailyItem, moveRule, newDailyItem,
   newRule, occKey, occurrencesOf, recDueCount, ruleText, sameSet, setDailyCheck, setDailyName, setRuleName, finishRule, todayKey, toggleOccurrence,
   type Data, type ListChild, type ListTab, type MemoTab, type Tab, type TrashEntry, type UserTab, type UserTabType,
+  calendarDays, currentRow, dayLabel, displayTitle, dowOfKey, emptyDay, formatElapsed, hasSchedule, parseKey, pointTime, removeEntry, saveEntry,
+  saveTitle, setDay, setElapsedTitle, shiftDay, timelineRows, type Entry, type TitleOption,
 } from './model';
 import { loadData, openAppDatabase, persistData, requestPersistence, type AppDatabase } from './storage';
 import { Autosave } from './autosave';
@@ -743,6 +745,349 @@ function RuleDetail({ data, today, ruleId, isNew, update, onBack }: {
   </Screen>;
 }
 
+/* ---------- 予定（カレンダー・予定一覧・日別画面）。見た目と動きは予定アプリと同じ ---------- */
+type SchedTab = 'calendar' | 'agenda';
+type Month = { y: number; m: number };   // m は1〜12
+const monthOf = (k: string): Month => { const { y, m } = parseKey(k); return { y, m }; };
+const addMonth = (mo: Month, n: number): Month => { const x = new Date(mo.y, mo.m - 1 + n, 1); return { y: x.getFullYear(), m: x.getMonth() + 1 }; };
+const WEEK_HEAD = ['月', '火', '水', '木', '金', '土', '日'];
+const weekdayClass = (k: string) => `weekday-${(dowOfKey(k) + 6) % 7}`;  // 5：土曜、6：日曜の色
+const MONTH_SWIPE = 50;  // 月・日付の切り替え：この距離以上動かし、主な向きの動きがもう一方の1.5倍以上のとき
+
+/** カレンダー（月表示）。上スワイプで翌月、下スワイプで前月。スライドするのは日付のマスだけ。 */
+function CalendarView({ data, today, month, preview, onMonth, onOpen }: {
+  data: Data; today: string; month: Month; preview: boolean; onMonth: (m: Month) => void; onOpen: (k: string) => void;
+}) {
+  const grid = useRef<HTMLDivElement>(null), slide = useRef<'' | 'up' | 'down'>('');
+  const start = useRef<{ pid: number; x: number; y: number } | null>(null);
+  const shift = (n: number) => { slide.current = n > 0 ? 'up' : 'down'; onMonth(addMonth(month, n)); };
+  // 日付のマスは作り直さず（触れている要素を消さないため）、アニメーションだけをやり直す
+  useLayoutEffect(() => {
+    const el = grid.current;
+    if (!el) return;
+    el.classList.remove('slide-up', 'slide-down');
+    if (slide.current) { void el.offsetWidth; el.classList.add(`slide-${slide.current}`); slide.current = ''; }
+  }, [month.y, month.m]);
+  const thisMonth = monthOf(today), isThisMonth = month.y === thisMonth.y && month.m === thisMonth.m;
+  return <section className="sch calendar" aria-label="月間カレンダー"
+    onPointerDown={preview ? undefined : e => {
+      // 画面の左右の端から始めた操作は扱わない（Android の戻る操作と区別）
+      start.current = !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0) || e.clientX < EDGE || e.clientX > window.innerWidth - EDGE ? null : { pid: e.pointerId, x: e.clientX, y: e.clientY };
+    }}
+    onPointerUp={preview ? undefined : e => {
+      const s = start.current;
+      start.current = null;
+      if (!s || s.pid !== e.pointerId) return;
+      const dx = e.clientX - s.x, dy = e.clientY - s.y;
+      if (Math.abs(dy) >= MONTH_SWIPE && Math.abs(dy) >= 1.5 * Math.abs(dx)) { suppressNextClick = true; shift(dy < 0 ? 1 : -1); } // スワイプでは日付を開かない
+    }}
+    onPointerCancel={() => { start.current = null; }}>
+    <div className="month-navigation">
+      <div><span className="year-label">{month.y}</span><h2>{month.m}<span>月</span></h2></div>
+      <div className="month-controls">{!isThisMonth && <button type="button" className="today-button" tabIndex={preview ? -1 : undefined}
+        onClick={preview ? undefined : () => { slide.current = ''; onMonth(thisMonth); }}>今月</button>}</div>
+    </div>
+    <div className="weekday-grid">{WEEK_HEAD.map((w, i) => <span key={w} className={`weekday-${i}`}>{w}</span>)}</div>
+    <div className="calendar-clip"><div ref={grid} className="calendar-grid">{calendarDays(month.y, month.m).map(k => {
+      const has = hasSchedule(data, k), outside = parseKey(k).m !== month.m;
+      return <button key={k} type="button" className={`calendar-day ${weekdayClass(k)}${outside ? ' outside-month' : ''}${k === today ? ' is-today' : ''}`}
+        aria-label={`${k}${k === today ? ' 今日' : ''}${has ? ' 予定あり' : ''}`} tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : () => onOpen(k)}>
+        <span className="day-number">{parseKey(k).d}</span><span className={`event-dot${has ? ' visible' : ''}`} aria-hidden="true" />
+      </button>;
+    })}</div></div>
+  </section>;
+}
+
+/** 予定一覧：今日を初期位置に、前後の日付を縦にスクロール（表示範囲は前後90日で、スクロールに合わせて入れ替える）。 */
+type ListPosition = { date: string; offset: number };
+const LIST_RADIUS = 90, LIST_ROWS = LIST_RADIUS * 2 + 1, LIST_EDGE = 30;
+function AgendaView({ data, today, position, preview, onOpen }: {
+  data: Data; today: string; position?: { current: ListPosition | null }; preview: boolean; onOpen: (k: string) => void;
+}) {
+  const own = useRef<ListPosition | null>(null), pos = position ?? own;
+  const list = useRef<HTMLDivElement>(null);
+  const initial = useRef(pos.current ?? { date: today, offset: 0 });
+  const pending = useRef<ListPosition | null>(initial.current);
+  const [start, setStart] = useState(() => shiftDay(initial.current.date, -LIST_RADIUS));
+  const dates = Array.from({ length: LIST_ROWS }, (_, i) => shiftDay(start, i));
+  const measure = () => {
+    const el = list.current!, rows = el.querySelectorAll<HTMLElement>('.ten-day-row');
+    const height = rows[0]?.getBoundingClientRect().height;
+    if (!height) return null;
+    const index = Math.min(rows.length - 1, Math.max(0, Math.floor(el.scrollTop / height)));
+    return { index, date: rows[index].dataset.date!, offset: el.scrollTop - index * height };
+  };
+  useLayoutEffect(() => {
+    const el = list.current!;
+    const restore = () => {
+      const anchor = pending.current ?? pos.current ?? initial.current;
+      const row = el.querySelector<HTMLElement>(`[data-date="${anchor.date}"]`);
+      if (!row) return;
+      el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top + anchor.offset;
+      pos.current = anchor; pending.current = null;
+    };
+    // 一覧だけをスクロールする（高さは画面の下端まで。画面全体はスクロールさせない）
+    const resize = () => {
+      el.style.height = `${Math.max(1, window.innerHeight - el.getBoundingClientRect().top - window.scrollY)}px`;
+      if (!el.closest('.peek') && window.scrollY) window.scrollTo(0, 0);
+      restore();
+    };
+    resize();
+    window.addEventListener('resize', resize);
+    return () => {
+      const anchor = measure();
+      if (anchor && !pending.current) pos.current = { date: anchor.date, offset: anchor.offset };
+      window.removeEventListener('resize', resize);
+    };
+  }, [start]);
+  const scroll = () => {
+    if (pending.current) return;
+    const anchor = measure();
+    if (!anchor) return;
+    pos.current = { date: anchor.date, offset: anchor.offset };
+    const el = list.current!, visible = Math.ceil(el.clientHeight / el.firstElementChild!.getBoundingClientRect().height);
+    if (anchor.index < LIST_EDGE || anchor.index + visible >= LIST_ROWS - LIST_EDGE) {
+      pending.current = pos.current;
+      setStart(shiftDay(anchor.date, -LIST_RADIUS));
+    }
+  };
+  return <section className="sch ten-day-list" aria-label="予定一覧"><div ref={list} className="date-scroll" onScroll={scroll}>
+    {dates.map(k => {
+      const day = data.days[k], isToday = k === today, label = dayLabel(k);
+      return <article key={k} className={`ten-day-row${isToday ? ' is-today' : ''}`} data-date={k}>
+        <button type="button" className="ten-day-heading" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : () => onOpen(k)}
+          aria-label={isToday ? `${label} 今日${day?.title ? ` ${day.title}` : ''}` : undefined}>
+          <span className={`ten-day-date ${weekdayClass(k)}`}>{label}</span>
+          {day?.title && <span className="ten-day-title">{day.title}</span>}
+        </button>
+      </article>;
+    })}
+  </div></section>;
+}
+
+/** 日付タイトル（1日1件、自由入力。入力するたびに自動保存）。 */
+function DayTitle({ initial, readOnly, onChange, onFlush }: { initial: string; readOnly: boolean; onChange: (v: string) => void; onFlush: () => void }) {
+  const [value, setValue] = useState(initial);
+  return <input className="day-title" aria-label="日付タイトル" value={value} readOnly={readOnly} tabIndex={readOnly ? -1 : undefined}
+    onChange={e => { setValue(e.target.value); onChange(e.target.value); }} onBlur={onFlush}
+    onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur(); }} />;
+}
+/** 経過時間の行。タイトルは初期状態で空欄、タップで入力（自動保存）。経過時間の値は編集させない。 */
+function ElapsedContent({ entry, minutes, preview, onDraft, onFlush }: { entry: Entry; minutes: number; preview: boolean; onDraft: (v: string) => void; onFlush: () => void }) {
+  const [editing, setEditing] = useState(false), [text, setText] = useState(entry.elapsedTitle);
+  const duration = `（${formatElapsed(minutes)}）`;
+  return editing
+    ? <div className="elapsed-content"><input autoFocus aria-label="経過時間タイトル" value={text}
+      onChange={e => { setText(e.target.value); onDraft(e.target.value); }} onBlur={() => { onFlush(); setEditing(false); }}
+      onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur(); }} /><span className="entry-duration">{duration}</span></div>
+    : <button type="button" className="elapsed-content" aria-label={`${text}${duration}を編集`} tabIndex={preview ? -1 : undefined}
+      onClick={preview ? undefined : () => setEditing(true)}><span className="entry-title">{text}</span><span className="entry-duration">{duration}</span></button>;
+}
+/** 時刻・経過時間の一覧。今日の画面では、現在時刻にあたる行に「▶」を付ける。 */
+function Timeline({ entries, titles, active, preview, onEdit, onElapsedDraft, onFlush }: {
+  entries: Entry[]; titles: TitleOption[]; active?: string; preview: boolean; onEdit: (id: string) => void; onElapsedDraft: (id: string, v: string) => void; onFlush: () => void;
+}) {
+  return <div className="timeline">{timelineRows(entries).map(row => {
+    const key = `${row.kind}:${row.entry.id}`, title = displayTitle(row.entry, titles);
+    return <div key={key} className={`timeline-row ${row.kind}-row`}>
+      <span className="current-slot" aria-label={active === key ? '現在の予定' : undefined}>{active === key && <span className="current-icon">▶</span>}</span>
+      {row.kind === 'time'
+        ? <div className="entry-content"><button type="button" className="entry-time" aria-label={`${pointTime(row.entry)}を修正`} tabIndex={preview ? -1 : undefined}
+          onClick={preview ? undefined : () => onEdit(row.entry.id)}>{pointTime(row.entry)}</button><span className="entry-title">{title}</span></div>
+        : <ElapsedContent entry={row.entry} minutes={row.minutes} preview={preview} onDraft={v => onElapsedDraft(row.entry.id, v)} onFlush={onFlush} />}
+    </div>;
+  })}</div>;
+}
+
+/** 日別画面。左右スワイプで日付を移る（左で翌日、右で前日）。戻る操作で開いたときの画面に戻る。 */
+function DayView({ data, date, today, from, preview, update, flush, onBack, onMove, onAddTime, onEditTime }: {
+  data: Data; date: string; today: string; from: SchedTab; preview: boolean;
+  update: (fn: (d: Data) => Data, immediate?: boolean) => void; flush: () => void;
+  onBack: () => void; onMove: (delta: number) => void; onAddTime: () => void; onEditTime: (id: string) => void;
+}) {
+  const ref = useRef<HTMLElement>(null), slide = useRef<'' | 'next' | 'prev'>('');
+  const start = useRef<{ pid: number; x: number; y: number } | null>(null);
+  // 「▶」のため、今日の画面を開いているときだけ分の切り替わりで現在時刻を取り直す
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    if (date !== today) return;
+    const timer = window.setTimeout(() => setNow(new Date()), 60000 - Date.now() % 60000 + 20);
+    const visible = () => { if (document.visibilityState === 'visible') setNow(new Date()); };
+    document.addEventListener('visibilitychange', visible);
+    return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
+  }, [now, date, today]);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.classList.remove('slide-next', 'slide-prev');
+    if (slide.current) { void el.offsetWidth; el.classList.add(`slide-${slide.current}`); slide.current = ''; }
+  }, [date]);
+  const typing = () => !!(document.activeElement as Element | null)?.closest?.('input, textarea, select, [contenteditable]');
+  // キーボードが実際に出ているか（見えている高さが画面より大きく減っているか）
+  const keyboardOpen = () => { const vv = window.visualViewport; return typing() && !!vv && window.innerHeight - vv.height * vv.scale > 120; };
+  const canSwipe = () => !document.querySelector('dialog[open]') && !keyboardOpen();
+  const day = data.days[date] ?? emptyDay(), { m, d } = parseKey(date);
+  const active = currentRow(date, day.entries, now);
+  return <section ref={ref} className="sch day-detail" aria-label="日別予定"
+    onPointerDown={preview ? undefined : e => {
+      start.current = !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0) || e.clientX < EDGE || e.clientX > window.innerWidth - EDGE ||
+        (e.target as Element).closest('input, textarea, select') || !canSwipe() ? null : { pid: e.pointerId, x: e.clientX, y: e.clientY };
+    }}
+    onPointerUp={preview ? undefined : e => {
+      const s = start.current;
+      start.current = null;
+      if (!s || s.pid !== e.pointerId || !canSwipe()) return;
+      const dx = e.clientX - s.x, dy = e.clientY - s.y;
+      if (Math.abs(dx) < MONTH_SWIPE || Math.abs(dx) < 1.5 * Math.abs(dy)) return;
+      suppressNextClick = true; // スワイプで移ったときは、時刻や経過時間の行のタップとして扱わない
+      if (typing()) blurActive(); // 入力途中の内容を確定・保存してから移る
+      slide.current = dx < 0 ? 'next' : 'prev';
+      onMove(dx < 0 ? 1 : -1);
+    }}
+    onPointerCancel={() => { start.current = null; }}>
+    <header className="day-head">
+      <button type="button" className="icon-button back-button" aria-label={from === 'calendar' ? 'カレンダーに戻る' : '予定一覧に戻る'} tabIndex={preview ? -1 : undefined}
+        onClick={preview ? undefined : onBack}><Icon name="back" /></button>
+      <div className="header-title">
+        <h1>{m}月{d}日</h1>
+        <span className={`date-weekday ${weekdayClass(date)}`}>{DOW[dowOfKey(date)]}曜日{date === today ? ' ・ 今日' : ''}</span>
+      </div>
+    </header>
+    <div className="day-meta">
+      <DayTitle key={date} initial={day.title} readOnly={preview} onChange={title => update(x => setDay(x, date, { title }), false)} onFlush={flush} />
+      <button type="button" className="icon-button add-time" aria-label="時刻を追加" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : onAddTime}>＋</button>
+    </div>
+    <div className="schedule-area">
+      <Timeline key={date} entries={day.entries} titles={data.titles} active={active} preview={preview} onEdit={onEditTime} onFlush={flush}
+        onElapsedDraft={(id, v) => { if (!/[\r\n]/.test(v)) update(x => setElapsedTitle(x, date, id, v), false); }} />
+    </div>
+  </section>;
+}
+
+/** カード（確認画面・入力カード）。予定アプリと同じ。footer はカードの外（すぐ下）に置き、その操作では閉じない。 */
+function Modal({ children, title, onClose, busy = false, className = '', footer }: { children: ReactNode; title: string; onClose: () => void; busy?: boolean; className?: string; footer?: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null), outsideStart = useRef(false);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  useBackLayer(true, () => { if (!busyRef.current) onClose(); });
+  useLayoutEffect(() => {
+    const el = ref.current!, body = document.body, root = document.documentElement;
+    const x = window.scrollX, y = window.scrollY, opener = document.activeElement as HTMLElement | null;
+    const previous = { position: body.style.position, top: body.style.top, left: body.style.left, width: body.style.width, overflow: root.style.overflow };
+    body.style.position = 'fixed'; body.style.top = `-${y}px`; body.style.left = `-${x}px`; body.style.width = '100%'; root.style.overflow = 'hidden';
+    const viewport = window.visualViewport;
+    const resize = () => {
+      el.style.setProperty('--modal-height', `${viewport?.height ?? window.innerHeight}px`);
+      el.style.setProperty('--modal-center-y', `${(viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight) / 2}px`);
+    };
+    resize(); el.showModal();
+    viewport?.addEventListener('resize', resize); viewport?.addEventListener('scroll', resize); window.addEventListener('resize', resize);
+    return () => {
+      viewport?.removeEventListener('resize', resize); viewport?.removeEventListener('scroll', resize); window.removeEventListener('resize', resize);
+      el.close();
+      body.style.position = previous.position; body.style.top = previous.top; body.style.left = previous.left; body.style.width = previous.width; root.style.overflow = previous.overflow;
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+      window.scrollTo(x, y);
+    };
+  }, []);
+  return <dialog className={`sch modal ${className}${footer ? ' has-footer' : ''}`} ref={ref} aria-label={title}
+    onCancel={e => { e.preventDefault(); if (!busy) onClose(); }}
+    onPointerDown={e => {
+      const box = e.currentTarget.getBoundingClientRect();
+      outsideStart.current = e.target === e.currentTarget && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
+    }}
+    onClick={e => { if (outsideStart.current && e.target === e.currentTarget && !busy) onClose(); outsideStart.current = false; }}>
+    <section onClick={e => e.stopPropagation()}>
+      <header className="modal-header"><h2>{title}</h2><button type="button" className="icon-button" aria-label="閉じる" onClick={onClose} disabled={busy}><Icon name="close" /></button></header>
+      {children}
+    </section>
+    {footer && <div className="modal-footer"
+      onPointerDown={e => { e.stopPropagation(); outsideStart.current = e.target === e.currentTarget; }}
+      onClick={e => { e.stopPropagation(); if (outsideStart.current && e.target === e.currentTarget && !busy) onClose(); outsideStart.current = false; }}>{footer}</div>}
+  </dialog>;
+}
+
+/** タイトル選択（単一選択。選ばなくてもよい）。最後の「＋ 新しいタイトルを追加」から候補を追加できる。 */
+const ADD_OPTION = '__add_option__';
+function OptionSelect({ label, options, value, emptyLabel, onChange, onCreate, onAddingChange }: {
+  label: string; options: TitleOption[]; value: string; emptyLabel: string; onChange: (id: string) => void; onCreate: (name: string) => string; onAddingChange?: (adding: boolean) => void;
+}) {
+  const [adding, setAdding] = useState(false), [name, setName] = useState(''), [error, setError] = useState('');
+  const toggle = (next: boolean) => { setAdding(next); onAddingChange?.(next); setError(''); setName(''); };
+  const create = () => {
+    try { const id = onCreate(name); onChange(id); toggle(false); } catch (e) { setError((e as Error).message); }
+  };
+  return <div className="option-select">
+    <label>{label}
+      <select aria-label={label} value={value} onChange={e => {
+        if (e.target.value === ADD_OPTION) toggle(true); else { onChange(e.target.value); if (adding) toggle(false); }
+      }}>
+        <option value="">{emptyLabel}</option>
+        {options.filter(o => !o.deleted || o.id === value).map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
+        <option value={ADD_OPTION}>＋ 新しいタイトルを追加</option>
+      </select>
+    </label>
+    {adding && <div className="inline-option-editor">
+      <label>新しいタイトル名<input autoFocus aria-label={`新しい${label}名`} value={name} onChange={e => setName(e.target.value)} onKeyDown={e => {
+        if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); create(); }
+      }} /></label>
+      {error && <p className="field-error" role="alert">{error}</p>}
+      <div className="inline-option-actions"><button type="button" className="secondary" onClick={() => toggle(false)}>キャンセル</button><button type="button" className="primary" onClick={create}>追加</button></div>
+    </div>}
+  </div>;
+}
+
+const saveErrorText = (error: unknown) => (error as DOMException)?.name === 'QuotaExceededError' ? '保存容量が不足しています。' : (error as Error)?.message || '保存できませんでした。';
+
+/** 時刻の入力（新規・修正とも同じ形式）。保存に成功してから閉じる。削除は修正カード内で確認してから行う。 */
+type EntryEditorState = { date: string; mode: 'new' | 'edit'; entry: Entry };
+function EntryEditor({ state, data, onSave, onCancel, onDelete }: {
+  state: EntryEditorState; data: Data; onSave: (entry: Entry, created: TitleOption[]) => Promise<void>; onCancel: () => void; onDelete: () => Promise<void>;
+}) {
+  const [draft, setDraft] = useState({ ...state.entry }), [created, setCreated] = useState<TitleOption[]>([]);
+  const [error, setError] = useState(''), [adding, setAdding] = useState(false), [confirmDelete, setConfirmDelete] = useState(false), [saving, setSaving] = useState(false);
+  const locked = useRef(false);
+  const patch = (values: Partial<Entry>) => setDraft(old => ({ ...old, ...values }));
+  const createTitle = (name: string): string => {
+    const option = { id: createId(), name: name.trim() };
+    saveTitle({ ...data, titles: [...data.titles, ...created] }, option); // 同じ名前などを確かめる
+    setCreated(old => [...old, option]);
+    return option.id;
+  };
+  const submit = async (deleting = false) => {
+    if (locked.current) return;
+    locked.current = true; setSaving(true); setError('');
+    try { if (deleting) await onDelete(); else await onSave(draft, created); } catch (e) { setError(saveErrorText(e)); } finally { locked.current = false; setSaving(false); }
+  };
+  return <Modal className="time-modal" title={confirmDelete ? '時刻を削除' : state.mode === 'new' ? '新規時刻入力' : '時刻の修正'} busy={saving} onClose={onCancel}>
+    {confirmDelete ? <>
+      <p className="confirm-text">この時刻を削除しますか？</p>
+      {state.entry.elapsedTitle && <p className="confirm-text">経過時間タイトル「{state.entry.elapsedTitle}」も削除されます。</p>}
+      {error && <p className="field-error" role="alert">{error}</p>}
+      <div className="confirm-actions">
+        <button type="button" className="secondary" disabled={saving} onClick={() => { setConfirmDelete(false); setError(''); }}>キャンセル</button>
+        <button type="button" className="danger-fill" disabled={saving} onClick={() => void submit(true)}>削除</button>
+      </div>
+    </> : <form className="entry-editor" aria-label={state.mode === 'edit' ? '時刻の編集' : '時刻の追加'} noValidate onSubmit={e => { e.preventDefault(); void submit(); }}>
+      <fieldset disabled={saving}>
+        <div className="editor-input-row">
+          <input aria-label="時刻" type="time" step="60" required value={draft.time} onChange={e => patch({ time: e.target.value })} />
+          <input aria-label="自由入力タイトル" value={draft.freeTitle} onChange={e => patch({ freeTitle: e.target.value })} />
+          <OptionSelect label="タイトル選択" options={[...data.titles, ...created]} value={draft.titleId ?? ''} emptyLabel="選択"
+            onChange={id => patch({ titleId: id || null })} onCreate={createTitle} onAddingChange={setAdding} />
+        </div>
+        <div className="editor-control-row">
+          <button className="primary" type="submit" disabled={adding}>決定</button>
+          <button className="secondary" type="button" onClick={onCancel}>キャンセル</button>
+          <label className="check-label"><input type="checkbox" checked={draft.nextDay} onChange={e => patch({ nextDay: e.target.checked })} />翌日</label>
+        </div>
+        {error && <p className="field-error" role="alert">{error}</p>}
+        {state.mode === 'edit' && <button className="danger text-button" type="button" onClick={() => { setError(''); setConfirmDelete(true); }}>削除</button>}
+      </fieldset>
+    </form>}
+  </Modal>;
+}
+
 /* ---------- タブの中身（preview はスワイプ中に隣のタブを見せる仮の表示で、操作できない） ---------- */
 type ViewContext = {
   data: Data;
@@ -758,6 +1103,15 @@ type ViewContext = {
   doneOpen: Set<string>;
   toggleDone: (id: string) => void;
   openPopup: (popup: PopupState) => void;
+  updateData: (fn: (d: Data) => Data, immediate?: boolean) => void;
+  flush: () => void;
+  dayOpen: Record<SchedTab, string | null>;
+  calMonth: Month;
+  setCalMonth: (m: Month) => void;
+  agendaPos: { current: ListPosition | null };
+  openDay: (from: SchedTab, k: string) => void;
+  moveDay: (from: SchedTab, delta: number) => void;
+  openEntry: (date: string, id: string | null) => void;
 };
 function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; ctx: ViewContext }) {
   // カレンダー・予定一覧ではタイトル行を表示しない（年・月や日付の表示があるため）。
@@ -773,6 +1127,15 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
     body = <DailyView data={ctx.data} today={ctx.today} preview={preview} update={ctx.update} />;
   } else if (tab.type === 'recurring') {
     body = <RecurringView data={ctx.data} today={ctx.today} preview={preview} update={ctx.update} scrollKey={ctx.recScroll} />;
+  } else if (tab.type === 'calendar' || tab.type === 'agenda') {
+    const from = tab.type, day = ctx.dayOpen[from];
+    body = day
+      ? <DayView data={ctx.data} date={day} today={ctx.today} from={from} preview={preview} update={ctx.updateData} flush={ctx.flush}
+        onBack={requestBack} onMove={delta => ctx.moveDay(from, delta)} onAddTime={() => ctx.openEntry(day, null)} onEditTime={id => ctx.openEntry(day, id)} />
+      : from === 'calendar'
+        // 隣のタブとして見せるときは、切り替えたときと同じ今月を表示する
+        ? <CalendarView data={ctx.data} today={ctx.today} month={preview ? monthOf(ctx.today) : ctx.calMonth} preview={preview} onMonth={ctx.setCalMonth} onOpen={k => ctx.openDay(from, k)} />
+        : <AgendaView data={ctx.data} today={ctx.today} position={preview ? undefined : ctx.agendaPos} preview={preview} onOpen={k => ctx.openDay(from, k)} />;
   }
   const editable = tab.type === 'daily' || tab.type === 'recurring';
   return <>
@@ -791,7 +1154,7 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
             onClick={!preview && isUserTab(tab) ? () => ctx.editTitle(tab.id) : undefined}>{tabTitle(tab)}</h1>}
     </header>}
     <main className={`content content-${tab.type}`} aria-label={preview ? undefined : tabTitle(tab)} aria-hidden={preview || undefined}
-      onContextMenu={e => { if (!(e.target as Element).closest('textarea')) e.preventDefault(); }}>
+      onContextMenu={e => { if (!(e.target as Element).closest('textarea, input')) e.preventDefault(); }}>
       {body}
     </main>
   </>;
@@ -902,6 +1265,13 @@ export default function App() {
   const pageRef = useRef<HTMLDivElement>(null), tabbarRef = useRef<HTMLDivElement>(null);
   // 最新のデータ（同じ操作の中で続けて変更しても失わないよう、描画を待たずに更新する）
   const dataRef = useRef<Data | null>(null);
+  // 予定：日別画面を開いている日付（カレンダー・予定一覧のタブごと。保存しない）、カレンダーの表示月、予定一覧の位置、時刻の入力カード
+  const [dayOpen, setDayOpen] = useState<Record<SchedTab, string | null>>({ calendar: null, agenda: null });
+  const dayOpenRef = useRef(dayOpen);
+  dayOpenRef.current = dayOpen;
+  const [calMonth, setCalMonth] = useState<Month>(() => monthOf(todayKey()));
+  const agendaPos = useRef<ListPosition | null>(null);
+  const [entryEditor, setEntryEditor] = useState<EntryEditorState | null>(null);
 
   const init = async () => {
     setLoadError(false); setStorageError('');
@@ -968,8 +1338,16 @@ export default function App() {
   const sliding = useRef(false);
   const switchTab = useCallback((id: string, animate = true) => {
     const current = dataRef.current;
-    if (!current || id === current.activeId || sliding.current) return;
+    if (!current || sliding.current) return;
+    if (id === current.activeId) {
+      // 日別画面を開いているタブをもう一度タップすると、戻るボタンと同じく元の画面に戻る
+      if ((id === 'calendar' || id === 'agenda') && dayOpenRef.current[id] && hasLayers()) requestBack();
+      return;
+    }
     blurActive(); // 入力中の内容を確定・保存し、キーボードを閉じる
+    // カレンダーは毎回今月、予定一覧は毎回今日の位置から（日別画面を開いたままのタブは日別画面のまま）
+    if (id === 'calendar' && !dayOpenRef.current.calendar) setCalMonth(monthOf(todayKey()));
+    if (id === 'agenda' && !dayOpenRef.current.agenda) agendaPos.current = null;
     const latest = dataRef.current!;
     const order = latest.tabs.map(t => t.id);
     const dir = order.indexOf(id) > order.indexOf(latest.activeId) ? 1 : -1;
@@ -1095,10 +1473,45 @@ export default function App() {
     window.scrollTo(0, 0);
     if (type === 'daily') setDailyEditor(true); else setRecEditor(true);
   };
+  const activeTab = data?.tabs.find(t => t.id === data.activeId);
+  const activeSched = activeTab?.type === 'calendar' || activeTab?.type === 'agenda' ? activeTab.type : null;
+  const activeDay = activeSched ? dayOpen[activeSched] : null;
+  const flush = () => { void saver.flush().catch(() => {}); };
+  /** 日別画面を閉じて元の画面に戻る（カレンダーなら最後に表示していた日の月、予定一覧なら元のスクロール位置）。 */
+  const closeDay = () => {
+    blurActive();
+    const from = dataRef.current?.activeId;
+    if (from !== 'calendar' && from !== 'agenda') return;
+    const date = dayOpenRef.current[from];
+    if (from === 'calendar' && date) setCalMonth(monthOf(date));
+    setEntryEditor(null);
+    setDayOpen(cur => ({ ...cur, [from]: null }));
+    window.scrollTo(0, 0);
+  };
+  useBackLayer(!!activeDay, closeDay);
+  /** 予定を変えて、保存に成功するまで待つ（失敗したら元に戻して、カード内にエラーを出す）。 */
+  const commitNow = async (next: Data) => {
+    const prev = dataRef.current!;
+    update(next);
+    try { await saver.flush(); } catch (error) { update(prev); throw error; }
+  };
   const ctx: ViewContext = {
     data: data!,
     today,
     update: fn => updateWith(fn),
+    updateData: (fn, immediate = true) => updateWith(fn, immediate),
+    flush,
+    dayOpen,
+    calMonth,
+    setCalMonth,
+    agendaPos,
+    openDay: (from, k) => { blurActive(); setDayOpen(cur => ({ ...cur, [from]: k })); window.scrollTo(0, 0); },
+    moveDay: (from, delta) => setDayOpen(cur => cur[from] ? { ...cur, [from]: shiftDay(cur[from]!, delta) } : cur),
+    openEntry: (date, id) => {
+      flush();
+      const entry = id ? dataRef.current?.days[date]?.entries.find(e => e.id === id) : { id: createId(), time: '', nextDay: false, freeTitle: '', titleId: null, elapsedTitle: '' };
+      if (entry) setEntryEditor({ date, mode: id ? 'edit' : 'new', entry: { ...entry } });
+    },
     openEditor,
     recScroll,
     titleEdit,
@@ -1134,7 +1547,6 @@ export default function App() {
   };
   const showTrash = () => { update(purgeTrash(dataRef.current!)); setMenuView('trash'); };
 
-  const activeTab = data?.tabs.find(t => t.id === data.activeId);
   // 全画面の画面を開いている間は、タブ（⋮ 以外）とメニューの一部の項目を押せない
   const screenOpen = dailyEditor || recEditor;
   const footer = version && 'serviceWorker' in navigator ? <UpdateFooter version={version} onSave={() => saver.flush()} /> : undefined;
@@ -1185,6 +1597,18 @@ export default function App() {
     {data && dailyEditor && <DailyEditor data={data} today={today} update={updateWith} latest={() => dataRef.current!} openPopup={setPopup} onBack={() => setDailyEditor(false)} />}
     {data && recEditor && <RecEditor data={data} update={updateWith} openPopup={setPopup} onOpen={openRuleDetail} onNew={newRuleDetail} onBack={closeRecEditor} />}
     {data && ruleDetail && <RuleDetail key={ruleDetail.id} data={data} today={today} ruleId={ruleDetail.id} isNew={ruleDetail.isNew} update={updateWith} onBack={closeRuleDetail} />}
+    {data && entryEditor && <EntryEditor key={entryEditor.entry.id} state={entryEditor} data={data} onCancel={() => setEntryEditor(null)}
+      onSave={async (entry, created) => {
+        let next = dataRef.current!;
+        for (const option of created) next = saveTitle(next, option);
+        await commitNow(saveEntry(next, entryEditor.date, entry));
+        setEntryEditor(null);
+      }}
+      onDelete={async () => {
+        if (entryEditor.mode !== 'edit') return;
+        await commitNow(removeEntry(dataRef.current!, entryEditor.date, entryEditor.entry.id));
+        setEntryEditor(null);
+      }} />}
     <MenuSheet open={menu} onClose={closeMenu}>{sheet}</MenuSheet>
     {popup && <PopupMenu popup={popup} onClose={() => { popup.onClose?.(); setPopup(null); }} />}
   </div>;

@@ -6,6 +6,7 @@ import {
   allOccurrences, changeRule, commitDailyItem, dailyItemsOn, dailyPendingCount, dateLabel, deleteDailyItem, deleteRule, finishRule,
   isDailyChecked, moveDailyItem, newDailyItem, newRule, nthWeekday, occurrencesOf, recDueCount, ruleText, setDailyCheck, setDailyName,
   setRuleName, toggleOccurrence,
+  calendarDays, currentRow, displayTitle, formatElapsed, initialTitles, removeEntry, saveEntry, saveTitle, setDay, setElapsedTitle, timelineRows,
 } from './model';
 
 const P = (id: string, text: string, children: ListItem['children'] = [], done = false): ListItem => ({ id, text, done, children });
@@ -181,6 +182,50 @@ describe('定期タブ', () => {
     expect(data.recurring.rules[0].name).toBe('槽洗浄');
     data = deleteRule(toggleOccurrence(data, 'r|2026-12-06'), 'r');
     expect(data.recurring).toEqual({ rules: [], checks: {} });
+  });
+});
+
+describe('予定', () => {
+  const entry = (id: string, time: string, freeTitle = '', titleId: string | null = 'title-0', nextDay = false) => ({ id, time, nextDay, freeTitle, titleId, elapsedTitle: '' });
+  it('段階3までの（予定のない）データは、初期のタイトル候補と空の予定で読み込む', () => {
+    const data = validateData({ version: 1, tabs: [], activeId: 'calendar', trash: [] });
+    expect(data.titles.map(t => t.name)).toEqual(['起床', '準備', '作業', '休憩', '食事', '移動', '就寝']);
+    expect(data.days).toEqual({});
+    expect(() => validateData({ ...initialData(), days: { '2026-12-13': { title: '', entries: [{ ...entry('a', '8:00'), }] } } })).toThrow();
+  });
+  it('カレンダーは月曜日始まりで、その月に必要な行数（5週または6週）', () => {
+    expect(calendarDays(2026, 12)).toHaveLength(35);
+    expect(calendarDays(2026, 12)[0]).toBe('2026-11-30');
+    expect(calendarDays(2026, 11)).toHaveLength(42);
+    expect(calendarDays(2027, 2)).toHaveLength(28); // 2027年2月1日は月曜で28日まで（4週）
+  });
+  it('時刻順に並べ、隣り合う時刻の間に経過時間の行を作る。翌日指定は24時間を足す。▶ は現在時刻の行', () => {
+    const entries = [entry('c', '01:00', '', 'title-6', true), entry('a', '08:00'), entry('b', '09:30', '朝の', 'title-1')];
+    expect(timelineRows(entries).map(r => r.kind === 'time' ? r.entry.id : r.minutes)).toEqual(['a', 90, 'b', 930, 'c']);
+    expect(formatElapsed(30)).toBe('30分');
+    expect(formatElapsed(60)).toBe('1時間');
+    expect(formatElapsed(1440)).toBe('24時間');
+    expect(displayTitle(entries[2], initialTitles())).toBe('朝の準備');
+    expect(currentRow('2026-12-13', entries, new Date(2026, 11, 13, 8, 0))).toBe('time:a');
+    expect(currentRow('2026-12-13', entries, new Date(2026, 11, 13, 9, 0))).toBe('elapsed:a');
+    expect(currentRow('2026-12-12', entries, new Date(2026, 11, 13, 9, 0))).toBeUndefined();
+  });
+  it('同じ時刻・タイトルなし・不正な時刻は登録できない。経過時間タイトルは開始側の予定に残す', () => {
+    let data = saveEntry(initialData(), '2026-12-13', entry('a', '8:00'));
+    expect(data.days['2026-12-13'].entries[0].time).toBe('08:00');
+    expect(() => saveEntry(data, '2026-12-13', entry('b', '08:00', 'x'))).toThrow('同じ時刻が登録されています。');
+    expect(() => saveEntry(data, '2026-12-13', entry('b', '09:00', ' ', null))).toThrow('タイトルを入力または選択してください。');
+    expect(() => saveEntry(data, '2026-12-13', entry('b', '25:00'))).toThrow('時刻を正しく入力してください。');
+    data = setElapsedTitle(saveEntry(data, '2026-12-13', entry('b', '09:00')), '2026-12-13', 'a', '準備');
+    data = saveEntry(data, '2026-12-13', entry('a', '10:00')); // 最後の時刻になってもタイトルは残す
+    expect(data.days['2026-12-13'].entries.find(e => e.id === 'a')!.elapsedTitle).toBe('準備');
+    data = removeEntry(removeEntry(data, '2026-12-13', 'a'), '2026-12-13', 'b');
+    expect(data.days).toEqual({}); // 何もない日は記録を消す
+  });
+  it('タイトル候補は同じ名前を登録できない', () => {
+    expect(saveTitle(initialData(), { id: 'n', name: ' 散歩 ' }).titles.at(-1)).toEqual({ id: 'n', name: '散歩' });
+    expect(() => saveTitle(initialData(), { id: 'n', name: '起床' })).toThrow('同じ名前が登録されています。');
+    expect(setDay(initialData(), '2026-12-13', { title: '旅行' }).days['2026-12-13']).toEqual({ title: '旅行', entries: [] });
   });
 });
 
