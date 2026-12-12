@@ -75,5 +75,13 @@ export class Autosave {
     void this.flush().catch(() => {});
   }
 
+  /** インポートなどで、保存し終えたデータに置き換えたとき。未保存の変更と回復用の控えを捨てる。 */
+  accept(data: Data): void {
+    clearTimeout(this.timer);
+    this.data = data; this.base = JSON.stringify(data); this.candidates.clear();
+    this.dirty = false; this.revision++; this.scheduled = this.revision;
+    try { this.storage().removeItem(this.key); } catch { /* 何もしない */ }
+  }
+
   stop(): void { clearTimeout(this.timer); }
 }

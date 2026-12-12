@@ -39,6 +39,9 @@ export type Recurring = { rules: Rule[]; checks: Record<string, true> };
 export type TitleOption = { id: string; name: string; deleted?: true };
 export type Entry = { id: string; time: string; nextDay: boolean; freeTitle: string; titleId: string | null; elapsedTitle: string };
 export type Day = { title: string; entries: Entry[] };
+// プリセットは時刻の予定だけを持つ（日付タイトル・画像は含めない）。entries には ID を保存しない。
+export type PresetEntry = Omit<Entry, 'id'>;
+export type Preset = { id: string; name: string; entries: PresetEntry[] };
 
 export type Data = {
   version: typeof DATA_VERSION;
@@ -49,6 +52,7 @@ export type Data = {
   recurring: Recurring;
   titles: TitleOption[];       // 予定のタイトル候補（並び順・削除済みの印を含む）
   days: Record<string, Day>;   // 日付（YYYY-MM-DD）ごとの予定
+  presets: Preset[];           // 予定のプリセット
 };
 
 const FIXED_TYPES = new Set<string>(FIXED_TABS.map(t => t.type));
@@ -62,7 +66,7 @@ export function tabTitle(tab: Tab): string {
 export function initialData(): Data {
   return {
     version: DATA_VERSION, tabs: INITIAL_ORDER.map(type => ({ id: type, type })), activeId: INITIAL_ACTIVE, trash: [],
-    daily: { items: [], checks: {} }, recurring: { rules: [], checks: {} }, titles: initialTitles(), days: {},
+    daily: { items: [], checks: {} }, recurring: { rules: [], checks: {} }, titles: initialTitles(), days: {}, presets: [],
   };
 }
 /** 予定のタイトル候補の初期値（予定アプリと同じ）。 */
@@ -114,10 +118,14 @@ const TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 function validTitles(x: unknown): x is TitleOption[] {
   return Array.isArray(x) && x.every(o => isObject(o) && isString(o.id) && isString(o.name) && (o.deleted === undefined || o.deleted === true));
 }
+const validEntryFields = (e: Record<string, unknown>) => isString(e.time) && TIME_RE.test(e.time) && typeof e.nextDay === 'boolean' &&
+  isString(e.freeTitle) && (e.titleId === null || isString(e.titleId)) && isString(e.elapsedTitle);
 function validDays(x: unknown): x is Record<string, Day> {
   return isObject(x) && Object.entries(x).every(([k, d]) => isDateKey(k) && isObject(d) && isString(d.title) && Array.isArray(d.entries) &&
-    d.entries.every(e => isObject(e) && isString(e.id) && isString(e.time) && TIME_RE.test(e.time) && typeof e.nextDay === 'boolean' &&
-      isString(e.freeTitle) && (e.titleId === null || isString(e.titleId)) && isString(e.elapsedTitle)));
+    d.entries.every(e => isObject(e) && isString(e.id) && validEntryFields(e)));
+}
+function validPresets(x: unknown): x is Preset[] {
+  return Array.isArray(x) && x.every(p => isObject(p) && isString(p.id) && isString(p.name) && Array.isArray(p.entries) && p.entries.every(e => isObject(e) && validEntryFields(e)));
 }
 
 /** 親項目の子の一覧がなければ空の一覧にそろえる。 */
@@ -136,7 +144,8 @@ export function validateData(value: unknown): Data {
     !isString(value.activeId) || !Array.isArray(value.trash) ||
     !value.trash.every(e => isObject(e) && typeof e.deletedAt === 'number' && validUserTab(e.tab)) ||
     (value.daily !== undefined && !validDaily(value.daily)) || (value.recurring !== undefined && !validRecurring(value.recurring)) ||
-    (value.titles !== undefined && !validTitles(value.titles)) || (value.days !== undefined && !validDays(value.days))) {
+    (value.titles !== undefined && !validTitles(value.titles)) || (value.days !== undefined && !validDays(value.days)) ||
+    (value.presets !== undefined && !validPresets(value.presets))) {
     throw new Error('保存データの形式が正しくありません。');
   }
   // 毎日・定期のデータがない（段階2までに保存した）データは、空の毎日・定期で始める。
@@ -145,6 +154,7 @@ export function validateData(value: unknown): Data {
   // 予定のデータがない（段階3までに保存した）データは、初期のタイトル候補と空の予定で始める。
   const titles = value.titles as TitleOption[] | undefined ?? initialTitles();
   const days = value.days as Record<string, Day> | undefined ?? {};
+  const presets = value.presets as Preset[] | undefined ?? []; // プリセットがない（段階4までの）データは0件
   const seen = new Set<string>();
   const tabs: Tab[] = [];
   for (const tab of value.tabs as Tab[]) {
@@ -155,7 +165,7 @@ export function validateData(value: unknown): Data {
   for (const { type } of FIXED_TABS) if (!seen.has(type)) tabs.push({ id: type, type });
   const activeId = tabs.some(t => t.id === value.activeId) ? value.activeId : INITIAL_ACTIVE;
   const trash = (value.trash as TrashEntry[]).filter(e => !seen.has(e.tab.id)).map(e => ({ deletedAt: e.deletedAt, tab: normalizeTab(e.tab) }));
-  return { version: DATA_VERSION, tabs, activeId, trash, daily, recurring, titles, days };
+  return { version: DATA_VERSION, tabs, activeId, trash, daily, recurring, titles, days, presets };
 }
 
 /* ---------- 操作 ---------- */
@@ -646,6 +656,153 @@ export function saveTitle(data: Data, option: TitleOption): Data {
   const old = data.titles.find(o => o.id === option.id);
   if (old?.deleted) throw new Error('削除済みの候補は編集できません。');
   return { ...data, titles: old ? data.titles.map(o => o.id === option.id ? { ...option, name } : o) : [...data.titles, { ...option, name }] };
+}
+
+/** タイトル候補を削除する（選択肢から消えるが、既存の予定の表示には名前を残す）。 */
+export const removeTitle = (data: Data, id: string): Data => ({ ...data, titles: data.titles.map(o => o.id === id ? { ...o, deleted: true as const } : o) });
+/** 予定タイトル一覧の並び替え（削除していない候補の新しい並び）。 */
+export const orderTitles = (data: Data, active: TitleOption[]): Data => ({ ...data, titles: [...active, ...data.titles.filter(o => o.deleted)] });
+export function moveById<T extends { id: string }>(items: T[], id: string, targetId: string): T[] {
+  const from = items.findIndex(i => i.id === id), to = items.findIndex(i => i.id === targetId);
+  if (from < 0 || to < 0 || from === to) return items;
+  const next = [...items];
+  next.splice(to, 0, next.splice(from, 1)[0]);
+  return next;
+}
+
+/** その日の時刻をすべて削除する（翌日指定・経過時間タイトルを含む）。日付タイトルは残す。 */
+export const clearEntries = (data: Data, k: string) => setDay(data, k, { entries: [] });
+
+/* ---------- プリセット（予定アプリと同じ） ---------- */
+function presetName(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed)) throw new Error('名前を1行で入力してください。');
+  return trimmed;
+}
+export const findPreset = (data: Data, name: string) => data.presets.find(p => p.name === name.trim());
+/** その日の予定からプリセットを作る。同じ名前があれば中身を置き換える（上書きの確認は画面側で行う）。 */
+export function savePreset(data: Data, k: string, name: string, id = createId()): Data {
+  const entries = sortedEntries(data.days[k]?.entries ?? []).map(({ id: _id, ...rest }) => ({ ...rest }));
+  if (!entries.length) throw new Error('この日には予定がありません。');
+  const trimmed = presetName(name), existing = data.presets.find(p => p.name === trimmed);
+  return { ...data, presets: existing ? data.presets.map(p => p.id === existing.id ? { ...p, entries } : p) : [...data.presets, { id, name: trimmed, entries }] };
+}
+export function renamePreset(data: Data, id: string, name: string): Data {
+  const trimmed = presetName(name);
+  if (!data.presets.some(p => p.id === id)) throw new Error('プリセットが見つかりません。');
+  if (data.presets.some(p => p.id !== id && p.name === trimmed)) throw new Error('同じ名前のプリセットがあります。');
+  return { ...data, presets: data.presets.map(p => p.id === id ? { ...p, name: trimmed } : p) };
+}
+/** プリセット編集画面用。保存データには ID がないため、画面を開いている間だけ使う ID を付ける。 */
+export const presetViewEntries = (preset: Preset): Entry[] => preset.entries.map(e => ({ ...e, id: createId() }));
+export const LAST_PRESET_ENTRY = '最後の時刻は削除できません。プリセットごと削除してください。';
+/** 編集後の時刻一覧をプリセットに保存する（ID は保存しない）。最後の1件は消せない。 */
+export function setPresetEntries(data: Data, id: string, entries: readonly Entry[]): Data {
+  if (!entries.length) throw new Error(LAST_PRESET_ENTRY);
+  if (!data.presets.some(p => p.id === id)) throw new Error('プリセットが見つかりません。');
+  return { ...data, presets: data.presets.map(p => p.id === id ? { ...p, entries: entries.map(({ id: _id, ...rest }) => ({ ...rest })) } : p) };
+}
+export const removePreset = (data: Data, id: string): Data => ({ ...data, presets: data.presets.filter(p => p.id !== id) });
+/** プリセットをその日に反映する。replace は時刻をすべて置き換え、add は同じ絶対時刻の予定を飛ばして追加する。 */
+export function applyPreset(data: Data, k: string, id: string, mode: 'replace' | 'add'): { data: Data; added: number; skipped: number } {
+  const preset = data.presets.find(p => p.id === id);
+  if (!preset) throw new Error('プリセットが見つかりません。');
+  const current = mode === 'replace' ? [] : data.days[k]?.entries ?? [], taken = new Set(current.map(absoluteTime)), added: Entry[] = [];
+  for (const e of preset.entries) {
+    if (taken.has(absoluteTime(e))) continue;
+    taken.add(absoluteTime(e));
+    added.push({ ...e, id: createId() });
+  }
+  return { data: setDay(data, k, { entries: [...current, ...added] }), added: added.length, skipped: preset.entries.length - added.length };
+}
+
+/* ---------- AI確認用コピー（予定アプリと同じ文面。日付タイトル・内部IDは含めない） ---------- */
+export const AI_REVIEW_REQUEST = `【AIへの最終確認依頼】
+
+以下の予定について、最新の情報をインターネットで調査し、内容に誤りがないか最終確認してください。
+
+特に、電車・バスなどの公共交通機関の時刻表を重点的に確認してください。
+
+### 確認事項
+
+1. 予定の日付と曜日が一致しているか。
+2. 電車・バスの出発時刻と到着時刻が正しいか。
+3. 予定日に実際に運行される列車・バスか。
+4. 平日・土休日・祝日のダイヤが正しく適用されているか。
+5. 乗車駅、降車駅、停留所、路線、行き先が正しいか。
+6. 乗り換え時間に無理がないか。
+7. 駅構内や停留所間の移動時間が考慮されているか。
+8. 予定にある移動時間が現実的か。
+9. ダイヤ改正、工事、運休、運行変更など、予定に影響する情報がないか。
+10. その他の予定についても、時間の矛盾や無理な移動がないか。
+
+### 調査方法
+
+- 最新の情報をインターネットで検索する。
+- 鉄道会社・バス会社などの公式サイトを優先する。
+- 公式時刻表と、対象の日付に適用される運行カレンダーを確認する。
+- 公式情報が確認できない場合は、信頼できる経路検索サービスなども参考にする。
+- 情報源のURLを提示する。
+- 古い時刻表を現在のものとして扱わない。
+- 予定の日時点で適用されるダイヤかどうか確認する。
+- 調査時点でまだ発表されていない運行情報は、確認不能と明記する。
+- リアルタイム運行状況を確認できない場合は、そのことを明記する。
+
+### 情報不足の場合
+
+駅名、停留所名、路線名、乗車区間など、予定の確認に必要な情報が不足している場合は、推測で確定しないでください。
+
+特定できない情報を明示し、必要に応じて質問してください。
+
+特に、時刻だけから特定の列車やバスを勝手に断定しないでください。
+
+### 回答形式
+
+結果を次の3種類に分類してください。
+
+【確認できた項目】
+公式情報などによって確認できた内容。
+
+【修正が必要な項目】
+時刻・乗り換え・移動時間などに誤りがある内容。正しい情報と修正案を提示する。
+
+【未確認・情報不足の項目】
+情報不足や未発表などの理由で確認できなかった内容。
+
+最後に、予定をそのまま使用できるか、修正が必要か、追加情報が必要かを簡潔にまとめてください。
+
+確認できていない事項を、問題がないと断定しないでください。`;
+/** 「2026年12月13日（日）」。withYear が false で今年なら年を省く。 */
+export function longDateLabel(k: string, todayYear?: number): string {
+  const { y, m, d } = parseKey(k);
+  return `${todayYear === y ? '' : `${y}年`}${m}月${d}日（${DOW[dowOf(y, m, d)]}）`;
+}
+export function buildAiReview(k: string, entries: readonly Entry[], titles: readonly TitleOption[]): string | null {
+  if (!entries.length) return null;
+  const { y } = parseKey(k), next = shiftDay(k, 1);
+  const nextLabel = longDateLabel(next, y);
+  const lines = timelineRows(entries).map(row => row.kind === 'time'
+    ? `${pointTime(row.entry)}${row.entry.nextDay ? `［${nextLabel}］` : ''}　${displayTitle(row.entry, titles)}`
+    : `${row.entry.elapsedTitle}（${formatElapsed(row.minutes)}）`);
+  return `${longDateLabel(k)}\n\n${lines.join('\n')}\n\n---\n\n${AI_REVIEW_REQUEST}`;
+}
+
+/* ---------- バックアップ（エクスポート・インポート）。画像は含めない ---------- */
+export const BACKUP_FORMAT = 'techo-backup';
+export const BACKUP_SCHEMA_VERSION = 1;
+export function serializeBackup(data: Data, now = new Date()): string {
+  return JSON.stringify({ format: BACKUP_FORMAT, schemaVersion: BACKUP_SCHEMA_VERSION, exportedAt: now.toISOString(), data }, null, 2);
+}
+export function backupFilename(now = new Date()): string {
+  return `techo-backup-${todayKey(now).replaceAll('-', '')}-${pad2(now.getHours())}${pad2(now.getMinutes())}.json`;
+}
+/** バックアップの JSON を読む。形が違えば、理由を書いた例外を投げる（今のデータは変えない）。 */
+export function parseBackup(source: string): Data {
+  let value: unknown;
+  try { value = JSON.parse(source.replace(/^﻿/, '')); } catch { throw new Error('JSON ファイルとして読み込めませんでした。'); }
+  if (!isObject(value) || value.format !== BACKUP_FORMAT) throw new Error('手帳のバックアップではありません。');
+  if (value.schemaVersion !== BACKUP_SCHEMA_VERSION) throw new Error('対応していないバックアップの版です。');
+  try { return validateData(value.data); } catch { throw new Error('バックアップの中身が正しくありません。'); }
 }
 
 /** 経過時間の表示：「1時間30分」（0の部分は省略）。 */

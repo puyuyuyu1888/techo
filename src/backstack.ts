@@ -6,7 +6,11 @@ import { useEffect, useRef } from 'react';
 type Layer = { id: number; onBack: () => void };
 const layers: Layer[] = [];
 let nextId = 1;
-let skipPops = 0;
+// 履歴の移動（history.go）は少し後で実行されるため、移動中に積んだり取り除いたりした分はためておき、
+// 移動が終わってから順に反映する（同時に閉じて開くと、履歴と層の数がずれて、アプリの外まで戻ってしまうため）。
+let inflight = false; // こちらから始めた履歴の移動が終わっていない
+let owedBack = 0;     // これから戻る履歴の数
+let owedPush = 0;     // これから積む履歴の数（層は積んであるが、履歴にはまだ積んでいない）
 let armed = false;
 let started = false;
 const listeners = new Set<() => void>();
@@ -26,24 +30,46 @@ export function startBackHandling(): void {
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
   document.addEventListener('pointerdown', () => { if (!armed) arm(); }, true);
   window.addEventListener('popstate', () => {
-    if (skipPops > 0) { skipPops--; return; }
+    if (inflight) { inflight = false; sync(); return; } // こちらから始めた移動が終わった
     const layer = layers.pop();
     if (layer) { notify(); layer.onBack(); return; }
     arm(); // 何も開いていない：何もせず、履歴を積み直す
   });
 }
 
+/** ためておいた分を履歴に反映する（戻る分が先）。 */
+function sync(): void {
+  if (inflight) return;
+  if (owedBack > 0) { inflight = true; const n = owedBack; owedBack = 0; history.go(-n); return; }
+  for (; owedPush > 0; owedPush--) history.pushState({ techo: 'layer' }, '');
+}
+
 function open(onBack: () => void): number {
   const id = nextId++;
   layers.push({ id, onBack });
-  history.pushState({ techo: 'layer', id }, '');
+  owedPush++;
+  sync();
   notify();
   return id;
 }
 
+/** n 個の層を取り除いた分を履歴に反映する（まだ積んでいない分は積まないだけ）。 */
+function forget(n: number): void {
+  const cancel = Math.min(owedPush, n);
+  owedPush -= cancel;
+  owedBack += n - cancel;
+  sync();
+}
+
 /** 層を閉じる（戻るボタンなど画面の操作から）。一番上なら履歴を1つ戻し、popstate で閉じる。 */
 export function requestBack(): void {
-  if (layers.length) history.back();
+  if (!layers.length) return;
+  if (!inflight && !owedPush && !owedBack) { history.back(); return; }
+  // 履歴の移動中：一番上の層をここで閉じる
+  const layer = layers.pop()!;
+  forget(1);
+  notify();
+  layer.onBack();
 }
 
 /** 画面の状態が先に閉じた層を、履歴からも取り除く（戻る操作は呼ばない）。 */
@@ -52,8 +78,7 @@ function discard(id: number): void {
   if (index < 0) return;
   const removed = layers.length - index;
   layers.splice(index);
-  skipPops++;
-  history.go(-removed);
+  forget(removed);
   notify();
 }
 

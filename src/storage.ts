@@ -92,6 +92,73 @@ export async function persistData(db: AppDatabase, data: Data): Promise<void> {
   await transaction(db.db, 'readwrite', store => { store.put(data, DATA_KEY); });
 }
 
+/* ---------- 日ごとの画像（予定アプリと同じ方法） ----------
+ * 予定データ（'data'）とは別のキー（image:<日付>:<ID>）に Blob のまま保存する。バックアップの対象外。
+ * IndexedDB が使えない環境では保存できない。title（タイトル）と order（並び順）は省略可能。
+ * order のある画像が先、ない画像は追加した順（createdAt）で後ろに並ぶ。 */
+export type StoredImage = { id: string; date: string; blob: Blob; createdAt: number; title?: string; order?: number };
+export function sortImages<T extends Pick<StoredImage, 'createdAt' | 'order'>>(images: T[]): T[] {
+  return [...images].sort((a, b) => {
+    const ao = typeof a.order === 'number', bo = typeof b.order === 'number';
+    if (ao && bo && a.order !== b.order) return a.order! - b.order!;
+    if (ao !== bo) return ao ? -1 : 1;
+    return a.createdAt - b.createdAt;
+  });
+}
+const imageKey = (date: string, id: string) => `image:${date}:${id}`;
+const imageRange = (date: string) => IDBKeyRange.bound(`image:${date}:`, `image:${date}:￿`);
+function imageDb(db: AppDatabase): IDBDatabase {
+  if (db.mode !== 'indexeddb') throw new Error('このブラウザーでは画像を保存できません。');
+  return db.db;
+}
+export async function listImages(db: AppDatabase, date: string): Promise<StoredImage[]> {
+  if (db.mode !== 'indexeddb') return [];
+  const list = await transaction(db.db, 'readonly', store => store.getAll(imageRange(date)));
+  return sortImages((list ?? []) as StoredImage[]);
+}
+export async function addImage(db: AppDatabase, date: string, file: Blob, id: string, createdAt = Date.now()): Promise<void> {
+  const idb = imageDb(db);
+  if (!file.type.startsWith('image/')) throw new Error('画像ファイルを選んでください。');
+  const image: StoredImage = { id, date, blob: new Blob([file], { type: file.type }), createdAt };
+  await transaction(idb, 'readwrite', store => { store.put(image, imageKey(date, id)); });
+}
+export async function deleteImage(db: AppDatabase, date: string, id: string): Promise<void> {
+  await transaction(imageDb(db), 'readwrite', store => { store.delete(imageKey(date, id)); });
+}
+/** 読み込んで書き換える処理を1つの処理でまとめて行う（途中で失敗したら何も変えない）。 */
+function modifyImages(db: AppDatabase, date: string, change: (images: StoredImage[]) => StoredImage[]): Promise<void> {
+  const idb = imageDb(db);
+  return new Promise((resolve, reject) => {
+    let failure: unknown;
+    const tx = idb.transaction('app', 'readwrite'), store = tx.objectStore('app'), request = store.getAll(imageRange(date));
+    request.onsuccess = () => {
+      try { for (const image of change(request.result as StoredImage[])) store.put(image, imageKey(date, image.id)); }
+      catch (error) { failure = error; tx.abort(); }
+    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(failure ?? tx.error ?? new Error('保存に失敗しました。'));
+    tx.onabort = () => reject(failure ?? tx.error ?? new Error('保存を中止しました。'));
+  });
+}
+/** タイトルの変更。前後の空白を取り除き、空欄ならタイトルを消す。 */
+export function setImageTitle(db: AppDatabase, date: string, id: string, title: string): Promise<void> {
+  const value = title.trim();
+  if (/[\r\n]/.test(value)) return Promise.reject(new Error('タイトルを1行で入力してください。'));
+  return modifyImages(db, date, images => {
+    const image = images.find(i => i.id === id);
+    if (!image) throw new Error('画像が見つかりません。');
+    const { title: _old, ...rest } = image;
+    return [value ? { ...rest, title: value } : rest];
+  });
+}
+/** 並び順の保存。その日の画像すべてに 0 からの order を付け直す。 */
+export function setImageOrder(db: AppDatabase, date: string, ids: string[]): Promise<void> {
+  return modifyImages(db, date, images => {
+    if (images.length !== ids.length || images.some(image => !ids.includes(image.id))) throw new Error('画像が変わりました。開き直してください。');
+    return images.map(image => ({ ...image, order: ids.indexOf(image.id) }));
+  });
+}
+
 /** 端末の空き容量が少なくなっても消されにくいように、ブラウザーに保存の継続を頼む（失敗しても何もしない）。 */
 export function requestPersistence(): void {
   const storage = navigator.storage;

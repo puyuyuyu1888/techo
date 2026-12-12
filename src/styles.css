@@ -491,6 +491,7 @@ textarea.text {
 .sheet { position: fixed; inset: 0; z-index: 100; }
 .scrim { position: absolute; inset: 0; background: rgba(0, 0, 0, .55); opacity: 0; transition: opacity .2s; }
 .sheet.show .scrim { opacity: 1; }
+.sheet.closing { pointer-events: none; } /* 閉じる動きの間は、下の画面の操作を妨げない */
 .sheet-panel {
   position: absolute;
   left: 0; right: 0; bottom: 0;
@@ -524,6 +525,22 @@ textarea.text {
 .sheet-item svg { flex: none; color: var(--text-sub); }
 .sheet-item:disabled { color: var(--text-disabled); }
 .sheet-item:disabled svg { color: #55595d; }
+.sheet-item.danger, .sheet-item.danger svg { color: var(--danger); }
+/* 短いお知らせ（コピーしました など） */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 120;
+  max-width: calc(100% - 32px);
+  padding: 10px 18px;
+  border-radius: 10px;
+  background: var(--s-green);
+  color: var(--s-on-green);
+  font-size: 14px;
+  pointer-events: none;
+}
 /* タブの並び替え */
 .reorder-row {
   position: relative;
@@ -679,7 +696,49 @@ textarea.text {
 .inline-option-editor { grid-column: 1 / -1; margin-top: 4px; border: 1px solid var(--s-border); background: var(--s-surface); padding: 12px; border-radius: 10px; }
 .inline-option-editor label { display: flex; flex-direction: column; gap: 7px; font-size: 12px; color: var(--s-muted); }
 .inline-option-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+/* メニューの項目（カード内の一覧。画像の長押しメニュー・プリセット管理の選択） */
+.menu-items { display: flex; flex-direction: column; }
+.menu-items button { display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left; min-height: 62px; border-top: 1px solid var(--s-line); font-size: 15px !important; }
+.menu-items svg { color: var(--s-muted); }
+/* 予定タイトル一覧・プリセット管理（全画面の画面の中身） */
+.screen-body.manager { padding: 14px 20px 120px; }
+.sort-row { display: flex; align-items: center; min-width: 0; border-bottom: 1px solid var(--s-line); min-height: 66px; background: var(--bg); position: relative; }
+.drag-active { opacity: .55; background: var(--s-surface-2); border-radius: 8px; }
+.drop-target { box-shadow: 0 -3px 0 var(--s-green); }
+.drag-handle { color: var(--s-muted); touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
+.option-row { text-align: left; min-width: 0; flex: 1; align-self: stretch; padding: 16px 6px; overflow-wrap: anywhere; font-size: 16px !important; }
+.add-option { width: 100%; margin-top: 20px; }
+.option-editor > label { display: flex; flex-direction: column; gap: 7px; font-size: 12px; color: var(--s-muted); }
+.option-editor input { border: 1px solid var(--s-border); border-radius: 8px; background: var(--s-surface-2); width: 100%; padding: 8px 4px; min-height: 46px; }
+.editor-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+/* プリセット（読み込みの一覧・管理画面・編集画面） */
+.preset-list { display: flex; flex-direction: column; }
+.preset-row { display: flex; align-items: center; min-width: 0; border-top: 1px solid var(--s-line); }
+.preset-row .option-row { display: flex; align-items: center; gap: 8px; padding: 14px 4px; }
+.preset-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.preset-count { flex: 0 0 auto; font-size: 12px; color: var(--s-muted); }
+.preset-manage-row .option-row { padding-left: 4px; }
+.empty-presets { padding: 16px 4px; }
+.screen-body.preset-detail { padding: 0 20px 120px; }
+.preset-meta-space { flex: 1; }
+/* 日ごとの画像：1枚ずつ縦に並べ、画面の横幅の90%で中央に表示する。縦横比を保ち、切り取らず、小さい画像は引き伸ばさない */
+.day-images { display: flex; flex-direction: column; align-items: center; gap: 12px; margin-top: 16px; }
+.day-image { display: block; max-width: min(90vw, 432px); width: auto; height: auto; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-user-drag: none; }
+.day-image-item { display: table; margin: 0; }
+.image-title { display: table-caption; caption-side: top; contain: inline-size; margin: 0 0 4px; font-size: 12px; line-height: 1.5; color: var(--s-muted); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
+.image-title.expanded { white-space: normal; overflow-wrap: anywhere; }
+.image-order { max-height: min(55dvh, 420px); overflow-y: auto; overscroll-behavior: contain; }
+.image-order .sort-row { background: transparent; }
+.image-order-row { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; padding: 8px 0; }
+.image-thumb { width: 48px; height: 48px; object-fit: cover; border-radius: 6px; flex: 0 0 48px; background: var(--s-surface-2); }
+.image-order-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.image-add { background: var(--s-surface) !important; }
+/* AI確認用コピー（自動でコピーできなかったとき） */
+.manual-copy { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.manual-copy .field-error { margin: 0; }
+.manual-copy textarea { width: 100%; min-width: 0; height: min(50dvh, 320px); padding: 10px; border: 1px solid var(--s-border); border-radius: 10px; background: transparent; color: inherit; font: inherit; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; resize: none; }
 @media (max-width: 350px) {
+  .screen-body.manager, .screen-body.preset-detail { padding-left: 14px; padding-right: 14px; }
   .day-detail { padding-left: 14px; padding-right: 14px; }
   .header-title h1 { font-size: 19px; }
   .calendar { padding-left: 8px; padding-right: 8px; }

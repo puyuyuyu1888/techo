@@ -7,7 +7,75 @@ import {
   isDailyChecked, moveDailyItem, newDailyItem, newRule, nthWeekday, occurrencesOf, recDueCount, ruleText, setDailyCheck, setDailyName,
   setRuleName, toggleOccurrence,
   calendarDays, currentRow, displayTitle, formatElapsed, initialTitles, removeEntry, saveEntry, saveTitle, setDay, setElapsedTitle, timelineRows,
+  applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
+  renamePreset, savePreset, setPresetEntries, type Entry,
 } from './model';
+
+describe('予定の追加機能', () => {
+  const E = (id: string, time: string, titleId: string | null, extra: Partial<Entry> = {}): Entry => ({ id, time, nextDay: false, freeTitle: '', titleId, elapsedTitle: '', ...extra });
+  const base = () => setDay(initialData(), '2026-12-13', { title: '仕事', entries: [E('a', '09:00', 'title-2'), E('b', '08:00', 'title-0', { elapsedTitle: '準備' })] });
+  it('段階4までのデータ（プリセットなし）は0件として読み込む。形の違うプリセットは読まない', () => {
+    const { presets: _p, ...old } = initialData();
+    expect(validateData(old).presets).toEqual([]);
+    expect(() => validateData({ ...initialData(), presets: [{ id: 'p', name: 'x', entries: [{ time: '25:00', nextDay: false, freeTitle: '', titleId: null, elapsedTitle: '' }] }] })).toThrow();
+  });
+  it('予定タイトル一覧：削除は印を付けるだけ（表示には名前を残す）。並べ替えは削除済みを後ろに保つ', () => {
+    let d = removeTitle(base(), 'title-0');
+    expect(d.titles.find(t => t.id === 'title-0')?.deleted).toBe(true);
+    expect(displayTitle(d.days['2026-12-13'].entries[1], d.titles)).toBe('起床');
+    const active = d.titles.filter(t => !t.deleted);
+    d = orderTitles(d, moveById(active, 'title-6', 'title-1'));
+    expect(d.titles.map(t => t.id)).toEqual(['title-6', 'title-1', 'title-2', 'title-3', 'title-4', 'title-5', 'title-0']);
+  });
+  it('プリセット：作成（時刻順・IDなし・日付タイトルなし）、同じ名前は上書き、名前の変更、削除', () => {
+    let d = savePreset(base(), '2026-12-13', ' 平日 ', 'p1');
+    expect(d.presets).toEqual([{ id: 'p1', name: '平日', entries: [
+      { time: '08:00', nextDay: false, freeTitle: '', titleId: 'title-0', elapsedTitle: '準備' },
+      { time: '09:00', nextDay: false, freeTitle: '', titleId: 'title-2', elapsedTitle: '' },
+    ] }]);
+    expect(() => savePreset(d, '2026-12-14', '空')).toThrow('この日には予定がありません。');
+    d = savePreset(setDay(d, '2026-12-14', { entries: [E('c', '07:00', 'title-0')] }), '2026-12-14', '平日', 'p2');
+    expect(d.presets.map(p => [p.id, p.entries.length])).toEqual([['p1', 1]]);
+    d = savePreset(d, '2026-12-13', '休日', 'p2');
+    expect(() => renamePreset(d, 'p2', '平日')).toThrow('同じ名前のプリセットがあります。');
+    d = renamePreset(d, 'p2', '連休');
+    expect(d.presets.map(p => p.name)).toEqual(['平日', '連休']);
+    expect(removePreset(d, 'p1').presets.map(p => p.id)).toEqual(['p2']);
+  });
+  it('プリセットの読み込み：上書きは置き換え、追加は同じ絶対時刻を飛ばす。日付タイトルは変えない', () => {
+    const d = savePreset(base(), '2026-12-13', '平日', 'p1');
+    const replaced = applyPreset(setDay(d, '2026-12-20', { title: '休み', entries: [E('z', '08:00', 'title-4')] }), '2026-12-20', 'p1', 'replace');
+    expect(replaced.data.days['2026-12-20'].title).toBe('休み');
+    expect(replaced.data.days['2026-12-20'].entries.map(e => e.time)).toEqual(['08:00', '09:00']);
+    expect(replaced.data.days['2026-12-20'].entries[0].titleId).toBe('title-0');
+    const added = applyPreset(setDay(d, '2026-12-20', { entries: [E('z', '08:00', 'title-4')] }), '2026-12-20', 'p1', 'add');
+    expect([added.added, added.skipped]).toEqual([1, 1]);
+    expect(added.data.days['2026-12-20'].entries.map(e => e.time)).toEqual(['08:00', '09:00']);
+    expect(added.data.days['2026-12-20'].entries[0].titleId).toBe('title-4');
+  });
+  it('プリセットの編集：画面用のIDを付け、保存するときは外す。最後の1件は消せない', () => {
+    const d = savePreset(base(), '2026-12-13', '平日', 'p1');
+    const view = presetViewEntries(d.presets[0]);
+    expect(view.every(e => e.id)).toBe(true);
+    const next = setPresetEntries(d, 'p1', view.slice(0, 1));
+    expect(next.presets[0].entries).toEqual([{ time: '08:00', nextDay: false, freeTitle: '', titleId: 'title-0', elapsedTitle: '準備' }]);
+    expect(() => setPresetEntries(d, 'p1', [])).toThrow(LAST_PRESET_ENTRY);
+  });
+  it('AI確認用コピー：日付・時刻・タイトル・経過時間。日付タイトルは含めない。時刻がなければ null', () => {
+    const d = setDay(base(), '2026-12-31', { entries: [E('x', '23:00', 'title-6'), E('y', '06:30', null, { nextDay: true, freeTitle: '起きる', elapsedTitle: '睡眠' })] });
+    expect(buildAiReview('2026-12-30', [], d.titles)).toBeNull();
+    const text = buildAiReview('2026-12-31', d.days['2026-12-31'].entries, d.titles)!;
+    expect(text.split('\n---\n')[0]).toBe('2026年12月31日（木）\n\n23:00　就寝\n（7時間30分）\n翌06:30［2027年1月1日（金）］　起きる\n');
+    expect(buildAiReview('2026-12-13', d.days['2026-12-13'].entries, d.titles)).not.toContain('仕事');
+    expect(longDateLabel('2025-11-06', 2026)).toBe('2025年11月6日（木）');
+    expect(longDateLabel('2026-11-22', 2026)).toBe('11月22日（日）');
+  });
+  it('この日の予定を全削除：時刻だけを消し、日付タイトルは残す', () => {
+    const d = clearEntries(base(), '2026-12-13');
+    expect(d.days['2026-12-13']).toEqual({ title: '仕事', entries: [] });
+    expect(clearEntries(setDay(initialData(), '2026-12-14', { entries: [E('a', '08:00', 'title-0')] }), '2026-12-14').days['2026-12-14']).toBeUndefined();
+  });
+});
 
 const P = (id: string, text: string, children: ListItem['children'] = [], done = false): ListItem => ({ id, text, done, children });
 const C = (id: string, text: string, done = false) => ({ id, text, done });
