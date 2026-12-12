@@ -1,0 +1,203 @@
+/* 色はすべてここにまとめる。背景は予定アプリの #121212。
+   差し色などは、今はそれぞれの旧アプリの色（タブ列・メニューなどメモアプリ由来の部分はメモアプリの色）を使う。 */
+:root {
+  color-scheme: dark;
+  --bg: #121212;
+  --card: #2b2b2d;
+  --card-lifted: #3a3a3e;
+  --sheet: #2b2b2d;
+  --text: #e3e3e3;
+  --text-sub: #a8abaf;
+  --text-disabled: #6f7377;
+  --line: #3a3a3c;
+  --pink: #f48fb1;
+  --danger: #f28b82;
+  --notice-bg: #3a2f22;
+  --notice-text: #ffd9a8;
+  --error-bg: #3b1f1f;
+  --error-text: #ffb4ab;
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+/* 一番上で下に引っぱっても再読み込みしない（メモアプリと同じ） */
+html { background: var(--bg); overscroll-behavior: none; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "Roboto", "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+  font-size: 16px;
+  overscroll-behavior: none;
+  overflow-x: hidden;
+}
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+svg { display: block; }
+
+.app { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+
+/* ---------- タブ列 ---------- */
+.tabbar-wrap { position: sticky; top: 0; z-index: 40; background: var(--bg); }
+.tabbar {
+  display: flex;
+  align-items: stretch;
+  height: 48px;
+  border-bottom: 1px solid var(--line);
+  padding-top: env(safe-area-inset-top);
+  box-sizing: content-box;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+/* タブはこの範囲で横スクロールする（⋮ の下に潜り込まない） */
+.tabs {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
+}
+.tabs::-webkit-scrollbar { display: none; }
+/* 端のタブも中央に来るように、左右に余白を入れる */
+.tabs::before, .tabs::after { content: ""; flex: none; width: 50%; }
+.tab {
+  flex: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px;
+  color: var(--text-sub);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.tab-label { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.tab.active { color: var(--pink); }
+.tab.active::after {
+  content: "";
+  position: absolute;
+  left: 10px; right: 10px; bottom: 0;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: var(--pink);
+}
+/* ⋮ は常に右端。全画面の画面を開いているときも押せる */
+.menu-btn {
+  flex: none;
+  width: 48px;
+  display: grid;
+  place-items: center;
+  color: var(--text-sub);
+  background: var(--bg);
+}
+.menu-btn:active { color: var(--text); }
+
+/* ---------- お知らせ（保存エラーなど） ---------- */
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 12px 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--notice-bg);
+  color: var(--notice-text);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.notice.error { background: var(--error-bg); color: var(--error-text); }
+.notice span { flex: 1; min-width: 0; }
+.notice button { flex: none; height: 32px; padding: 0 14px; border-radius: 16px; border: 1px solid currentColor; font-size: 13px; }
+
+/* ---------- 本文 ---------- */
+.page { flex: 1 0 auto; display: flex; flex-direction: column; touch-action: pan-y; }
+.titlebar { background: var(--bg); padding: 14px 20px 10px; }
+.title {
+  margin: 0;
+  font-size: 22px;
+  line-height: 30px;
+  font-weight: 400;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.content { flex: 1 0 auto; display: flex; flex-direction: column; padding: 0 12px; }
+.content-calendar, .content-agenda { padding-top: 16px; }
+.placeholder { margin: 8px 8px; color: var(--text-sub); font-size: 14px; }
+.loading { padding: 24px 20px; color: var(--text-sub); }
+
+/* スワイプ中に見せる隣のタブ */
+.peek {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 15;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  pointer-events: none;
+  will-change: transform;
+}
+
+/* ---------- メニュー（ボトムシート） ---------- */
+.sheet { position: fixed; inset: 0; z-index: 100; }
+.scrim { position: absolute; inset: 0; background: rgba(0, 0, 0, .55); opacity: 0; transition: opacity .2s; }
+.sheet.show .scrim { opacity: 1; }
+.sheet-panel {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--sheet);
+  border-radius: 24px 24px 0 0;
+  padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  transform: translateY(100%);
+  transition: transform .22s ease;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.sheet.show .sheet-panel { transform: none; }
+.grabber { flex: none; width: 32px; height: 4px; border-radius: 2px; background: #5f6368; margin: 10px auto 6px; }
+.sheet-scroll { overflow-y: auto; overscroll-behavior: contain; }
+.sheet-empty { margin: 0; padding: 16px 24px 20px; color: var(--text-sub); font-size: 14px; }
+
+/* 「最新版に更新」と版（シートの一番下） */
+.update-footer {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 4px 16px 0 24px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.update-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding-top: 8px; }
+.update-version { font-size: 12px; color: var(--text-sub); white-space: nowrap; }
+.update-message { font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
+.update-message:empty { display: none; }
+.update-button {
+  flex: none;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 18px;
+  border: 1px solid #5f6368;
+  color: var(--pink);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.update-button:disabled { color: var(--text-disabled); }
+
+@media (prefers-reduced-motion: reduce) {
+  .scrim, .sheet-panel { transition: none; }
+}

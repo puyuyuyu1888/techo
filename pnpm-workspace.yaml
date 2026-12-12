@@ -1,0 +1,7 @@
+# pnpm の設定（保存先はすべて techo-app の中。状態ファイルの場所は project.ps1 の XDG_STATE_HOME で指定）。
+storeDir: .cache/pnpm-store
+cacheDir: .cache/pnpm
+confirmModulesPurge: false
+# 依存パッケージのインストール時スクリプトは実行しない（esbuild は実行しなくても動く）。
+allowBuilds:
+  esbuild: false
