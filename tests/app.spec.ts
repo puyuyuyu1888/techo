@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test';
-import { activeTab, open, savedActive, swipe, tabNames } from './helpers';
+import { expect, test, type Page } from '@playwright/test';
+import { activeTab, longPress, menuItem, open, savedActive, savedData, swipe, tabNames } from './helpers';
 
 test.describe('タブ列と起動', () => {
   test('初めての起動：固定タブ4つを初期の順に並べ、カレンダーを開く。右端に ⋮', async ({ page }) => {
@@ -118,11 +118,200 @@ test.describe('メニューと戻る操作', () => {
   });
 });
 
+test.describe('メモタブ', () => {
+  test('新規作成でメモを末尾に作り、タイトルを全選択して入力できる。本文は自動保存する', async ({ page }) => {
+    await open(page);
+    await menuItem(page, '新規作成');
+    await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'メモ', exact: true }).click();
+    const title = page.getByRole('textbox', { name: 'タイトル' });
+    await expect(title).toBeFocused();
+    expect(await title.evaluate((ta: HTMLTextAreaElement) => ta.value.slice(ta.selectionStart, ta.selectionEnd))).toBe('新しいメモ');
+    await page.keyboard.type('買い物');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading', { level: 1, name: '買い物' })).toBeVisible();
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '買い物']);
+    await page.getByRole('textbox', { name: 'メモ' }).fill('牛乳\nパン');
+    await expect.poll(async () => (await savedData(page))?.tabs.at(-1)?.text).toBe('牛乳\nパン');
+    await page.reload();
+    await expect(activeTab(page)).toHaveText('買い物');
+    await expect(page.getByRole('textbox', { name: 'メモ' })).toHaveValue('牛乳\nパン');
+  });
+
+  test('タイトルをタップすると変更でき、空にすると初期タイトルに戻る', async ({ page }) => {
+    await open(page);
+    await menuItem(page, '新規作成');
+    await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'メモ', exact: true }).click();
+    await page.keyboard.press('Enter');
+    await page.getByRole('heading', { level: 1, name: '新しいメモ' }).tap();
+    await page.getByRole('textbox', { name: 'タイトル' }).fill('');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading', { level: 1, name: '新しいメモ' })).toBeVisible();
+  });
+});
+
+test.describe('リストタブ', () => {
+  async function newList(page: Page) {
+    await open(page);
+    await menuItem(page, '新規作成');
+    await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'リスト', exact: true }).click();
+    await page.keyboard.press('Enter');
+  }
+  const texts = (page: Page) => page.locator('.todo-card .row .text').allInnerTexts();
+
+  test('＋で項目を追加し、改行で次の項目を作る。空で確定すると削除。件数バッジは未完了の数', async ({ page }) => {
+    await newList(page);
+    await page.getByRole('button', { name: '項目を追加' }).tap();
+    await page.keyboard.type('卵');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('牛乳');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('textbox', { name: '項目' })).toBeFocused();
+    await page.keyboard.press('Enter'); // 空のまま改行：確定して削除
+    await expect(page.getByRole('textbox', { name: '項目' })).toHaveCount(0);
+    expect(await texts(page)).toEqual(['卵', '牛乳']);
+    await expect(activeTab(page).locator('.badge')).toHaveText('2');
+    await page.reload();
+    expect(await texts(page)).toEqual(['卵', '牛乳']);
+  });
+
+  test('入力中に別の項目をタップすると、キーボードを閉じずにその項目の入力に移る', async ({ page }) => {
+    await newList(page);
+    await page.getByRole('button', { name: '項目を追加' }).tap();
+    await page.keyboard.type('卵');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('牛乳');
+    await page.locator('.row .text', { hasText: '卵' }).tap();
+    const box = page.getByRole('textbox', { name: '項目' });
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue('卵');
+    expect(await texts(page)).toEqual(['', '牛乳']); // 入力欄の中の文字は数えない
+    // 空いているところをタップすると入力を終えるだけ（項目は増えない）
+    await page.locator('.blank').tap();
+    await expect(box).toHaveCount(0);
+    expect(await texts(page)).toEqual(['卵', '牛乳']);
+  });
+
+  test('○で実行済みへ移り、見出しで開閉。実行済みの ○ で未完了に戻る', async ({ page }) => {
+    await newList(page);
+    await page.getByRole('button', { name: '項目を追加' }).tap();
+    await page.keyboard.type('卵');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('牛乳');
+    await page.locator('.blank').tap();
+    await page.getByRole('checkbox', { name: '卵' }).tap();
+    await expect(page.getByRole('button', { name: '実行済み（1件）' })).toBeVisible();
+    expect(await texts(page)).toEqual(['牛乳']);
+    await expect(activeTab(page).locator('.badge')).toHaveText('1');
+    await page.getByRole('button', { name: '実行済み（1件）' }).tap();
+    await page.getByRole('checkbox', { name: '卵', checked: true }).tap();
+    expect(await texts(page)).toEqual(['牛乳', '卵']);
+    await expect(page.locator('.done-card')).toHaveCount(0);
+  });
+
+  test('文字の長押しでメニュー：インデント・インデント解除・削除', async ({ page }) => {
+    await newList(page);
+    await page.getByRole('button', { name: '項目を追加' }).tap();
+    await page.keyboard.type('親');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('子');
+    await page.locator('.blank').tap();
+    await longPress(page, '.row:nth-child(1) .text');
+    await expect(page.getByRole('menuitem', { name: 'インデント' })).toBeDisabled(); // 一番上の親はできない
+    await page.goBack();
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await longPress(page, '.row:nth-child(2) .text');
+    await page.getByRole('menuitem', { name: 'インデント' }).tap();
+    await expect(page.locator('.row.child .text')).toHaveText('子');
+    await longPress(page, '.row.child .text');
+    await page.getByRole('menuitem', { name: 'インデント解除' }).tap();
+    await expect(page.locator('.row.child')).toHaveCount(0);
+    await longPress(page, '.row:nth-child(1) .text');
+    await page.getByRole('menuitem', { name: '削除' }).tap();
+    expect(await texts(page)).toEqual(['子']);
+  });
+
+  test('つまみの長押しで並べ替える（親は子と一緒に動く）', async ({ page }) => {
+    await newList(page);
+    await page.getByRole('button', { name: '項目を追加' }).tap();
+    for (const t of ['A', 'B']) { await page.keyboard.type(t); await page.keyboard.press('Enter'); }
+    await page.keyboard.type('C');
+    await page.locator('.blank').tap();
+    await longPress(page, '.row:nth-child(2) .text');
+    await page.getByRole('menuitem', { name: 'インデント' }).tap(); // A の子に B
+    const handle = (await page.locator('.row:nth-child(1) .handle').boundingBox())!;
+    const target = (await page.locator('.row:nth-child(3)').boundingBox())!;
+    const x = handle.x + handle.width / 2, y = handle.y + handle.height / 2;
+    const session = await page.context().newCDPSession(page);
+    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    await page.waitForTimeout(600);
+    for (let i = 1; i <= 10; i++) await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + (target.y + target.height - y) * i / 10 }] });
+    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await session.detach();
+    expect(await texts(page)).toEqual(['C', 'A', 'B']);
+    await expect(activeTab(page).locator('.tab-label')).toHaveText('新しいリスト'); // タブは切り替わらない
+  });
+});
+
+test.describe('タブの削除・ゴミ箱・並び替え', () => {
+  test('固定タブは削除できない。ユーザータブは削除するとゴミ箱へ入り、元に戻すと末尾に戻る', async ({ page }) => {
+    await open(page);
+    await page.getByRole('button', { name: 'メニュー', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'タブの削除' })).toBeDisabled();
+    await page.goBack();
+    await menuItem(page, '新規作成');
+    await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'リスト', exact: true }).click();
+    await page.keyboard.type('買い物');
+    await page.keyboard.press('Enter');
+    await menuItem(page, 'タブの削除');
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期']);
+    await expect(activeTab(page)).toHaveText('定期');
+    await menuItem(page, 'ゴミ箱');
+    const sheet = page.getByRole('dialog', { name: 'メニュー' });
+    await expect(sheet.locator('.trash-name')).toHaveText('買い物');
+    await expect(sheet.locator('.trash-meta')).toHaveText(/^リスト・あと23時間59分で完全に削除$/);
+    await sheet.getByRole('button', { name: '元に戻す' }).click();
+    await expect(sheet.getByText('ゴミ箱は空です')).toBeVisible();
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '買い物']);
+  });
+
+  test('タブの並び替えで固定タブも動かせる。スワイプは新しい並び順の隣へ', async ({ page }) => {
+    await open(page);
+    await menuItem(page, 'タブの並び替え');
+    const sheet = page.getByRole('dialog', { name: 'メニュー' });
+    const from = (await sheet.locator('.reorder-row').nth(0).locator('.handle').boundingBox())!;
+    const to = (await sheet.locator('.reorder-row').nth(2).boundingBox())!;
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + from.width / 2, to.y + to.height - 2, { steps: 10 });
+    await page.mouse.up();
+    expect(await sheet.locator('.reorder-row .name').allInnerTexts()).toEqual(['カレンダー', '毎日', '予定一覧', '定期']);
+    expect(await tabNames(page)).toEqual(['カレンダー', '毎日', '予定一覧', '定期']);
+    await page.goBack();
+    await swipe(page, 200); // カレンダーは左端になった
+    await expect(activeTab(page)).toHaveText('カレンダー');
+    await swipe(page, -200);
+    await swipe(page, -200);
+    await expect(activeTab(page)).toHaveText('予定一覧');
+    await page.reload();
+    expect(await tabNames(page)).toEqual(['カレンダー', '毎日', '予定一覧', '定期']);
+  });
+});
+
 test.describe('画面幅', () => {
   for (const width of [320, 390, 412]) {
     test(`幅 ${width}px で横スクロールが出ない`, async ({ page }) => {
       await page.setViewportSize({ width, height: 760 });
       await open(page);
+      for (const type of ['メモ', 'リスト']) {
+        await menuItem(page, '新規作成');
+        await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: type, exact: true }).click();
+        await page.keyboard.type('とても長いタイトルのタブとても長いタイトルのタブ');
+        await page.keyboard.press('Enter');
+      }
+      await page.getByRole('button', { name: '項目を追加' }).tap();
+      await page.keyboard.type('とても長い項目の文字列とても長い項目の文字列とても長い項目の文字列');
+      await page.locator('.blank').tap();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       for (const name of ['予定一覧', 'カレンダー', '毎日', '定期']) {
         await page.getByRole('tab', { name }).click();
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -142,6 +331,15 @@ test('外部への通信をせず、コンソールにエラーが出ない', as
   await open(page);
   await page.getByRole('tab', { name: '毎日' }).click();
   await swipe(page, -200);
+  await menuItem(page, '新規作成');
+  await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'リスト', exact: true }).click();
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: '項目を追加' }).tap();
+  await page.keyboard.type('卵');
+  await page.locator('.blank').tap();
+  await page.getByRole('checkbox', { name: '卵' }).tap();
+  await swipe(page, 200);
+  await menuItem(page, 'ゴミ箱');
   expect(errors).toEqual([]);
   expect(requests.every(url => url.startsWith('http://127.0.0.1:4173/') || /^(data|blob):/.test(url))).toBe(true);
 });

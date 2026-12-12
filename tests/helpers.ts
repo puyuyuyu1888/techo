@@ -22,6 +22,36 @@ export async function swipe(page: Page, dx: number, dy = 0, start?: { x: number;
   await page.waitForTimeout(350); // スライドが終わるのを待つ
 }
 
+/** 要素の中央をタッチで長押しする（指を離すまで ms ミリ秒）。 */
+export async function longPress(page: Page, selector: string, ms = 700) {
+  const box = (await page.locator(selector).first().boundingBox())!;
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  const session = await page.context().newCDPSession(page);
+  await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+  await page.waitForTimeout(ms);
+  await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await session.detach();
+}
+
+/** メニューを開いて項目を押す。 */
+export async function menuItem(page: Page, name: string) {
+  await page.getByRole('button', { name: 'メニュー', exact: true }).click();
+  await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name, exact: true }).click();
+}
+
+/** 保存されたデータ全体を読む。 */
+export async function savedData(page: Page) {
+  return page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('techo-v1', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+    try {
+      return await new Promise<any>((resolve, reject) => {
+        const tx = db.transaction('app', 'readonly'), req = tx.objectStore('app').get('data');
+        tx.oncomplete = () => resolve(req.result); tx.onerror = () => reject(tx.error);
+      });
+    } finally { db.close(); }
+  });
+}
+
 /** 保存が終わるのを待つ（IndexedDB の中身に開いているタブが入るまで）。 */
 export async function savedActive(page: Page) {
   return page.evaluate(async () => {
