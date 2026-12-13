@@ -741,7 +741,13 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     // 更新履歴：全画面の画面。開いている間は「更新履歴」以外の全体の項目は押せない
     await sheet(page).getByRole('button', { name: '更新履歴' }).click();
     const history = page.getByRole('dialog', { name: '更新履歴' });
-    await expect(history.getByText('まだ更新履歴はありません')).toBeVisible();
+    // 統合前の2つのアプリの履歴（古い順）と、最後に統合の記録。開いたときは一番下（最新）が見える
+    await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13']);
+    await expect(history.locator('.changelog-day li')).toHaveCount(54);
+    await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
+    await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
+    await expect(history.locator('.changelog-day li').last()).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
+    await expect(history.locator('.changelog-day li').last()).toBeInViewport();
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
     expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', 'プリセット管理', 'バックアップ', '更新履歴']);
     for (const name of ['新規作成', '予定タイトル一覧', 'バックアップ', '更新履歴']) await expect(sheet(page).getByRole('button', { name, exact: true })).toBeDisabled();
@@ -1012,7 +1018,9 @@ test.describe('画面幅', () => {
       await page.goBack();
       await menuItem(page, '更新履歴');
       await page.waitForTimeout(400);
-      expect(await page.locator('.screen').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      // 長い文は折り返し、横にはみ出さない
+      expect(await page.locator('.screen').evaluate(el => el.scrollWidth <= el.clientWidth &&
+        [...el.querySelectorAll('.screen-body, li')].every(x => x.scrollWidth <= x.clientWidth && x.getBoundingClientRect().right <= window.innerWidth))).toBe(true);
     });
   }
 });
