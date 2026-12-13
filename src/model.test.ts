@@ -10,6 +10,7 @@ import {
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup,
 } from './model';
+import { applyLegacySchedule, legacyCounts, parseLegacySchedule } from './legacyScheduleImport';
 
 describe('予定の追加機能', () => {
   const E = (id: string, time: string, titleId: string | null, extra: Partial<Entry> = {}): Entry => ({ id, time, nextDay: false, freeTitle: '', titleId, elapsedTitle: '', ...extra });
@@ -355,5 +356,75 @@ describe('リストの項目', () => {
     const t = list([P('a', 'a', [C('b', 'b'), C('c', 'c'), C('d', 'd', true)]), P('e', 'e')]);
     expect(ids(moveParent(t, 'todo', 0, 1).todo)).toEqual(['e', 'a,b,c,d']);
     expect(ids(moveChild(t, 'c', 1, 0).todo)).toEqual(['a,c,b,d', 'e']);
+  });
+});
+
+/* 旧予定アプリからの特別インポート（移行用・一時的。機能を削除するときは、この describe ごと消す） */
+describe('旧予定アプリからの読み込み（移行用）', () => {
+  // 作り物のデータ（実在の予定ではない）
+  const legacyData = () => ({
+    version: 2,
+    titles: [{ id: 't1', name: 'テスト起床' }, { id: 't2', name: '古い候補', deleted: true }, { id: 't3', name: 'テスト作業' }],
+    days: {
+      '2030-01-02': { title: 'サンプル', memo: 'メモの本文', entries: [
+        { id: 'e2', time: '09:00', nextDay: false, freeTitle: '', titleId: 't3', elapsedTitle: '' },
+        { id: 'e1', time: '07:00', nextDay: false, freeTitle: '', titleId: 't2', elapsedTitle: '朝' },
+        { id: 'e3', time: '01:00', nextDay: true, freeTitle: '自由', titleId: null, elapsedTitle: '' },
+      ] },
+      '2030-01-03': { title: '', memo: 'メモだけの日', entries: [] },
+      '2030-01-04': { title: '日付タイトルだけ', memo: '', entries: [] },
+    },
+    featureMemo: '全体メモの本文',
+    presets: [{ id: 'p1', name: 'サンプル型', entries: [{ time: '08:00', nextDay: false, freeTitle: '', titleId: 't1', elapsedTitle: '' }] }],
+  });
+  const file = (data: unknown, extra: object = {}) => JSON.stringify({ format: 'hibi-timeline-backup', schemaVersion: 1, exportedAt: '2030-01-05T00:00:00.000Z', data, ...extra });
+  const current = () => {
+    let d = createUserTab(initialData(), 'memo', 'm1');
+    d = { ...d, tabs: d.tabs.map(t => t.id === 'm1' ? { ...t, text: '手帳のメモ' } as typeof t : t) };
+    d = commitDailyItem(newDailyItem(d, 'd1', '2030-01-01'), 'd1', '毎日の項目', '', '2030-01-01');
+    return savePreset(setDay(d, '2030-01-01', { title: '手帳の予定', entries: [{ id: 'x', time: '10:00', nextDay: false, freeTitle: '元', titleId: null, elapsedTitle: '' }] }), '2030-01-01', '元の型', 'p0');
+  };
+
+  it('正しいファイルを読み込める。メモと全体メモ、メモだけの日は読み込まない。ID と並び順はそのまま', () => {
+    const s = parseLegacySchedule(file(legacyData()));
+    expect(Object.keys(s.days)).toEqual(['2030-01-02', '2030-01-04']);
+    expect(s.days['2030-01-02']).toEqual({ title: 'サンプル', entries: legacyData().days['2030-01-02'].entries });
+    expect(JSON.stringify(s)).not.toContain('メモ');
+    expect(s.titles).toEqual(legacyData().titles);
+    expect(s.presets).toEqual(legacyData().presets);
+    expect(legacyCounts(s)).toEqual({ days: 2, entries: 3, titles: 3, deletedTitles: 1, presets: 1 });
+    expect(parseLegacySchedule(`﻿${file(legacyData())}`)).toEqual(s);
+  });
+  it('予定の部分だけを置き換える。削除済みの候補は残り、過去の予定の表示に使われる。2回読み込んでも二重にならない', () => {
+    const before = current(), s = parseLegacySchedule(file(legacyData()));
+    const once = applyLegacySchedule(before, s), twice = applyLegacySchedule(once, s);
+    expect(twice).toEqual(once);
+    expect(once.days['2030-01-01']).toBeUndefined();
+    expect(once.presets.map(p => p.name)).toEqual(['サンプル型']);
+    const { titles: _t, days: _d, presets: _p, ...rest } = once, { titles: _t2, days: _d2, presets: _p2, ...restBefore } = before;
+    expect(rest).toEqual(restBefore); // タブ（メモ）・毎日・定期・ゴミ箱・開いていたタブは変わらない
+    const rows = timelineRows(once.days['2030-01-02'].entries).filter(r => r.kind === 'time').map(r => displayTitle(r.entry, once.titles));
+    expect(rows).toEqual(['古い候補', 'テスト作業', '自由']);
+    expect(validateData(JSON.parse(JSON.stringify(once)))).toEqual(once);
+  });
+  it('presets や featureMemo がない古いファイルも読み込める', () => {
+    const { presets: _p, featureMemo: _f, ...old } = legacyData();
+    const s = parseLegacySchedule(file(old));
+    expect(s.presets).toEqual([]);
+    expect(Object.keys(s.days)).toHaveLength(2);
+  });
+  it('読めないファイル・予定アプリのバックアップでないファイル・形が正しくないファイルは、理由を付けて断る', () => {
+    expect(() => parseLegacySchedule('{')).toThrow('JSON ファイルとして読み込めませんでした。');
+    expect(() => parseLegacySchedule(serializeBackup(current()))).toThrow('予定アプリのバックアップではありません。');
+    expect(() => parseLegacySchedule(JSON.stringify({ app: 'memo' }))).toThrow('予定アプリのバックアップではありません。');
+    expect(() => parseLegacySchedule(file(legacyData(), { schemaVersion: 2 }))).toThrow('対応していないバックアップの版です。');
+    expect(() => parseLegacySchedule(file({ ...legacyData(), version: 1 }))).toThrow('対応していないデータの版です。');
+    const broken = '予定アプリのバックアップの中身が正しくありません。';
+    const withEntry = (e: object) => ({ ...legacyData(), days: { '2030-01-02': { title: '', memo: '', entries: [{ id: 'e1', time: '07:00', nextDay: false, freeTitle: '', titleId: 't1', elapsedTitle: '', ...e }] } } });
+    expect(() => parseLegacySchedule(file(withEntry({ time: '7:00' })))).toThrow(broken);
+    expect(() => parseLegacySchedule(file(withEntry({ titleId: 'none' })))).toThrow(broken);
+    expect(() => parseLegacySchedule(file(withEntry({ titleId: null })))).toThrow(broken);
+    expect(() => parseLegacySchedule(file({ ...legacyData(), titles: 'x' }))).toThrow(broken);
+    expect(() => parseLegacySchedule(file({ ...legacyData(), days: { '2030-02-30': { title: 'x', memo: '', entries: [] } } }))).toThrow(broken);
   });
 });

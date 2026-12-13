@@ -14,6 +14,7 @@ import {
   removePreset, removeTitle, renamePreset, savePreset, setPresetEntries, upsertEntry, type Preset,
   backupFilename, parseBackup, serializeBackup,
 } from './model';
+import { applyLegacySchedule, legacyCounts, parseLegacySchedule, type LegacySchedule } from './legacyScheduleImport'; // 移行用（一時的）
 import { addImage, deleteImage, listImages, loadData, openAppDatabase, persistData, requestPersistence, setImageOrder, setImageTitle, type AppDatabase } from './storage';
 import { Autosave } from './autosave';
 import { hasLayers, requestBack, startBackHandling, useBackLayer } from './backstack';
@@ -1428,10 +1429,10 @@ function downloadBackup(data: Data): void {
   try { document.body.appendChild(link); link.click(); } finally { link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 30_000); }
 }
 /** インポートの確認。置き換えに成功してから閉じ、失敗したら今のデータを残してカード内に表示する。 */
-function ImportConfirm({ onConfirm, onCancel }: { onConfirm: () => Promise<void>; onCancel: () => void }) {
+function ImportConfirm({ onConfirm, onCancel, children }: { onConfirm: () => Promise<void>; onCancel: () => void; children?: ReactNode }) {
   const { error, saving, run } = useSubmit();
   return <Modal className="time-modal" title="データを置き換えますか？" busy={saving} onClose={onCancel}>
-    <p className="confirm-text">今あるすべてのデータ（タブ・メモ・リスト・毎日・定期・予定・タイトル候補・プリセット）とゴミ箱が、選んだファイルの内容に置き換わります。画像はそのまま残ります。</p>
+    {children ?? <p className="confirm-text">今あるすべてのデータ（タブ・メモ・リスト・毎日・定期・予定・タイトル候補・プリセット）とゴミ箱が、選んだファイルの内容に置き換わります。画像はそのまま残ります。</p>}
     {error && <p className="field-error" role="alert">{error}</p>}
     <div className="confirm-actions"><button type="button" className="secondary" disabled={saving} onClick={onCancel}>キャンセル</button><button type="button" className="danger-fill" disabled={saving} onClick={() => void run(onConfirm)}>{saving ? '置き換え中…' : '置き換える'}</button></div>
   </Modal>;
@@ -1648,6 +1649,9 @@ export default function App() {
   const [importing, setImporting] = useState<Data | null>(null);
   const [info, setInfo] = useState<{ title: string; message: string } | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
+  // 旧予定アプリからの読み込み（移行用・一時的。spec.md 16-2）
+  const [legacy, setLegacy] = useState<LegacySchedule | null>(null);
+  const legacyInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(''), 3000);
@@ -1960,33 +1964,35 @@ export default function App() {
     closeMenu();
     try { downloadBackup(dataRef.current!); } catch (e) { setInfo({ title: 'エクスポートできません', message: (e as Error).message }); }
   };
-  const startImport = () => {
+  const startImport = (input = importInput) => {
     try {
-      if (typeof FileReader === 'undefined' || !importInput.current) throw new Error();
-      importInput.current.click();
+      if (typeof FileReader === 'undefined' || !input.current) throw new Error();
+      input.current.click();
     } catch { closeMenu(); setInfo({ title: 'インポートできません', message: 'このブラウザーではファイルを選択・読み込みできません。' }); }
   };
-  const readImport = async (file: File) => {
+  const readImport = async (file: File, legacyFile = false) => {
     closeMenu();
-    try { setImporting(parseBackup(await file.text())); }
-    catch (e) { setInfo({ title: 'インポートできません', message: `${(e as Error).message}今のデータは変更していません。` }); }
+    try {
+      const source = await file.text();
+      if (legacyFile) setLegacy(parseLegacySchedule(source)); else setImporting(parseBackup(source));
+    } catch (e) { setInfo({ title: 'インポートできません', message: `${(e as Error).message}今のデータは変更していません。` }); }
   };
-  /** バックアップの内容に置き換える。保存に成功してから画面に反映し、失敗したら今のデータを残す。 */
-  const replaceAll = async (next: Data) => {
+  /** バックアップの内容に置き換える（next に関数を渡すと、保存待ちの内容を書き込んだ後のデータから作る）。保存に成功してから画面に反映し、失敗したら今のデータを残す。 */
+  const replaceAll = async (next: Data | ((current: Data) => Data), message = 'インポートしました') => {
     blurActive();
     await saver.flush().catch(() => {});
-    const restored = purgeTrash(next);
+    const restored = purgeTrash(typeof next === 'function' ? next(dataRef.current!) : next);
     await persistData(db.current!, restored);
     saver.accept(restored);
     dataRef.current = restored;
     setData(restored); setStorageError('');
     // 開いている画面をすべて閉じて、最初から表示する
-    setImporting(null); setEntryEditor(null); setPresetEditor(null); setPresetView(null); setPresetsOpen(false); setTitlesOpen(false);
+    setImporting(null); setLegacy(null); setEntryEditor(null); setPresetEditor(null); setPresetView(null); setPresetsOpen(false); setTitlesOpen(false);
     setDailyEditor(false); setRecEditor(false); setRuleDetail(null); setChangelogOpen(false); setPresetDialog(null); setClearing(null);
     setDayOpen({ calendar: null, agenda: null }); setCalMonth(monthOf(todayKey())); agendaPos.current = null;
     setTitleEdit(null); setDoneOpen(new Set()); setRecScroll(n => n + 1); setImageVersion(v => v + 1);
     window.scrollTo(0, 0);
-    setToast('インポートしました');
+    setToast(message);
   };
   const footer = version && 'serviceWorker' in navigator ? <UpdateFooter version={version} onSave={() => saver.flush()} /> : undefined;
   let sheet: ReactNode = null;
@@ -2004,7 +2010,8 @@ export default function App() {
       sheet = <><div className="sheet-title">バックアップ</div><div className="sheet-scroll">
         <p className="sheet-note">手帳のデータを1つのファイルに書き出し、そのファイルから元に戻せます。画像は含まれません。</p>
         <SheetItem icon="download" label="エクスポート" onClick={() => void exportData()} />
-        <SheetItem icon="upload" label="インポート" onClick={startImport} />
+        <SheetItem icon="upload" label="インポート" onClick={() => startImport()} />
+        <SheetItem icon="upload" label="予定アプリから読み込む（移行用）" onClick={() => startImport(legacyInput)} />
       </div></>;
     } else {
       sheet = <><div className="sheet-scroll">
@@ -2109,6 +2116,12 @@ export default function App() {
     <input ref={importInput} type="file" accept=".json,application/json" hidden aria-label="バックアップのファイル"
       onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ''; if (file) void readImport(file); }} />
     {importing && <ImportConfirm onCancel={() => setImporting(null)} onConfirm={() => replaceAll(importing)} />}
+    {/* 旧予定アプリからの読み込み（移行用・一時的。spec.md 16-2） */}
+    <input ref={legacyInput} type="file" accept=".json,application/json" hidden aria-label="予定アプリのバックアップのファイル"
+      onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ''; if (file) void readImport(file, true); }} />
+    {legacy && <ImportConfirm onCancel={() => setLegacy(null)} onConfirm={() => replaceAll(current => applyLegacySchedule(current, legacy), '予定アプリのデータを読み込みました')}>
+      {(() => { const c = legacyCounts(legacy); return <p className="confirm-text">予定アプリのデータを読み込みます。<br />日付 {c.days}日分、時刻 {c.entries}件、タイトル候補 {c.titles}件（うち削除済み {c.deletedTitles}件）、プリセット {c.presets}件<br /><br />日ごとのメモと全体メモは読み込みません。<br />今の予定・タイトル候補・プリセットは置き換わります（メモ・リスト・毎日・定期と画像はそのまま残ります）。<br />先に手帳のバックアップを取っておくと安心です。</p>; })()}
+    </ImportConfirm>}
     {info && <InfoModal title={info.title} message={info.message} onClose={() => setInfo(null)} />}
     {data && entryEditor && <EntryEditor key={entryEditor.entry.id} state={entryEditor} data={data} onCancel={() => setEntryEditor(null)}
       onAddImages={async files => {
