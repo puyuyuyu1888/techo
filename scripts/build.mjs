@@ -2,7 +2,6 @@
 // JavaScript と CSS は HTML の中に埋め込み、外部の CDN やファイルには頼らない。
 import { build } from 'vite';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -34,6 +33,7 @@ const appVersion = `${new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo',
 if (!/^\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/.test(appVersion)) throw new Error(`版の形式が不正です：${appVersion}`);
 
 // 外部への通信はしない（connect-src 'none'）。同じ公開場所の manifest・Service Worker・アイコンだけ読み込む。
+// 新しい版の確認とダウンロードは、ページではなく Service Worker の中で、同じ公開場所のファイルだけを読む。
 const csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: 'self'; font-src 'none'; connect-src 'none'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'";
 const html = `<!doctype html>
 <html lang="ja">
@@ -71,13 +71,10 @@ const manifest = JSON.stringify({
 const dist = path.join(root, 'dist');
 const files = { 'index.html': html, 'manifest.webmanifest': manifest };
 for (const name of ['icon-192.png', 'icon-512.png', 'icon-maskable-512.png']) files[name] = await readFile(path.join(root, 'public', name));
-const hash = createHash('sha256');
-for (const [name, content] of Object.entries(files)) hash.update(name).update(content);
-const sw = (await readFile(path.join(root, 'src/sw.js'), 'utf8'))
-  .replace('__VERSION__', hash.digest('hex').slice(0, 12))
-  .replace('__BUILD__', appVersion)
-  .replace('__FILES__', JSON.stringify(['./', ...Object.keys(files)]));
+// sw.js には、版によって変わらないもの（ファイル一覧）だけを埋め込む。版は version.json に書く（spec.md 第17章）。
+const sw = (await readFile(path.join(root, 'src/sw.js'), 'utf8')).replace('__FILES__', JSON.stringify(['./', ...Object.keys(files)]));
+const version = `${JSON.stringify({ version: appVersion })}\n`;
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist);
-for (const [name, content] of Object.entries({ ...files, 'sw.js': sw })) await writeFile(path.join(dist, name), content);
-console.log(`PWA版: ${dist}（${Object.keys(files).length + 1} ファイル、版 ${appVersion}、HTML ${(Buffer.byteLength(html) / 1024).toFixed(1)} KiB）`);
+for (const [name, content] of Object.entries({ ...files, 'sw.js': sw, 'version.json': version })) await writeFile(path.join(dist, name), content);
+console.log(`PWA版: ${dist}（${Object.keys(files).length + 2} ファイル、版 ${appVersion}、HTML ${(Buffer.byteLength(html) / 1024).toFixed(1)} KiB）`);

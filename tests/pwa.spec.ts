@@ -1,4 +1,6 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { activeTab, open, savedActive } from './helpers';
 
 async function controlled(page: import('@playwright/test').Page) {
@@ -41,7 +43,103 @@ test('古い版のキャッシュは手帳のものだけ消し、旧アプリ�
   await expect.poll(() => page.evaluate(() => caches.keys())).not.toContain('techo-app-old');
   const keys = await page.evaluate(() => caches.keys());
   expect(keys).toEqual(expect.arrayContaining(['memo-v6', 'hibi-yotei-old']));
-  expect(keys.filter(k => k.startsWith('techo-app-'))).toHaveLength(1);
+  expect(keys.filter(k => k.startsWith('techo-app-') && k !== 'techo-app-meta')).toHaveLength(1);
+});
+
+/* ---------- 更新は「最新版に更新」を押したときだけ（モバイル通信を減らす。spec.md 第17章） ---------- */
+const meta = (page: Page) => page.locator('meta[name="app-version"]').getAttribute('content');
+const NEW_VERSION = '2099.01.01 00:00:00.000';
+/** 公開場所に新しい版があることにする（ネットワークへの読み込みだけを差し替える。控えからの読み込みには効かない）。 */
+async function publish(context: BrowserContext, request: APIRequestContext, hits: string[], broken?: string) {
+  const html = (await (await request.get('index.html')).text()).replace(/<meta name="app-version" content="[^"]+">/, `<meta name="app-version" content="${NEW_VERSION}">`);
+  await context.route('**/*', route => {
+    const path = new URL(route.request().url()).pathname;
+    hits.push(path);
+    if (path === '/version.json') return route.fulfill({ json: { version: NEW_VERSION } });
+    if (path === '/' || path === '/index.html') return route.fulfill({ body: html, contentType: 'text/html' });
+    if (path === broken) return route.abort();
+    return route.continue();
+  });
+}
+const menu = (page: Page) => page.getByRole('dialog', { name: 'メニュー' });
+async function pressUpdate(page: Page) {
+  await page.getByRole('button', { name: 'メニュー', exact: true }).click();
+  await menu(page).getByRole('button', { name: '最新版に更新' }).click();
+}
+
+test('控えがあれば、開いたときにアプリのファイルをネットワークに取りに行かない', async ({ page, context }) => {
+  await open(page);
+  await controlled(page);
+  const hits: string[] = [];
+  await context.route('**/*', route => { hits.push(new URL(route.request().url()).pathname); return route.continue(); });
+  await page.reload();
+  await expect(page.getByRole('tablist')).toBeVisible();
+  await page.waitForTimeout(500);
+  // Chrome が自分で行う sw.js の確認のほかは、通信がない（版の確認もしない）
+  expect(hits.filter(path => path !== '/sw.js')).toEqual([]);
+});
+
+test('新しい版を公開しても、ボタンを押すまで今の版のまま。押すと切り替わり、もう一度押すと「最新版です」', async ({ page, context, request }) => {
+  await open(page);
+  await controlled(page);
+  const old = await meta(page), hits: string[] = [];
+  await publish(context, request, hits);
+  for (let i = 0; i < 2; i++) { await page.reload(); await expect(page.getByRole('tablist')).toBeVisible(); }
+  await page.waitForTimeout(500);
+  expect(await meta(page)).toBe(old);
+  expect(hits.filter(path => path !== '/sw.js')).toEqual([]);
+
+  await pressUpdate(page);
+  await expect.poll(() => meta(page), { timeout: 15_000 }).toBe(NEW_VERSION);
+  expect(hits).toContain('/version.json');
+  await pressUpdate(page);
+  await expect(menu(page).getByRole('status')).toHaveText('最新版です');
+  // 新しい版の控えから起動する（ネットワークがなくても）
+  await context.unroute('**/*');
+  await context.setOffline(true);
+  await page.reload();
+  expect(await meta(page)).toBe(NEW_VERSION);
+  await context.setOffline(false);
+});
+
+test('ネットワークがないときは「更新を確認できませんでした」で、今の版のまま使える', async ({ page, context }) => {
+  await open(page);
+  await controlled(page);
+  const old = await meta(page);
+  await context.setOffline(true);
+  await pressUpdate(page);
+  await expect(menu(page).getByRole('status')).toHaveText('更新を確認できませんでした');
+  await page.goBack();
+  await page.getByRole('tab', { name: '毎日' }).click();
+  await expect(activeTab(page)).toHaveText('毎日');
+  await page.reload();
+  expect(await meta(page)).toBe(old);
+  await context.setOffline(false);
+});
+
+test('ダウンロードの途中で失敗しても、今の版の控えは壊れない', async ({ page, context, request }) => {
+  await open(page);
+  await controlled(page);
+  const old = await meta(page), before = await page.evaluate(() => caches.keys());
+  await publish(context, request, [], '/icon-512.png');
+  await pressUpdate(page);
+  await expect(menu(page).getByRole('status')).toHaveText('更新を確認できませんでした');
+  expect((await page.evaluate(() => caches.keys())).sort()).toEqual(before.sort());
+  await context.unroute('**/*');
+  await context.setOffline(true);
+  await page.reload();
+  expect(await meta(page)).toBe(old);
+  await expect(page.getByRole('tablist')).toBeVisible();
+  await context.setOffline(false);
+});
+
+test('sw.js の中身は版によって変わらない（版の日時を含まず、src/sw.js にファイル一覧を入れただけ）', async ({ request }) => {
+  const sw = await (await request.get('sw.js')).text();
+  const version = (await (await request.get('version.json')).json()).version;
+  expect(version).toMatch(/^\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/);
+  expect(sw).not.toContain(version);
+  const source = readFileSync(path.resolve('src/sw.js'), 'utf8');
+  expect(sw).toBe(source.replace('__FILES__', JSON.stringify(['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'])));
 });
 
 test('メニューの一番下に版と「最新版に更新」。新しい版がなければ「最新版です」。押してもメニューは閉じない', async ({ page }) => {
