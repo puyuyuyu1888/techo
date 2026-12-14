@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  dayHasSchedule,
   appendPasted, cleanPastedLine, parsePastedList,
   FIXED_TABS, TRASH_TTL, addItem, canIndent, clearDone, commitItem, createUserTab, deleteItem, deleteTab, indentItem, initialData, insertAfter,
   moveChild, moveParent, moveTab, neighborTab, outdentItem, pendingCount, purgeTrash, renameTab, restoreTab, setActive, setItemText, tabTitle,
@@ -98,9 +99,9 @@ const list = (todo: ListItem[], done: ListItem[] = []): ListTab => ({ id: 'l', t
 const ids = (items: ListItem[]) => items.map(p => [p.id, ...p.children.map(c => c.id)].join(','));
 
 describe('初期データ', () => {
-  it('固定タブを「予定一覧・カレンダー・毎日・定期・現金管理」の順に並べ、カレンダーを開く', () => {
+  it('固定タブを「予定一覧・カレンダー・毎日・定期・現金管理・今日の予定」の順に並べ、カレンダーを開く', () => {
     const data = initialData();
-    expect(data.tabs.map(tabTitle)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理']);
+    expect(data.tabs.map(tabTitle)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '今日の予定']);
     expect(data.activeId).toBe('calendar');
     expect(data.trash).toEqual([]);
   });
@@ -132,7 +133,21 @@ describe('タブの操作', () => {
     expect(neighborTab(data, -1)?.id).toBe('agenda');
     expect(neighborTab(data, 1)?.id).toBe('daily');
     expect(neighborTab(setActive(data, 'agenda'), -1)).toBeNull();
-    expect(neighborTab(setActive(data, 'cash'), 1)).toBeNull();
+    expect(neighborTab(setActive(data, 'today'), 1)).toBeNull();
+    // 非表示のタブ（今日の予定）は飛ばす
+    const hidden = (t: { type: string }) => t.type === 'today';
+    expect(neighborTab(setActive(data, 'cash'), 1, undefined, hidden)).toBeNull();
+    const moved = moveTab(data, 5, 3); // 予定一覧, カレンダー, 毎日, 今日の予定, 定期, 現金管理
+    expect(neighborTab(setActive(moved, 'daily'), 1, undefined, hidden)?.id).toBe('recurring');
+    expect(neighborTab(setActive(moved, 'recurring'), -1, undefined, hidden)?.id).toBe('daily');
+    expect(neighborTab(setActive(moved, 'recurring'), -1)?.id).toBe('today');
+  });
+  it('今日の予定：日付タイトルか時刻がある日か（空白だけのタイトルは数えない）', () => {
+    const data = initialData();
+    expect(dayHasSchedule(data, '2026-12-14')).toBe(false);
+    expect(dayHasSchedule({ ...data, days: { '2026-12-14': { title: '  ', entries: [] } } }, '2026-12-14')).toBe(false);
+    expect(dayHasSchedule({ ...data, days: { '2026-12-14': { title: '旅行', entries: [] } } }, '2026-12-14')).toBe(true);
+    expect(dayHasSchedule({ ...data, days: { '2026-12-14': { title: '', entries: [{ id: 'e', time: '09:00', nextDay: false, freeTitle: '', titleId: null, elapsedTitle: '' }] } } }, '2026-12-14')).toBe(true);
   });
   it('ないタブは開かない', () => {
     const data = initialData();
@@ -144,7 +159,7 @@ describe('ユーザータブ', () => {
   it('新規作成は末尾に足して開く。初期タイトルは「新しいメモ」「新しいリスト」', () => {
     let data = createUserTab(initialData(), 'memo', 'm');
     data = createUserTab(data, 'list', 'l');
-    expect(data.tabs.map(tabTitle)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '新しいメモ', '新しいリスト']);
+    expect(data.tabs.map(tabTitle)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '今日の予定', '新しいメモ', '新しいリスト']);
     expect(data.activeId).toBe('l');
   });
   it('タイトルは改行を空白にして前後の空白を取り、空なら初期タイトルに戻る。固定タブは変えない', () => {
@@ -157,13 +172,15 @@ describe('ユーザータブ', () => {
   });
   it('削除するとゴミ箱へ入り、同じ位置のタブを開く。固定タブは削除できない', () => {
     let data = createUserTab(createUserTab(initialData(), 'memo', 'a'), 'memo', 'b');
-    data = moveTab(data, 6, 0); // b, 予定一覧, カレンダー, 毎日, 定期, 現金管理, a
+    data = moveTab(data, 7, 0); // b, 予定一覧, カレンダー, 毎日, 定期, 現金管理, 今日の予定, a
     data = setActive(data, 'b');
     data = deleteTab(data, 'b', 1000);
     expect(data.activeId).toBe('agenda');
     expect(data.trash).toEqual([{ deletedAt: 1000, tab: expect.objectContaining({ id: 'b' }) }]);
-    data = deleteTab(setActive(data, 'a'), 'a', 2000);
-    expect(data.activeId).toBe('cash'); // 末尾を消したら1つ左
+    const hidden = (t: { type: string }) => t.type === 'today';
+    expect(deleteTab(setActive(data, 'a'), 'a', 2000).activeId).toBe('today'); // 末尾を消したら1つ左
+    data = deleteTab(setActive(data, 'a'), 'a', 2000, hidden);
+    expect(data.activeId).toBe('cash');                                           // 非表示の「今日の予定」は飛ばす
     expect(deleteTab(data, 'calendar')).toBe(data);
   });
   it('ゴミ箱から戻すと末尾に戻る。24時間たったものは完全に削除する', () => {
@@ -177,7 +194,7 @@ describe('ユーザータブ', () => {
   });
   it('固定タブも並び替えられる', () => {
     const data = moveTab(initialData(), 0, 3);
-    expect(data.tabs.map(t => t.id)).toEqual(['calendar', 'daily', 'recurring', 'agenda', 'cash']);
+    expect(data.tabs.map(t => t.id)).toEqual(['calendar', 'daily', 'recurring', 'agenda', 'cash', 'today']);
     expect(neighborTab(data, -1)).toBeNull(); // カレンダーが左端になった
   });
   it('検証で、親項目の子の一覧がなければ空にそろえる', () => {

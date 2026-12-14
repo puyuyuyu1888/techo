@@ -176,7 +176,7 @@ svg { display: block; }
   caret-color: var(--pink);
 }
 .content { flex: 1 0 auto; display: flex; flex-direction: column; padding: 0 12px; }
-.content-calendar, .content-agenda { padding: 0; }
+.content-calendar, .content-agenda, .content-today { padding: 0; }
 .placeholder { margin: 8px 8px; color: var(--text-sub); font-size: 14px; }
 .loading { padding: 24px 20px; color: var(--text-sub); }
 

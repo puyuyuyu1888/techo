@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Pointer
 import { flushSync } from 'react-dom';
 import {
   addItem, canIndent, clearDone, commitItem, createId, createUserTab, deleteItem, deleteTab, doneCount, findItem, indentItem, insertAfter,
-  isUserTab, moveChild, moveParent, moveTab, neighborTab, outdentItem, pendingCount, purgeTrash, renameTab, restoreTab, setActive, setItemText,
+  isUserTab, dayHasSchedule, moveChild, moveParent, moveTab, neighborTab, outdentItem, pendingCount, purgeTrash, renameTab, restoreTab, setActive, setItemText,
   tabTitle, toggleItem, updateUserTab, TRASH_TTL, TYPE_LABEL, appendPasted, parsePastedList, type PastedItem,
   ALL_MONTHS, DOW, MONTH_PRESETS, WEEK_LABEL, allOccurrences, changeRule, cleanText, commitDailyItem, curRule, dailyDoneCount, dailyFirstDay,
   dailyItemsOn, dailyPendingCount, dateLabel, daysBefore, deleteDailyItem, deleteRule, isDailyChecked, moveDailyItem, moveRule, newDailyItem,
@@ -16,7 +16,7 @@ import {
   cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, type Cash, type CashKind, type CashMonth, type CashRecord,
 } from './model';
 import { applyLegacySchedule, legacyCounts, parseLegacySchedule, type LegacySchedule } from './legacyScheduleImport'; // 移行用（一時的）
-import { addImage, cleanupOldImages, deleteImage, listImages, loadData, openAppDatabase, persistData, requestPersistence, setImageOrder, setImageTitle, type AppDatabase } from './storage';
+import { addImage, cleanupOldImages, countImages, deleteImage, listImages, loadData, openAppDatabase, persistData, requestPersistence, setImageOrder, setImageTitle, type AppDatabase } from './storage';
 import { Autosave } from './autosave';
 import { hasLayers, requestBack, startBackHandling, useBackLayer } from './backstack';
 import { appVersion, UpdateFooter, versionNotice, type UpdateTone } from './update';
@@ -45,6 +45,7 @@ const ICON = {
   agenda: 'M3 14h4v-4H3v4zm0 5h4v-4H3v4zM3 9h4V5H3v4zm5 5h13v-4H8v4zm0 5h13v-4H8v4zM8 5v4h13V5H8z',
   daily: 'M17 7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h10c2.76 0 5-2.24 5-5s-2.24-5-5-5zm0 8c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3z',
   recurring: 'M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z',
+  today: 'M19 4h-1V2h-2v2H8V2H6v2H5c-1.11 0-1.99.9-1.99 2L3 20a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V10h14v10zM9 14H7v-2h2v2zm4 0h-2v-2h2v2zm4 0h-2v-2h2v2z',
   cash: 'M21 18v1c0 1.1-.9 2-2 2H5c-1.11 0-2-.9-2-2V5c0-1.1.89-2 2-2h14c1.1 0 2 .9 2 2v1h-9c-1.11 0-2 .9-2 2v8c0 1.1.89 2 2 2h9zm-9-2h10V8H12v8zm4-2.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z',
   edit: 'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z',
   back: 'M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z',
@@ -927,12 +928,16 @@ function Timeline({ entries, titles, active, preview, onEdit, onElapsedDraft, on
   })}</div>;
 }
 
-/** 日別画面。左右スワイプで日付を移る（左で翌日、右で前日）。戻る操作で開いたときの画面に戻る。 */
-function DayView({ data, date, today, from, preview, db, imageVersion, update, flush, onBack, onMove, onAddTime, onEditTime }: {
-  data: Data; date: string; today: string; from: SchedTab; preview: boolean; db: AppDatabase | null; imageVersion: number;
+/**
+ * 日別画面。左右スワイプで日付を移る（左で翌日、右で前日）。戻る操作で開いたときの画面に戻る。
+ * 「今日の予定」タブ（from が 'today'）では、← を出さず、左右スワイプはタブの移動（この画面では受け取らない）にする。
+ */
+function DayView({ data, date, today, from, preview, db, imageVersion, update, flush, onBack, onMove, onAddTime, onEditTime, onImageCount }: {
+  data: Data; date: string; today: string; from: SchedTab | 'today'; preview: boolean; db: AppDatabase | null; imageVersion: number;
   update: (fn: (d: Data) => Data, immediate?: boolean) => void; flush: () => void;
-  onBack: () => void; onMove: (delta: number) => void; onAddTime: () => void; onEditTime: (id: string) => void;
+  onBack: () => void; onMove: (delta: number) => void; onAddTime: () => void; onEditTime: (id: string) => void; onImageCount?: (n: number) => void;
 }) {
+  const daySwipe = !preview && from !== 'today';
   const ref = useRef<HTMLElement>(null), slide = useRef<'' | 'next' | 'prev'>('');
   const start = useRef<{ pid: number; x: number; y: number } | null>(null);
   // 「▶」のため、今日の画面を開いているときだけ分の切り替わりで現在時刻を取り直す
@@ -957,11 +962,11 @@ function DayView({ data, date, today, from, preview, db, imageVersion, update, f
   const day = data.days[date] ?? emptyDay(), { m, d } = parseKey(date);
   const active = currentRow(date, day.entries, now);
   return <section ref={ref} className="sch day-detail" aria-label="日別予定"
-    onPointerDown={preview ? undefined : e => {
+    onPointerDown={!daySwipe ? undefined : e => {
       start.current = !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0) || e.clientX < EDGE || e.clientX > window.innerWidth - EDGE ||
         (e.target as Element).closest('input, textarea, select') || !canSwipe() ? null : { pid: e.pointerId, x: e.clientX, y: e.clientY };
     }}
-    onPointerUp={preview ? undefined : e => {
+    onPointerUp={!daySwipe ? undefined : e => {
       const s = start.current;
       start.current = null;
       if (!s || s.pid !== e.pointerId || !canSwipe()) return;
@@ -974,8 +979,8 @@ function DayView({ data, date, today, from, preview, db, imageVersion, update, f
     }}
     onPointerCancel={() => { start.current = null; }}>
     <header className="day-head">
-      <button type="button" className="icon-button back-button" aria-label={from === 'calendar' ? 'カレンダーに戻る' : '予定一覧に戻る'} tabIndex={preview ? -1 : undefined}
-        onClick={preview ? undefined : onBack}><Icon name="back" /></button>
+      {from !== 'today' && <button type="button" className="icon-button back-button" aria-label={from === 'calendar' ? 'カレンダーに戻る' : '予定一覧に戻る'} tabIndex={preview ? -1 : undefined}
+        onClick={preview ? undefined : onBack}><Icon name="back" /></button>}
       <div className="header-title">
         <h1>{m}月{d}日</h1>
         <span className={`date-weekday ${weekdayClass(date)}`}>{DOW[dowOfKey(date)]}曜日{date === today ? ' ・ 今日' : ''}</span>
@@ -988,7 +993,7 @@ function DayView({ data, date, today, from, preview, db, imageVersion, update, f
     <div className="schedule-area">
       <Timeline key={date} entries={day.entries} titles={data.titles} active={active} preview={preview} onEdit={onEditTime} onFlush={flush}
         onElapsedDraft={(id, v) => { if (!/[\r\n]/.test(v)) update(x => setElapsedTitle(x, date, id, v), false); }} />
-      {!preview && db && <DayImages key={`images:${date}`} db={db} date={date} version={imageVersion} />}
+      {!preview && db && <DayImages key={`images:${date}`} db={db} date={date} version={imageVersion} onCount={date === today ? onImageCount : undefined} />}
     </div>
   </section>;
 }
@@ -1246,8 +1251,12 @@ function ImageOrderEditor({ items, onSave, onCancel }: { items: ImageItem[]; onS
   </Modal>;
 }
 type ImageAction = { kind: 'menu' | 'title' | 'order' | 'delete'; id: string };
-function DayImages({ db, date, version }: { db: AppDatabase; date: string; version: number }) {
+function DayImages({ db, date, version, onCount }: { db: AppDatabase; date: string; version: number; onCount?: (n: number) => void }) {
   const [items, setItems] = useState<ImageItem[]>([]), [error, setError] = useState('');
+  // 読み込んだ後と削除した後に、枚数を知らせる（「今日の予定」タブの表示・非表示のため）
+  const loaded = useRef(false), countRef = useRef(onCount);
+  countRef.current = onCount;
+  useEffect(() => { if (loaded.current) countRef.current?.(items.length); }, [items]);
   const [action, setAction] = useState<ImageAction | null>(null), [busy, setBusy] = useState(false);
   const hold = useRef<{ id: number; x: number; y: number; timer: number } | null>(null);
   useEffect(() => {
@@ -1255,6 +1264,7 @@ function DayImages({ db, date, version }: { db: AppDatabase; date: string; versi
     const urls: string[] = [];
     listImages(db, date).then(list => {
       if (!live) return;
+      loaded.current = true;
       setItems(list.map(image => { const url = URL.createObjectURL(image.blob); urls.push(url); return { id: image.id, url, title: image.title ?? '' }; }));
     }).catch(() => { if (live) setError('画像を読み込めませんでした。'); });
     return () => { live = false; urls.forEach(url => URL.revokeObjectURL(url)); };
@@ -1541,6 +1551,7 @@ const CHANGELOG: readonly ChangelogDay[] = [
     '現金管理で、前の月の日付でも記録できるようにしました',
     'リストに、コピーした箇条書きをまとめて追加できる「貼り付けて追加」を付けました',
     '最新版に更新したときや、更新がなかったときに、結果を画面の下に表示するようにしました',
+    '今日の予定があるときだけ表示される「今日の予定」タブを追加しました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -1780,12 +1791,13 @@ type ViewContext = {
   openDay: (from: SchedTab, k: string) => void;
   moveDay: (from: SchedTab, delta: number) => void;
   openEntry: (date: string, id: string | null) => void;
+  setTodayImages: (has: boolean) => void;
   db: AppDatabase | null;
   imageVersion: number;
 };
 function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; ctx: ViewContext }) {
   // カレンダー・予定一覧ではタイトル行を表示しない（年・月や日付の表示があるため）。
-  const showTitle = tab.type !== 'calendar' && tab.type !== 'agenda';
+  const showTitle = tab.type !== 'calendar' && tab.type !== 'agenda' && tab.type !== 'today';
   const editingTitle = !preview && isUserTab(tab) && ctx.titleEdit?.id === tab.id;
   let body: ReactNode = <p className="placeholder">準備中です</p>;
   if (tab.type === 'memo') {
@@ -1801,11 +1813,16 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
   } else if (tab.type === 'cash') {
     body = <CashView cash={ctx.data.cash} today={ctx.today} preview={preview} scrollKey={ctx.cashScroll} onStart={ctx.saveCashStart}
       onAdd={() => ctx.openCash(null)} onEdit={r => ctx.openCash(r)} onPast={ctx.openCashPast} />;
+  } else if (tab.type === 'today') {
+    // 今日の日別画面（カレンダー・予定一覧から開く日別画面と同じデータ）
+    const day = ctx.today;
+    body = <DayView data={ctx.data} date={day} today={ctx.today} from="today" preview={preview} db={ctx.db} imageVersion={ctx.imageVersion} update={ctx.updateData} flush={ctx.flush}
+      onBack={() => {}} onMove={() => {}} onAddTime={() => ctx.openEntry(day, null)} onEditTime={id => ctx.openEntry(day, id)} onImageCount={n => ctx.setTodayImages(n > 0)} />;
   } else if (tab.type === 'calendar' || tab.type === 'agenda') {
     const from = tab.type, day = ctx.dayOpen[from];
     body = day
       ? <DayView data={ctx.data} date={day} today={ctx.today} from={from} preview={preview} db={ctx.db} imageVersion={ctx.imageVersion} update={ctx.updateData} flush={ctx.flush}
-        onBack={requestBack} onMove={delta => ctx.moveDay(from, delta)} onAddTime={() => ctx.openEntry(day, null)} onEditTime={id => ctx.openEntry(day, id)} />
+        onBack={requestBack} onMove={delta => ctx.moveDay(from, delta)} onAddTime={() => ctx.openEntry(day, null)} onEditTime={id => ctx.openEntry(day, id)} onImageCount={n => ctx.setTodayImages(n > 0)} />
       : from === 'calendar'
         // 隣のタブとして見せるときは、切り替えたときと同じ今月を表示する
         ? <CalendarView data={ctx.data} today={ctx.today} month={preview ? monthOf(ctx.today) : ctx.calMonth} preview={preview} onMonth={ctx.setCalMonth} onOpen={k => ctx.openDay(from, k)} />
@@ -1959,6 +1976,8 @@ export default function App() {
   const dataRef = useRef<Data | null>(null);
   // 予定：日別画面を開いている日付（カレンダー・予定一覧のタブごと。保存しない）、カレンダーの表示月、予定一覧の位置、時刻の入力カード
   const [dayOpen, setDayOpen] = useState<Record<SchedTab, string | null>>({ calendar: null, agenda: null });
+  // 今日に画像があるか（「今日の予定」タブの表示・非表示のため。画像の中身は読まず、枚数だけを数える）
+  const [todayImages, setTodayImages] = useState(false);
   const dayOpenRef = useRef(dayOpen);
   dayOpenRef.current = dayOpen;
   const [calMonth, setCalMonth] = useState<Month>(() => monthOf(todayKey()));
@@ -2012,7 +2031,14 @@ export default function App() {
       if (db.current.mode === 'memory') notices.push('このブラウザーでは端末に保存できません。閉じると入力した内容は消えます。');
       if (loaded.quarantined) notices.push('読めないデータがあったため、消さずに別の場所へ移して、空の状態から始めました。');
       setNotice(notices.join(''));
-      const initial = saver.initialize(loaded.data), purged = purgeTrash(initial);
+      const initial = saver.initialize(loaded.data);
+      let purged = purgeTrash(initial);
+      // 前回のタブが「今日の予定」で、今日に何もなく非表示のときは、カレンダーから開く
+      if (purged.activeId === 'today') {
+        const now = todayKey(), images = !dayHasSchedule(purged, now) && await countImages(db.current, now).catch(() => 0);
+        setTodayImages(images !== false && images > 0);
+        if (images === 0) purged = setActive(purged, 'calendar');
+      }
       if (purged !== initial) saver.update(purged, true);
       dataRef.current = purged;
       setData(purged);
@@ -2047,6 +2073,14 @@ export default function App() {
     else window.setTimeout(run, 500);
   }, [data]);
 
+  // 今日の画像の有無を数え直す（開いたとき・日付が変わったとき・画像を追加したときなど）
+  const loadedData = !!data;
+  useEffect(() => {
+    if (!loadedData || !db.current) return;
+    let live = true;
+    countImages(db.current, today).then(n => { if (live) setTodayImages(n > 0); }, () => {});
+    return () => { live = false; };
+  }, [loadedData, today, imageVersion]);
   const update = useCallback((next: Data, immediate = true) => {
     if (next === dataRef.current) return;
     dataRef.current = next;
@@ -2078,6 +2112,14 @@ export default function App() {
     if (firstDay.current) { firstDay.current = false; return; }
     if (!hasLayers()) setRecScroll(n => n + 1); // 日付が変わったら、定期タブを直近の未実行の予定の位置にする
   }, [today]);
+
+  /* ---------- 「今日の予定」タブの表示・非表示 ---------- */
+  // 今日に日付タイトル・時刻・画像のどれかがあるときだけ表示する。開いている間は（中身を消しても、0時を過ぎても）表示したまま。
+  // 非表示の間も、並び順の中の位置はそのまま覚えている（タブ列・スワイプで飛ばすだけ）。
+  const showToday = !!data && (data.activeId === 'today' || dayHasSchedule(data, today) || todayImages);
+  const hiddenTab = (tab: Tab) => tab.type === 'today' && !showToday;
+  const hiddenRef = useRef(hiddenTab);
+  hiddenRef.current = hiddenTab;
 
   /* ---------- タブの切り替え ---------- */
   const sliding = useRef(false);
@@ -2177,7 +2219,7 @@ export default function App() {
       const dir: 1 | -1 = dx < 0 ? 1 : -1; // 1：右のタブへ、-1：左のタブへ
       if (dir !== sw.dir) {
         sw.dir = dir;
-        sw.next = neighborTab(dataRef.current!, dir);
+        sw.next = neighborTab(dataRef.current!, dir, undefined, hiddenRef.current);
         setPeek(sw.next ? { tab: sw.next, dir, top: tabbarBottom() } : null);
       }
       setTransforms(dx);
@@ -2221,7 +2263,8 @@ export default function App() {
   };
   const activeTab = data?.tabs.find(t => t.id === data.activeId);
   const activeSched = activeTab?.type === 'calendar' || activeTab?.type === 'agenda' ? activeTab.type : null;
-  const activeDay = activeSched ? dayOpen[activeSched] : null;
+  const schedDay = activeSched ? dayOpen[activeSched] : null;           // カレンダー・予定一覧から開いた日別画面
+  const activeDay = activeTab?.type === 'today' ? today : schedDay;     // 表示している日別画面（「今日の予定」タブを含む）
   const flush = () => { void saver.flush().catch(() => {}); };
   /** 日別画面を閉じて元の画面に戻る（カレンダーなら最後に表示していた日の月、予定一覧なら元のスクロール位置）。 */
   const closeDay = () => {
@@ -2234,7 +2277,7 @@ export default function App() {
     setDayOpen(cur => ({ ...cur, [from]: null }));
     window.scrollTo(0, 0);
   };
-  useBackLayer(!!activeDay, closeDay);
+  useBackLayer(!!schedDay, closeDay); // 「今日の予定」タブでは、戻る操作で何もしない（ほかのタブと同じ）
   /** 予定を変えて、保存に成功するまで待つ（失敗したら元に戻して、カード内にエラーを出す）。 */
   const commitNow = async (next: Data) => {
     const prev = dataRef.current!;
@@ -2253,6 +2296,7 @@ export default function App() {
     agendaPos,
     openDay: (from, k) => { blurActive(); setDayOpen(cur => ({ ...cur, [from]: k })); window.scrollTo(0, 0); },
     moveDay: (from, delta) => setDayOpen(cur => cur[from] ? { ...cur, [from]: shiftDay(cur[from]!, delta) } : cur),
+    setTodayImages,
     openEntry: (date, id) => {
       flush();
       const entry = id ? dataRef.current?.days[date]?.entries.find(e => e.id === id) : { id: createId(), time: '', nextDay: false, freeTitle: '', titleId: null, elapsedTitle: '' };
@@ -2300,7 +2344,7 @@ export default function App() {
     const current = dataRef.current!;
     const id = current.activeId;
     setDoneOpen(cur => { const next = new Set(cur); next.delete(id); return next; });
-    update(deleteTab(current, id));
+    update(deleteTab(current, id, Date.now(), hiddenRef.current));
     window.scrollTo(0, 0);
   };
   const showTrash = () => { update(purgeTrash(dataRef.current!)); setMenuView('trash'); };
@@ -2449,7 +2493,7 @@ export default function App() {
 
   return <div className={`app${screenOpen ? ' screen-open' : ''}`}>
     <div ref={tabbarRef} className="tabbar-wrap">
-      {data ? <TabBar tabs={data.tabs} activeId={data.activeId} onSelect={id => switchTab(id)} onMenu={openMenu} badge={tab => badgeCount(tab, data, today)} /> : <nav className="tabbar" aria-label="タブ"><div className="tabs" /><button type="button" className="menu-btn" aria-label="メニュー" onClick={openMenu}><Icon name="more" /></button></nav>}
+      {data ? <TabBar tabs={data.tabs.filter(t => !hiddenTab(t))} activeId={data.activeId} onSelect={id => switchTab(id)} onMenu={openMenu} badge={tab => badgeCount(tab, data, today)} /> : <nav className="tabbar" aria-label="タブ"><div className="tabs" /><button type="button" className="menu-btn" aria-label="メニュー" onClick={openMenu}><Icon name="more" /></button></nav>}
     </div>
     {notice && <div className="notice" role="alert">{notice}</div>}
     {storageError && <div className="notice error" role="alert"><span>{storageError}</span><button type="button" onClick={() => loadError ? void init() : void saver.flush().catch(() => {})}>再試行</button></div>}

@@ -2,16 +2,17 @@
 export const DATA_VERSION = 1;
 
 // 固定タブ（削除・タイトル変更はできない）。今後増えたら FIXED_TABS の末尾に追加する。
-export type FixedTabType = 'calendar' | 'agenda' | 'daily' | 'recurring' | 'cash';
+export type FixedTabType = 'calendar' | 'agenda' | 'daily' | 'recurring' | 'cash' | 'today';
 export const FIXED_TABS: readonly { type: FixedTabType; title: string }[] = [
   { type: 'calendar', title: 'カレンダー' },
   { type: 'agenda', title: '予定一覧' },
   { type: 'daily', title: '毎日' },
   { type: 'recurring', title: '定期' },
   { type: 'cash', title: '現金管理' },
+  { type: 'today', title: '今日の予定' }, // 今日に予定・日付タイトル・画像があるときだけタブ列に出す（並び順の位置は覚えておく）
 ];
 // 初めて起動したときの並び順と、開くタブ。
-export const INITIAL_ORDER: readonly FixedTabType[] = ['agenda', 'calendar', 'daily', 'recurring', 'cash'];
+export const INITIAL_ORDER: readonly FixedTabType[] = ['agenda', 'calendar', 'daily', 'recurring', 'cash', 'today'];
 export const INITIAL_ACTIVE: FixedTabType = 'calendar';
 
 // リストの項目は2階層まで（親項目と、その下の子項目）。
@@ -193,10 +194,17 @@ export function setActive(data: Data, id: string): Data {
   return { ...data, activeId: id };
 }
 
-/** 隣のタブ（dir：1 は右、-1 は左）。なければ null。 */
-export function neighborTab(data: Data, dir: 1 | -1, from = data.activeId): Tab | null {
+/** 隣のタブ（dir：1 は右、-1 は左）。hidden のタブ（非表示の「今日の予定」）は飛ばす。なければ null。 */
+export function neighborTab(data: Data, dir: 1 | -1, from = data.activeId, hidden: (tab: Tab) => boolean = () => false): Tab | null {
   const index = data.tabs.findIndex(t => t.id === from);
-  return index < 0 ? null : data.tabs[index + dir] ?? null;
+  if (index < 0) return null;
+  for (let i = index + dir; i >= 0 && i < data.tabs.length; i += dir) if (!hidden(data.tabs[i])) return data.tabs[i];
+  return null;
+}
+/** その日に、日付タイトルか時刻（予定）があるか（画像の有無は保存場所で別に調べる）。 */
+export function dayHasSchedule(data: Data, date: string): boolean {
+  const day = data.days[date];
+  return !!day && (day.title.trim() !== '' || day.entries.length > 0);
 }
 
 /* ---------- ユーザータブ（メモ・リスト）の作成・削除・ゴミ箱・並び替え（メモアプリと同じ） ---------- */
@@ -233,13 +241,13 @@ export function renameTab(data: Data, id: string, title: string): Data {
   });
 }
 
-/** ユーザータブをゴミ箱へ移す。開いていたら、同じ位置（なければ1つ左）のタブを開く。固定タブは削除できない。 */
-export function deleteTab(data: Data, id: string, now = Date.now()): Data {
-  const index = data.tabs.findIndex(t => t.id === id);
-  const tab = data.tabs[index];
+/** ユーザータブをゴミ箱へ移す。開いていたら、同じ位置（なければ1つ左）のタブを開く（hidden のタブは選ばない）。固定タブは削除できない。 */
+export function deleteTab(data: Data, id: string, now = Date.now(), hidden: (tab: Tab) => boolean = () => false): Data {
+  const tab = data.tabs.find(t => t.id === id);
   if (!tab || !isUserTab(tab)) return data;
   const tabs = data.tabs.filter(t => t.id !== id);
-  const activeId = data.activeId === id ? tabs[Math.min(index, tabs.length - 1)].id : data.activeId;
+  const shown = data.tabs.filter(t => t.id === id || !hidden(t)), index = shown.indexOf(tab), rest = shown.filter(t => t.id !== id);
+  const activeId = data.activeId === id ? rest[Math.min(index, rest.length - 1)].id : data.activeId;
   return { ...data, tabs, activeId, trash: [...data.trash, { deletedAt: now, tab }] };
 }
 

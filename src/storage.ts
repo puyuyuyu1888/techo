@@ -116,6 +116,11 @@ export async function listImages(db: AppDatabase, date: string): Promise<StoredI
   const list = await transaction(db.db, 'readonly', store => store.getAll(imageRange(date)));
   return sortImages((list ?? []) as StoredImage[]);
 }
+/** その日の画像の枚数（画像の中身は読まず、キーの範囲で数える）。画像を保存できない保存場所では0。 */
+export async function countImages(db: AppDatabase, date: string): Promise<number> {
+  if (db.mode !== 'indexeddb') return 0;
+  return (await transaction(db.db, 'readonly', store => store.count(imageRange(date)))) as number;
+}
 export async function addImage(db: AppDatabase, date: string, file: Blob, id: string, createdAt = Date.now()): Promise<void> {
   const idb = imageDb(db);
   if (!file.type.startsWith('image/')) throw new Error('画像ファイルを選んでください。');
