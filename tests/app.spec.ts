@@ -743,12 +743,12 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     const history = page.getByRole('dialog', { name: '更新履歴' });
     // 統合前の2つのアプリの履歴（古い順）と、最後に統合の記録。開いたときは一番下（最新）が見える
     await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14']);
-    await expect(history.locator('.changelog-day li')).toHaveCount(60);
+    await expect(history.locator('.changelog-day li')).toHaveCount(61);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
     await expect(history.locator('.changelog-day li').nth(54)).toHaveText('通信を減らすため、アプリを開いたときの更新の確認をやめ、更新は「最新版に更新」を押したときだけにしました');
-    await expect(history.locator('.changelog-day li').last()).toHaveText('現金管理で、前の月の日付でも記録できるようにしました');
+    await expect(history.locator('.changelog-day li').last()).toHaveText('リストに、コピーした箇条書きをまとめて追加できる「貼り付けて追加」を付けました');
     await expect(history.locator('.changelog-day li').last()).toBeInViewport();
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
     expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', 'プリセット管理', 'バックアップ', '更新履歴']);
@@ -1695,5 +1695,142 @@ test.describe('現金管理', () => {
     expect(await check()).toEqual({ scroll: true, bottom: true, visible: true, overlap: false, rows: true });
     await page.getByRole('button', { name: '出金・入金を記録' }).tap();
     expect(await page.evaluate(() => [...document.querySelectorAll('dialog *')].every(e => e.getBoundingClientRect().right <= window.innerWidth + 0.5))).toBe(true);
+  });
+});
+
+test.describe('貼り付けて追加', () => {
+  const C = (id: string, text: string, done = false) => ({ id, text, done });
+  const P = (id: string, text: string, children: ReturnType<typeof C>[] = [], done = false) => ({ id, text, done, children });
+  const EXAMPLE = '• 豚こま肉（または牛こま）250g\n• じゃがいも 4〜5個\n• 玉ねぎ 1〜2個\n• にんじん 1本\n• しらたき 1袋\n• 絹さや、またはいんげん（お好みで）\n• 醤油、砂糖、みりん、酒、だし、サラダ油（家にない場合だけ）\n';
+  const EXAMPLE_ITEMS = ['豚こま肉（または牛こま）250g', 'じゃがいも 4〜5個', '玉ねぎ 1〜2個', 'にんじん 1本', 'しらたき 1袋', '絹さや、またはいんげん（お好みで）', '醤油、砂糖、みりん、酒、だし、サラダ油（家にない場合だけ）'];
+  /** 作り物のリストを1つ入れて開き直す。 */
+  async function seed(page: Page, title = '買い物') {
+    await open(page);
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await expect.poll(() => savedActive(page)).toBe('daily');
+    const data = await savedData(page);
+    data.tabs.push({ id: 'L', type: 'list', title, todo: [P('p1', '既存', [C('c1', '既存の子')])], done: [P('d1', '済んだ', [], true)] });
+    data.activeId = 'L';
+    await page.evaluate(async value => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('techo-v1', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+      await new Promise<void>((resolve, reject) => { const tx = db.transaction('app', 'readwrite'); tx.objectStore('app').put(value, 'data'); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); });
+      db.close();
+    }, data);
+    await page.reload();
+    await expect(page.locator('.titlebar h1')).toHaveText(title);
+  }
+  const copy = (page: Page, text: string) => page.evaluate(t => navigator.clipboard.writeText(t), text);
+  const texts = (page: Page) => page.locator('.todo-card .row .text').allInnerTexts();
+  const savedTab = async (page: Page) => (await savedData(page)).tabs.find((t: { id: string }) => t.id === 'L');
+  const confirmCard = (page: Page) => page.getByRole('dialog', { name: '貼り付けて追加' });
+  async function pasteAdd(page: Page) {
+    await page.getByRole('button', { name: '買い物の編集' }).click();
+    const sheet = page.getByRole('dialog', { name: 'メニュー' });
+    await expect(sheet.locator('.sheet-item')).toHaveText(['貼り付けて追加']);
+    await sheet.getByRole('button', { name: '貼り付けて追加' }).click();
+  }
+
+  test('例を貼り付けると、記号と前後の空白を取った7項目が、未完了の一番下に未完了で追加される', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await seed(page);
+    await copy(page, EXAMPLE);
+    await pasteAdd(page);
+    await expect(page.getByRole('dialog', { name: 'メニュー' })).toHaveCount(0);
+    const card = confirmCard(page);
+    await expect(card.locator('.confirm-text')).toHaveText('7件を追加します');
+    await expect(card.getByRole('list', { name: '追加する項目' }).locator('li')).toHaveText(EXAMPLE_ITEMS);
+    await card.getByRole('button', { name: '追加' }).click();
+    await expect(card).toHaveCount(0);
+    expect(await texts(page)).toEqual(['既存', ...EXAMPLE_ITEMS]);
+    const tab = await savedTab(page);
+    expect(tab.todo.map((p: { text: string }) => p.text)).toEqual(['既存', ...EXAMPLE_ITEMS]);
+    expect(tab.todo.every((p: { done: boolean }) => !p.done)).toBe(true);
+    expect(tab.done.map((p: { text: string }) => p.text)).toEqual(['済んだ']);
+  });
+
+  test('字下げした行は子項目（3段目以下も）。途中の記号や括弧は残り、空の行は無視。キャンセルでは何も追加しない。追加した親は開いている。文字がなければ知らせる', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await seed(page);
+    await copy(page, '## 野菜\n  - [ ] 人参\n      - [x] **皮**むき用\n\n   \n- 肉 (国産) - 2パック\n');
+    await pasteAdd(page);
+    const card = confirmCard(page);
+    await expect(card.locator('.confirm-text')).toHaveText('4件を追加します（うち子項目2件）');
+    await expect(card.locator('.paste-preview > li > span')).toHaveText(['野菜', '肉 (国産) - 2パック']);
+    await expect(card.locator('.paste-preview li li')).toHaveText(['人参', '皮むき用']);
+    await card.getByRole('button', { name: 'キャンセル' }).click();
+    await expect(card).toHaveCount(0);
+    expect(await texts(page)).toEqual(['既存']);
+    expect((await savedTab(page)).todo).toHaveLength(1);
+
+    await pasteAdd(page);
+    await card.getByRole('button', { name: '追加' }).click();
+    await expect(card).toHaveCount(0);
+    expect(await texts(page)).toEqual(['既存', '野菜', '人参', '皮むき用', '肉 (国産) - 2パック']); // 追加した親は開いている（既存の親は折りたたみのまま）
+    const tab = await savedTab(page);
+    expect(tab.todo[1]).toMatchObject({ text: '野菜', done: false, children: [{ text: '人参', done: false }, { text: '皮むき用', done: false }] });
+
+    await copy(page, '  \n\n- \n');
+    await pasteAdd(page);
+    await expect(page.getByRole('status').filter({ hasText: '追加できる文字がありません' })).toBeVisible();
+    await expect(confirmCard(page)).toHaveCount(0);
+    expect((await savedTab(page)).todo).toHaveLength(3);
+  });
+
+  test('クリップボードを読み取れないときは、貼り付け用の入力欄から追加できる', async ({ page }) => {
+    await seed(page);
+    await page.evaluate(() => Object.defineProperty(navigator.clipboard, 'readText', { configurable: true, value: () => Promise.reject(new Error('denied')) }));
+    await pasteAdd(page);
+    const card = confirmCard(page);
+    await expect(card).toContainText('クリップボードを読み取れませんでした');
+    const field = card.getByRole('textbox', { name: '貼り付ける文字' }), next = card.getByRole('button', { name: '次へ' });
+    await expect(next).toBeDisabled();
+    await field.fill('---\n');
+    await next.click();
+    await expect(card.getByRole('alert')).toHaveText('追加できる文字がありません');
+    await field.fill('1. 牛乳\n2. パン\n');
+    await next.click();
+    await expect(card.locator('.confirm-text')).toHaveText('2件を追加します');
+    await card.getByRole('button', { name: '追加' }).click();
+    await expect(card).toHaveCount(0);
+    expect(await texts(page)).toEqual(['既存', '牛乳', 'パン']);
+  });
+
+  test('メモタブには編集ボタンが出ない。リストのタイトルは今までどおりタップで変えられる', async ({ page }) => {
+    await seed(page);
+    await page.locator('.titlebar h1').click();
+    await expect(page.getByRole('textbox', { name: 'タイトル' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await menuItem(page, '新規作成');
+    await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'メモ', exact: true }).click();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.titlebar h1')).toHaveText('新しいメモ');
+    await expect(page.locator('.titlebar button')).toHaveCount(0);
+  });
+
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：編集ボタン・選択肢・確認画面・入力欄が崩れない`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.setViewportSize({ width, height: 700 });
+    await seed(page, 'とても長いリストのタイトルとても長いリストのタイトル');
+    const inside = (selector: string) => page.evaluate(s => document.documentElement.scrollWidth <= window.innerWidth &&
+      [...document.querySelectorAll(s)].every(e => e.getBoundingClientRect().right <= window.innerWidth + 0.5 && e.getBoundingClientRect().left >= -0.5), selector);
+    const btn = page.getByRole('button', { name: /の編集$/ });
+    await expect(btn).toBeVisible();
+    expect(await inside('.titlebar, .titlebar *')).toBe(true);
+    await copy(page, EXAMPLE + '- Averyveryverylongwordwithoutanyspacesatallforthewidthtest\n  - とても長い子項目の文字列とても長い子項目の文字列とても長い子項目の文字列\n');
+    await btn.click();
+    await expect(page.locator('.sheet.show')).toHaveCount(1);
+    await page.waitForTimeout(300);
+    expect(await inside('.sheet-panel *')).toBe(true);
+    await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: '貼り付けて追加' }).click();
+    await expect(confirmCard(page).locator('.confirm-text')).toHaveText('9件を追加します（うち子項目1件）');
+    await page.waitForTimeout(300);
+    expect(await inside('dialog *')).toBe(true);
+    await confirmCard(page).getByRole('button', { name: 'キャンセル' }).click();
+    await page.evaluate(() => Object.defineProperty(navigator.clipboard, 'readText', { configurable: true, value: () => Promise.reject(new Error('denied')) }));
+    await btn.click();
+    await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: '貼り付けて追加' }).click();
+    await expect(confirmCard(page).getByRole('textbox', { name: '貼り付ける文字' })).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await inside('dialog *')).toBe(true);
   });
 });

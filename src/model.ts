@@ -325,6 +325,44 @@ export function addItem(tab: ListTab, newId: string): ListTab {
   return { ...tab, todo: [...tab.todo, { id: newId, text: '', done: false, children: [] }] };
 }
 
+/* ---------- 貼り付けて追加（コピーした箇条書きを項目にする） ---------- */
+export type PastedItem = { text: string; children: string[] };
+// 行の先頭の記号（1つだけ取り除く）：チェックボックス（前に箇条書きの記号が付いていてもまとめて1つ）、見出しの #、番号、箇条書きの記号。
+const PASTE_MARKS = [
+  /^(?:[-*+・•●○◦‣■□◆◇★☆→>][ \t\u3000]*)?\[[ xX]?\]/,
+  /^#+/,
+  /^(?:[0-9０-９]+[.)、．）](?![0-9０-９])|[(（][0-9０-９]+[)）]|[\u2460-\u2473\u3251-\u325f\u32b1-\u32bf])/,
+  /^[-*+・•●○◦‣■□◆◇★☆→>]/,
+];
+const indentWidth = (s: string) => [...s].reduce((n, c) => n + (c === '\t' ? 4 : c === '\u3000' ? 2 : 1), 0);
+/** 1行の文字から、先頭と末尾の空白、先頭の記号1つ、文字の飾り（**太字** など）を取り除く。 */
+export function cleanPastedLine(line: string): string {
+  let t = line.replace(/\*\*|__|~~/g, '').replace(/^[\s\u3000]+|[\s\u3000]+$/g, '');
+  if (/^([-*_=])\1{2,}$/.test(t.replace(/[ \t\u3000]/g, ''))) return ''; // 区切り線（--- など）は項目にしない
+  const mark = PASTE_MARKS.find(re => re.test(t));
+  if (mark) t = t.replace(mark, '');
+  return cleanText(t.replace(/^[\s\u3000]+/, ''));
+}
+/** 貼り付けた文字を項目に分ける。1行を1項目にし、前の親より深く字下げされた行（3段目以下も）は直前の親の子にする。 */
+export function parsePastedList(text: string): PastedItem[] {
+  const items: PastedItem[] = [];
+  let parentIndent = 0;
+  for (const line of text.split(/\r\n|\r|\n/)) {
+    const value = cleanPastedLine(line);
+    if (!value) continue;
+    const indent = indentWidth(line.match(/^[ \t\u3000]*/)![0]);
+    const parent = items.at(-1);
+    if (parent && indent > parentIndent) parent.children.push(value);
+    else { items.push({ text: value, children: [] }); parentIndent = indent; }
+  }
+  return items;
+}
+/** 読み取った項目を、未完了の一番下に読み取った順に足す（すべて未完了）。 */
+export function appendPasted(tab: ListTab, items: readonly PastedItem[], newId: () => string): ListTab {
+  const added: ListItem[] = items.map(p => ({ id: newId(), text: p.text, done: false, children: p.children.map(text => ({ id: newId(), text, done: false })) }));
+  return { ...tab, todo: [...tab.todo, ...added] };
+}
+
 /** 改行で確定したとき：同じ階層のすぐ下に空の項目を作る。作れないとき（空・実行済み）は null。 */
 export function insertAfter(tab: ListTab, id: string, newId: string): ListTab | null {
   const f = find(tab, id);

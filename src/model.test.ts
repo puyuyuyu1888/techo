@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  appendPasted, cleanPastedLine, parsePastedList,
   FIXED_TABS, TRASH_TTL, addItem, canIndent, clearDone, commitItem, createUserTab, deleteItem, deleteTab, indentItem, initialData, insertAfter,
   moveChild, moveParent, moveTab, neighborTab, outdentItem, pendingCount, purgeTrash, renameTab, restoreTab, setActive, setItemText, tabTitle,
   toggleItem, validateData, type Data, type ListItem, type ListTab,
@@ -508,5 +509,46 @@ describe('現金管理', () => {
   it('バックアップに含まれる', () => {
     const d = saveCashRecord(started(), R('a', '2026-11-03', 'in', 5, 'x'), '2026-12-14');
     expect(parseBackup(serializeBackup(d)).cash).toEqual(d.cash);
+  });
+});
+
+describe('貼り付けて追加', () => {
+  const EXAMPLE = '• 豚こま肉（または牛こま）250g\n• じゃがいも 4〜5個\n• 玉ねぎ 1〜2個\n• にんじん 1本\n• しらたき 1袋\n• 絹さや、またはいんげん（お好みで）\n• 醤油、砂糖、みりん、酒、だし、サラダ油（家にない場合だけ）\n';
+  it('例の7行が、記号「•」と前後の空白を取った7項目になる', () => {
+    expect(parsePastedList(EXAMPLE)).toEqual([
+      '豚こま肉（または牛こま）250g', 'じゃがいも 4〜5個', '玉ねぎ 1〜2個', 'にんじん 1本', 'しらたき 1袋', '絹さや、またはいんげん（お好みで）', '醤油、砂糖、みりん、酒、だし、サラダ油（家にない場合だけ）',
+    ].map(text => ({ text, children: [] })));
+  });
+  it('先頭の記号を1つだけ取り除く。途中・末尾の記号や括弧は残す', () => {
+    for (const line of ['- 牛乳', '* 牛乳', '+ 牛乳', '・牛乳', '● 牛乳', '→ 牛乳', '> 牛乳', '1. 牛乳', '12) 牛乳', '3、牛乳', '(1) 牛乳', '（10）牛乳', '① 牛乳', '⑳牛乳',
+      '- [ ] 牛乳', '[x] 牛乳', '* [X] 牛乳', '# 牛乳', '### 牛乳', '  牛乳', '\u3000牛乳\t', '**牛乳**', '- **牛乳**'])
+      expect(cleanPastedLine(line), line).toBe('牛乳');
+    expect(cleanPastedLine('牛乳 - 2本')).toBe('牛乳 - 2本');
+    expect(cleanPastedLine('・・牛乳')).toBe('・牛乳');            // 記号は1つだけ
+    expect(cleanPastedLine('1.5kg の肉')).toBe('1.5kg の肉');      // 小数は番号ではない
+    expect(cleanPastedLine('2本の牛乳')).toBe('2本の牛乳');
+    expect(cleanPastedLine('豚肉（200g）')).toBe('豚肉（200g）');
+    expect(cleanPastedLine('-')).toBe('');
+    expect(cleanPastedLine('---')).toBe('');                       // 区切り線
+  });
+  it('空の行は無視する。字下げした行は直前の親の子にする（3段目以下も子）。最初の行が字下げされていても親', () => {
+    const text = '    野菜\n      - 人参\n\n  \u3000 \n          - 皮むき\n      - 芋\n- 肉\n  - 豚\n\t- 鶏\n- 卵';
+    expect(parsePastedList(text)).toEqual([
+      { text: '野菜', children: ['人参', '皮むき', '芋'] },
+      { text: '肉', children: ['豚', '鶏'] },
+      { text: '卵', children: [] },
+    ]);
+    expect(parsePastedList('\n  \n- \n')).toEqual([]);
+  });
+  it('未完了の一番下に、読み取った順に未完了として足す', () => {
+    let n = 0;
+    const tab = { id: 'L', type: 'list' as const, title: 'x', todo: [{ id: 'a', text: '前から', done: false, children: [] }], done: [] };
+    const next = appendPasted(tab, parsePastedList('- [x] 野菜\n  - [x] 人参\n- 卵'), () => 'n' + n++);
+    expect(next.todo).toEqual([
+      { id: 'a', text: '前から', done: false, children: [] },
+      { id: 'n0', text: '野菜', done: false, children: [{ id: 'n1', text: '人参', done: false }] },
+      { id: 'n2', text: '卵', done: false, children: [] },
+    ]);
+    expect(next.done).toEqual([]);
   });
 });

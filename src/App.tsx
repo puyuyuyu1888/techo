@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import {
   addItem, canIndent, clearDone, commitItem, createId, createUserTab, deleteItem, deleteTab, doneCount, findItem, indentItem, insertAfter,
   isUserTab, moveChild, moveParent, moveTab, neighborTab, outdentItem, pendingCount, purgeTrash, renameTab, restoreTab, setActive, setItemText,
-  tabTitle, toggleItem, updateUserTab, TRASH_TTL, TYPE_LABEL,
+  tabTitle, toggleItem, updateUserTab, TRASH_TTL, TYPE_LABEL, appendPasted, parsePastedList, type PastedItem,
   ALL_MONTHS, DOW, MONTH_PRESETS, WEEK_LABEL, allOccurrences, changeRule, cleanText, commitDailyItem, curRule, dailyDoneCount, dailyFirstDay,
   dailyItemsOn, dailyPendingCount, dateLabel, daysBefore, deleteDailyItem, deleteRule, isDailyChecked, moveDailyItem, moveRule, newDailyItem,
   newRule, occKey, occurrencesOf, recDueCount, ruleText, sameSet, setDailyCheck, setDailyName, setRuleName, finishRule, todayKey, toggleOccurrence,
@@ -51,6 +51,7 @@ const ICON = {
   right: 'M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z',
   label: 'M17.63 5.84C17.27 5.33 16.67 5 16 5L5 5.01C3.9 5.01 3 5.9 3 7v10c0 1.1.9 1.99 2 1.99L16 19c.67 0 1.27-.33 1.63-.84L22 12l-4.37-6.16z',
   preset: 'M19 3h-4.18C14.4 1.84 13.3 1 12 1c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm7 16H5V5h2v3h10V5h2v14z',
+  paste: 'M19 2h-4.18C14.4.84 13.3 0 12 0c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm7 18H5V4h2v3h10V4h2v16z',
   copy: 'M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z',
   sweep: 'M15 16h4v2h-4zm0-8h7v2h-7zm0 4h6v2h-6zM3 18c0 1.1.9 2 2 2h6c1.1 0 2-.9 2-2V8H3v10zM14 5h-3l-1-1H6L5 5H2v2h12z',
   backup: 'M9 3L5 6.99h3V14h2V6.99h3L9 3zm7 14.01V10h-2v7.01h-3L15 21l4-3.99h-3z',
@@ -1332,6 +1333,42 @@ function ManualCopy({ text, onClose }: { text: string; onClose: () => void }) {
     <button type="button" className="secondary" onClick={select}>すべて選択</button>
   </div></Modal>;
 }
+/** 貼り付けて追加：クリップボードを読み取れなかったときの、貼り付け用の入力欄。 */
+function PasteInput({ onNext, onCancel }: { onNext: (items: PastedItem[]) => void; onCancel: () => void }) {
+  const [text, setText] = useState(''), [error, setError] = useState('');
+  return <Modal className="time-modal" title="貼り付けて追加" onClose={onCancel}>
+    <form className="entry-editor paste-input" aria-label="貼り付ける文字の入力" noValidate onSubmit={e => {
+      e.preventDefault();
+      const items = parsePastedList(text);
+      if (items.length) onNext(items); else setError('追加できる文字がありません');
+    }}>
+      <p className="confirm-text">クリップボードを読み取れませんでした。下の欄に貼り付けて「次へ」を押してください。</p>
+      <textarea aria-label="貼り付ける文字" rows={8} value={text} onChange={e => { setText(e.target.value); setError(''); }} />
+      {error && <p className="field-error" role="alert">{error}</p>}
+      <div className="confirm-actions">
+        <button type="button" className="secondary" onClick={onCancel}>キャンセル</button>
+        <button type="submit" className="primary" disabled={!text.trim()}>次へ</button>
+      </div>
+    </form>
+  </Modal>;
+}
+/** 貼り付けて追加：追加する前の確認（件数と、追加される内容の一覧）。保存に成功してから閉じる。 */
+function PasteConfirm({ items, onAdd, onCancel }: { items: PastedItem[]; onAdd: () => Promise<void>; onCancel: () => void }) {
+  const { error, saving, run } = useSubmit();
+  const children = items.reduce((n, p) => n + p.children.length, 0);
+  return <Modal className="time-modal" title="貼り付けて追加" busy={saving} onClose={onCancel}>
+    <p className="confirm-text">{items.length + children}件を追加します{children ? `（うち子項目${children}件）` : ''}</p>
+    <ul className="paste-preview" aria-label="追加する項目">{items.map((p, i) => <li key={i}>
+      <span>{p.text}</span>
+      {p.children.length > 0 && <ul>{p.children.map((c, j) => <li key={j}><span>{c}</span></li>)}</ul>}
+    </li>)}</ul>
+    {error && <p className="field-error" role="alert">{error}</p>}
+    <div className="confirm-actions">
+      <button type="button" className="secondary" disabled={saving} onClick={onCancel}>キャンセル</button>
+      <button type="button" className="primary" disabled={saving} onClick={() => void run(onAdd)}>追加</button>
+    </div>
+  </Modal>;
+}
 /** この日の予定を全削除（確認画面）。保存に成功してから閉じる。 */
 function ClearDayConfirm({ date, entries, today, onConfirm, onCancel }: { date: string; entries: Entry[]; today: string; onConfirm: () => Promise<void>; onCancel: () => void }) {
   const { error, saving, run } = useSubmit();
@@ -1502,6 +1539,7 @@ const CHANGELOG: readonly ChangelogDay[] = [
     'リストで、インデントした項目を折りたためるようにしました',
     '財布の現金の出し入れを記録する「現金管理」タブを追加しました',
     '現金管理で、前の月の日付でも記録できるようにしました',
+    'リストに、コピーした箇条書きをまとめて追加できる「貼り付けて追加」を付けました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -1716,6 +1754,7 @@ type ViewContext = {
   today: string;
   update: (fn: (d: Data) => Data) => void;
   openEditor: (type: 'daily' | 'recurring' | 'cash') => void;
+  openListMenu: () => void;
   cashScroll: number;
   saveCashStart: (start: number) => Promise<void>;
   openCash: (record: CashRecord | null) => void;
@@ -1778,11 +1817,18 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
         ? <EditBox className="title-edit" value={tabTitle(tab)} label="タイトル" enterKeyHint="done" selectAll={ctx.titleEdit!.selectAll}
           onEnter={ta => ta.blur()} onDone={text => ctx.finishTitle(tab.id, text)} />
         : editable
-          // 毎日・定期のタイトルは変えられない。右に編集ボタンを置く
+          // 毎日・定期・現金管理のタイトルは変えられない。右に編集ボタンを置く
           ? <div className="title-row">
             <h1 className="title fixed">{tabTitle(tab)}</h1>
             <button type="button" className="icon-btn" aria-label={`${tabTitle(tab)}の編集`} tabIndex={preview ? -1 : undefined}
               onClick={preview ? undefined : () => ctx.openEditor(tab.type as 'daily' | 'recurring' | 'cash')}><Icon name="edit" /></button>
+          </div>
+          : tab.type === 'list'
+          // リストはタイトルをタップして変えられる。右の編集ボタンで選択肢（貼り付けて追加など）を出す
+          ? <div className="title-row">
+            <h1 className="title" data-keep onClick={preview ? undefined : () => ctx.editTitle(tab.id)}>{tabTitle(tab)}</h1>
+            <button type="button" className="icon-btn" aria-label={`${tabTitle(tab)}の編集`} tabIndex={preview ? -1 : undefined}
+              onClick={preview ? undefined : ctx.openListMenu}><Icon name="edit" /></button>
           </div>
           : <h1 className={`title${isUserTab(tab) ? '' : ' fixed'}`} data-keep={isUserTab(tab) || undefined}
             onClick={!preview && isUserTab(tab) ? () => ctx.editTitle(tab.id) : undefined}>{tabTitle(tab)}</h1>}
@@ -1795,7 +1841,7 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
 }
 
 /* ---------- メニュー（画面の下から出るシート） ---------- */
-type MenuView = 'main' | 'new' | 'reorder' | 'trash' | 'backup';
+type MenuView = 'main' | 'new' | 'reorder' | 'trash' | 'backup' | 'list';
 function MenuSheet({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
   const [shown, setShown] = useState(false), [mounted, setMounted] = useState(open);
   useBackLayer(open, onClose);
@@ -1929,6 +1975,8 @@ export default function App() {
   const [presetDialog, setPresetDialog] = useState<'choose' | 'create' | 'load' | null>(null);
   const [clearing, setClearing] = useState<{ date: string; entries: Entry[] } | null>(null);
   const [manualCopy, setManualCopy] = useState<string | null>(null);
+  // 貼り付けて追加：読み取れなかったときの入力欄（items なし）、または追加前の確認（items あり）
+  const [paste, setPaste] = useState<{ tabId: string; items: PastedItem[] | null } | null>(null);
   const [toast, setToast] = useState('');
   // 更新履歴の画面、バックアップ（インポートの確認と、読めなかったときの知らせ）
   const [changelogOpen, setChangelogOpen] = useState(false);
@@ -2202,6 +2250,7 @@ export default function App() {
     db: db.current,
     imageVersion,
     openEditor,
+    openListMenu: () => { blurActive(); void saver.flush().catch(() => {}); setMenuView('list'); setMenu(true); },
     recScroll,
     cashScroll,
     saveCashStart: async start => { await commitNow(setCashStart(dataRef.current!, start)); setCashScroll(n => n + 1); },
@@ -2252,6 +2301,29 @@ export default function App() {
   const openTitles = () => { closeMenu(); setTitlesOpen(true); };
   // 「プリセット管理」：日別画面では作成・読み込み・編集を選ぶ画面を出し、それ以外ではプリセット管理画面へ移る
   const openPresets = () => { closeMenu(); if (dayScreen) setPresetDialog('choose'); else setPresetsOpen(true); };
+  /** 貼り付けて追加：クリップボードの文字を読み取る（読めなければ貼り付け用の入力欄を出す）。外部とは通信しない。 */
+  const startPaste = async (tabId: string) => {
+    closeMenu();
+    let text: string;
+    try {
+      if (!navigator.clipboard?.readText) throw new Error('unsupported');
+      text = await navigator.clipboard.readText();
+    } catch { setPaste({ tabId, items: null }); return; }
+    const items = parsePastedList(text);
+    if (items.length) setPaste({ tabId, items }); else setToast('追加できる文字がありません');
+  };
+  /** 読み取った項目を未完了の一番下に足す。足した親項目は開いた状態にし、最後の項目が見えるようにする。 */
+  const addPasted = async (tabId: string, items: PastedItem[]) => {
+    const tab = dataRef.current!.tabs.find(t => t.id === tabId);
+    if (!tab || tab.type !== 'list') throw new Error('リストが見つかりません。');
+    const next = updateUserTab(dataRef.current!, tabId, t => appendPasted(t as ListTab, items, createId));
+    const added = (next.tabs.find(t => t.id === tabId) as ListTab).todo.slice(tab.todo.length);
+    await commitNow(next);
+    setOpenParents(cur => new Set([...cur, ...added.filter(p => p.children.length).map(p => p.id)]));
+    setPaste(null);
+    const last = added.at(-1);
+    if (last) requestAnimationFrame(() => document.querySelector(`.page .row[data-id="${CSS.escape(last.children.at(-1)?.id ?? last.id)}"]`)?.scrollIntoView({ block: 'nearest' }));
+  };
   const copyForAi = async () => {
     const date = activeDay, d = dataRef.current;
     if (!date || !d) return;
@@ -2302,7 +2374,7 @@ export default function App() {
     setDailyEditor(false); setRecEditor(false); setRuleDetail(null); setChangelogOpen(false); setPresetDialog(null); setClearing(null);
     setDayOpen({ calendar: null, agenda: null }); setCalMonth(monthOf(todayKey())); agendaPos.current = null;
     setTitleEdit(null); setDoneOpen(new Set()); setOpenParents(new Set()); setRecScroll(n => n + 1); setImageVersion(v => v + 1);
-    setCashEditor(null); setCashStartOpen(false); setCashPastOpen(false); setCashClearing(false);
+    setCashEditor(null); setCashStartOpen(false); setCashPastOpen(false); setCashClearing(false); setPaste(null);
     window.scrollTo(0, 0);
     setToast(message);
   };
@@ -2318,6 +2390,11 @@ export default function App() {
       sheet = <><div className="sheet-title">タブの並び替え</div><ReorderView tabs={data.tabs} onMove={(a, b) => update(moveTab(dataRef.current!, a, b))} /></>;
     } else if (menuView === 'trash') {
       sheet = <><div className="sheet-title">ゴミ箱</div><TrashView trash={data.trash} onRestore={id => update(restoreTab(dataRef.current!, id))} /></>;
+    } else if (menuView === 'list' && activeTab?.type === 'list') {
+      // リストの編集ボタンの選択肢（今は1つ。後で増やせる）
+      sheet = <><div className="sheet-title">{tabTitle(activeTab)}</div><div className="sheet-scroll">
+        <SheetItem icon="paste" label="貼り付けて追加" onClick={() => void startPaste(activeTab.id)} />
+      </div></>;
     } else if (menuView === 'backup') {
       sheet = <><div className="sheet-title">バックアップ</div><div className="sheet-scroll">
         <p className="sheet-note">手帳のデータを1つのファイルに書き出し、そのファイルから元に戻せます。画像は含まれません。</p>
@@ -2424,6 +2501,9 @@ export default function App() {
       await commitNow(clearEntries(dataRef.current!, clearing.date)); setClearing(null);
     }} />}
     {manualCopy !== null && <ManualCopy text={manualCopy} onClose={() => setManualCopy(null)} />}
+    {paste && (paste.items
+      ? <PasteConfirm items={paste.items} onCancel={() => setPaste(null)} onAdd={() => addPasted(paste.tabId, paste.items!)} />
+      : <PasteInput onCancel={() => setPaste(null)} onNext={items => setPaste({ tabId: paste.tabId, items })} />)}
     {changelogOpen && <Changelog onBack={() => setChangelogOpen(false)} />}
     {data && cashPastOpen && <CashPast cash={data.cash} today={today} onEdit={r => ctx.openCash(r)} onClear={() => setCashClearing(true)} onBack={() => setCashPastOpen(false)} />}
     {data && cashEditor && <CashEditor key={cashEditor.record.id} state={cashEditor} cash={data.cash} today={today} onCancel={() => setCashEditor(null)}
