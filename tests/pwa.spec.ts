@@ -62,6 +62,10 @@ async function publish(context: BrowserContext, request: APIRequestContext, hits
   });
 }
 const menu = (page: Page) => page.getByRole('dialog', { name: 'メニュー' });
+const toast = (page: Page) => page.locator('.toast');
+const bg = (page: Page) => toast(page).evaluate(el => getComputedStyle(el).backgroundColor);
+const cssVar = (page: Page, name: string) => page.evaluate(n => { const el = document.createElement('span'); el.style.color = `var(${n})`; document.body.append(el); const c = getComputedStyle(el).color; el.remove(); return c; }, name);
+const short = (version: string | null) => version!.slice(0, 16);
 async function pressUpdate(page: Page) {
   await page.getByRole('button', { name: 'メニュー', exact: true }).click();
   await menu(page).getByRole('button', { name: '最新版に更新' }).click();
@@ -79,7 +83,7 @@ test('控えがあれば、開いたときにアプリのファイルをネッ�
   expect(hits.filter(path => path !== '/sw.js')).toEqual([]);
 });
 
-test('新しい版を公開しても、ボタンを押すまで今の版のまま。押すと切り替わり、もう一度押すと「最新版です」', async ({ page, context, request }) => {
+test('新しい版を公開しても、ボタンを押すまで今の版のまま。押すと切り替わり、読み込み直した後に「最新版に更新しました」。もう一度押すと「すでに最新版です」', async ({ page, context, request }) => {
   await open(page);
   await controlled(page);
   const old = await meta(page), hits: string[] = [];
@@ -92,8 +96,14 @@ test('新しい版を公開しても、ボタンを押すまで今の版のま�
   await pressUpdate(page);
   await expect.poll(() => meta(page), { timeout: 15_000 }).toBe(NEW_VERSION);
   expect(hits).toContain('/version.json');
+  await expect(toast(page)).toHaveText(`最新版に更新しました（版 ${short(NEW_VERSION)}）`);
+  expect(await bg(page)).toBe(await cssVar(page, '--s-green'));
+  expect(await page.evaluate(() => localStorage.getItem('techo-v1:updating'))).toBeNull(); // 目印は消える
+  await toast(page).click();
+  await expect(toast(page)).toHaveCount(0);
   await pressUpdate(page);
-  await expect(menu(page).getByRole('status')).toHaveText('最新版です');
+  await expect(menu(page)).toHaveCount(0);
+  await expect(toast(page)).toHaveText('すでに最新版です');
   // 新しい版の控えから起動する（ネットワークがなくても）
   await context.unroute('**/*');
   await context.setOffline(true);
@@ -108,8 +118,9 @@ test('ネットワークがないときは「更新を確認できませんで�
   const old = await meta(page);
   await context.setOffline(true);
   await pressUpdate(page);
-  await expect(menu(page).getByRole('status')).toHaveText('更新を確認できませんでした');
-  await page.goBack();
+  await expect(menu(page)).toHaveCount(0);
+  await expect(toast(page)).toHaveText('更新を確認できませんでした');
+  expect(await bg(page)).toBe(await cssVar(page, '--s-muted'));
   await page.getByRole('tab', { name: '毎日' }).click();
   await expect(activeTab(page)).toHaveText('毎日');
   await page.reload();
@@ -123,7 +134,8 @@ test('ダウンロードの途中で失敗しても、今の版の控えは壊�
   const old = await meta(page), before = await page.evaluate(() => caches.keys());
   await publish(context, request, [], '/icon-512.png');
   await pressUpdate(page);
-  await expect(menu(page).getByRole('status')).toHaveText('更新を確認できませんでした');
+  await expect(toast(page)).toHaveText('更新を確認できませんでした');
+  expect(await bg(page)).toBe(await cssVar(page, '--s-muted'));
   expect((await page.evaluate(() => caches.keys())).sort()).toEqual(before.sort());
   await context.unroute('**/*');
   await context.setOffline(true);
@@ -142,13 +154,77 @@ test('sw.js の中身は版によって変わらない（版の日時を含ま�
   expect(sw).toBe(source.replace('__FILES__', JSON.stringify(['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'])));
 });
 
-test('メニューの一番下に版と「最新版に更新」。新しい版がなければ「最新版です」。押してもメニューは閉じない', async ({ page }) => {
+test('メニューの一番下に版と「最新版に更新」。新しい版がなければメニューが閉じ、「すでに最新版です」が緑で3秒出る。帯をタップするとすぐ消える', async ({ page }) => {
   await open(page);
   await controlled(page);
   await page.getByRole('button', { name: 'メニュー', exact: true }).click();
   const menu = page.getByRole('dialog', { name: 'メニュー' });
   await expect(menu.getByText(/^版 \d{4}\.\d{2}\.\d{2} \d{2}:\d{2}$/)).toBeVisible();
+  await expect(menu.getByRole('status')).toHaveCount(0);   // メニューの中には結果の文字を出さない
   await menu.getByRole('button', { name: '最新版に更新' }).click();
-  await expect(menu.getByRole('status')).toHaveText('最新版です');
-  await expect(menu).toBeVisible();
+  await expect(toast(page)).toHaveText('すでに最新版です');
+  await expect(menu).toHaveCount(0);
+  expect(await bg(page)).toBe(await cssVar(page, '--s-green'));
+  const shown = Date.now();
+  await expect(toast(page)).toHaveCount(0, { timeout: 5000 });
+  expect(Date.now() - shown).toBeGreaterThan(2500);       // 3秒ほど出ている
+  await pressUpdate(page);
+  await expect(toast(page)).toHaveText('すでに最新版です');
+  await toast(page).click();
+  await expect(toast(page)).toHaveCount(0, { timeout: 500 });
+});
+
+test('入力内容を保存できないときは「保存できなかったため、更新を中止しました」がグレーで出て、今の版のまま', async ({ page, context, request }) => {
+  await open(page);
+  await controlled(page);
+  const old = await meta(page);
+  await publish(context, request, []);
+  await page.evaluate(() => { IDBObjectStore.prototype.put = function () { throw new DOMException('いっぱい', 'QuotaExceededError'); }; });
+  await page.getByRole('tab', { name: '毎日' }).click();
+  await pressUpdate(page);
+  await expect(toast(page)).toHaveText('保存できなかったため、更新を中止しました', { timeout: 15_000 });
+  expect(await bg(page)).toBe(await cssVar(page, '--s-muted'));
+  expect(await meta(page)).toBe(old);
+});
+
+test('確認中にメニューを閉じたら、読み込み直さず、お知らせも出さない', async ({ page, context, request }) => {
+  await open(page);
+  await controlled(page);
+  const old = await meta(page);
+  const html = (await (await request.get('index.html')).text()).replace(/<meta name="app-version" content="[^"]+">/, `<meta name="app-version" content="${NEW_VERSION}">`);
+  await context.route('**/*', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/version.json') { await new Promise(r => setTimeout(r, 1500)); return route.fulfill({ json: { version: NEW_VERSION } }); }
+    if (path === '/' || path === '/index.html') return route.fulfill({ body: html, contentType: 'text/html' });
+    return route.continue();
+  });
+  await pressUpdate(page);
+  await expect(menu(page).getByRole('button', { name: '確認中…' })).toBeDisabled();
+  await page.goBack();
+  await expect(menu(page)).toHaveCount(0);
+  await page.waitForTimeout(4000);
+  await expect(toast(page)).toHaveCount(0);
+  expect(await meta(page)).toBe(old);
+});
+
+test('ボタンを押さずに版が変わったときは「新しい版になりました」。初めて開いたときと、版が同じときは出さない', async ({ page }) => {
+  await open(page);
+  await expect(page.getByRole('tablist')).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(toast(page)).toHaveCount(0);                     // 初めて開いたとき：記録だけする
+  const version = await meta(page);
+  expect(await page.evaluate(() => localStorage.getItem('techo-v1:app-version'))).toBe(version);
+  await page.reload();
+  await expect(page.getByRole('tablist')).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(toast(page)).toHaveCount(0);                     // 版が同じ
+  await page.evaluate(() => localStorage.setItem('techo-v1:app-version', '2000.01.01 00:00:00.000'));
+  await page.reload();
+  await expect(toast(page)).toHaveText(`新しい版になりました（版 ${short(version)}）`);
+  expect(await bg(page)).toBe(await cssVar(page, '--s-green'));
+  expect(await page.evaluate(() => localStorage.getItem('techo-v1:app-version'))).toBe(version);
+  await page.reload();
+  await expect(page.getByRole('tablist')).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(toast(page)).toHaveCount(0);
 });

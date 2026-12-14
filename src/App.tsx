@@ -19,7 +19,7 @@ import { applyLegacySchedule, legacyCounts, parseLegacySchedule, type LegacySche
 import { addImage, cleanupOldImages, deleteImage, listImages, loadData, openAppDatabase, persistData, requestPersistence, setImageOrder, setImageTitle, type AppDatabase } from './storage';
 import { Autosave } from './autosave';
 import { hasLayers, requestBack, startBackHandling, useBackLayer } from './backstack';
-import { appVersion, UpdateFooter } from './update';
+import { appVersion, UpdateFooter, versionNotice, type UpdateTone } from './update';
 
 const SLIDE_MS = 250;
 const SLIDE_EASE = 'cubic-bezier(.2, .8, .2, 1)';
@@ -1540,6 +1540,7 @@ const CHANGELOG: readonly ChangelogDay[] = [
     '財布の現金の出し入れを記録する「現金管理」タブを追加しました',
     '現金管理で、前の月の日付でも記録できるようにしました',
     'リストに、コピーした箇条書きをまとめて追加できる「貼り付けて追加」を付けました',
+    '最新版に更新したときや、更新がなかったときに、結果を画面の下に表示するようにしました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -1977,7 +1978,9 @@ export default function App() {
   const [manualCopy, setManualCopy] = useState<string | null>(null);
   // 貼り付けて追加：読み取れなかったときの入力欄（items なし）、または追加前の確認（items あり）
   const [paste, setPaste] = useState<{ tabId: string; items: PastedItem[] | null } | null>(null);
-  const [toast, setToast] = useState('');
+  // 画面の下の短いお知らせ（3秒。タップで消える）。tone が muted ならグレー（失敗などのお知らせ）
+  const [toast, setToastState] = useState<{ text: string; tone: UpdateTone } | null>(null);
+  const setToast = useCallback((text: string, tone: UpdateTone = 'ok') => setToastState(text ? { text, tone } : null), []);
   // 更新履歴の画面、バックアップ（インポートの確認と、読めなかったときの知らせ）
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [importing, setImporting] = useState<Data | null>(null);
@@ -1986,6 +1989,14 @@ export default function App() {
   // 旧予定アプリからの読み込み（移行用・一時的。spec.md 16-2）
   const [legacy, setLegacy] = useState<LegacySchedule | null>(null);
   const legacyInput = useRef<HTMLInputElement>(null);
+  // 開いたときに版が変わっていれば知らせる（画面が表示されてから。端末の中の記録を見るだけで、通信はしない）
+  const versionChecked = useRef(false);
+  useEffect(() => {
+    if (!data || versionChecked.current) return;
+    versionChecked.current = true;
+    const notice = versionNotice(version);
+    if (notice) setToast(notice);
+  }, [data, version, setToast]);
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(''), 3000);
@@ -2378,7 +2389,8 @@ export default function App() {
     window.scrollTo(0, 0);
     setToast(message);
   };
-  const footer = version && 'serviceWorker' in navigator ? <UpdateFooter version={version} onSave={() => saver.flush()} /> : undefined;
+  const footer = version && 'serviceWorker' in navigator
+    ? <UpdateFooter version={version} active={menu} onSave={() => saver.flush()} onResult={(text, tone) => { closeMenu(); setToast(text, tone); }} /> : undefined;
   let sheet: ReactNode = null;
   if (data) {
     if (menuView === 'new') {
@@ -2546,6 +2558,6 @@ export default function App() {
       }} />}
     <MenuSheet open={menu} onClose={closeMenu}>{sheet}</MenuSheet>
     {popup && <PopupMenu popup={popup} onClose={() => { popup.onClose?.(); setPopup(null); }} />}
-    {toast && <div className="toast" role="status">{toast}</div>}
+    {toast && <div className={`toast${toast.tone === 'muted' ? ' muted' : ''}`} role="status" onClick={() => setToast('')}>{toast.text}</div>}
   </div>;
 }
