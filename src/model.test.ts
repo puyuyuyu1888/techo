@@ -432,15 +432,19 @@ describe('旧予定アプリからの読み込み（移行用）', () => {
 
 describe('現金管理', () => {
   const R = (id: string, date: string, kind: 'out' | 'in', amount: number, memo = ''): CashRecord => ({ id, date, kind, amount, memo });
-  const started = (start = 10000, today = '2026-11-05') => setCashStart(initialData(), start, today);
-  it('初めは空。最初の残高を入れた月が始まりの月。古いデータ（現金管理なし）は空の現金管理として読む', () => {
-    expect(initialData().cash).toEqual({ start: null, startMonth: null, records: [] });
+  const started = (start = 10000) => setCashStart(initialData(), start);
+  it('初めは空。最初の残高だけを持つ。古いデータ（現金管理なし）は空、「始まりの月」がある古いデータは始まりの月を捨てて読む', () => {
+    expect(initialData().cash).toEqual({ start: null, records: [] });
     const { cash: _c, ...old } = initialData();
-    expect(validateData(old).cash).toEqual({ start: null, startMonth: null, records: [] });
-    expect(started().cash).toEqual({ start: 10000, startMonth: '2026-11', records: [] });
-    // 最初の残高を変えても、始まりの月は変わらない
-    expect(setCashStart(started(), -500, '2026-12-20').cash).toMatchObject({ start: -500, startMonth: '2026-11' });
-    expect(() => validateData({ ...initialData(), cash: { start: null, startMonth: null, records: [R('a', '2026-11-01', 'out', 1)] } })).toThrow();
+    expect(validateData(old).cash).toEqual({ start: null, records: [] });
+    expect(started().cash).toEqual({ start: 10000, records: [] });
+    expect(setCashStart(started(), -500).cash).toEqual({ start: -500, records: [] });
+    const withMonth = { ...initialData(), cash: { start: 8000, startMonth: '2026-11', records: [R('a', '2026-11-03', 'out', 3000)] } };
+    const read = validateData(withMonth);
+    expect(read.cash).toEqual({ start: 8000, records: [R('a', '2026-11-03', 'out', 3000)] });
+    expect(cashMonth(read.cash, '2026-12').closing).toBe(5000);
+    expect(validateData({ ...initialData(), cash: { start: null, startMonth: null, records: [] } }).cash).toEqual({ start: null, records: [] });
+    expect(() => validateData({ ...initialData(), cash: { start: null, records: [R('a', '2026-11-01', 'out', 1)] } })).toThrow();
     expect(() => validateData({ ...started(), cash: { ...started().cash, records: [R('a', '2026-11-01', 'out', 0)] } })).toThrow();
   });
   it('出金・入金で残高を計算する。前月の最後の残高が、今月の月初の残高になる。修正・削除でも計算し直す', () => {
@@ -456,18 +460,21 @@ describe('現金管理', () => {
     expect(cashMonth(d.cash, '2026-11')).toMatchObject({ opening: 10000, closing: 7000, outTotal: 3000 });
     d = saveCashRecord(d, R('a', '2026-11-03', 'out', 4000), '2026-12-14');   // 過去の月の修正
     expect(cashMonth(d.cash, '2026-12').closing).toBe(4146);
-    d = removeCashRecord(d, 'a');
+    d = saveCashRecord(d, R('x', '2025-06-30', 'in', 1000), '2026-12-14');    // ずっと前の月にも追加できる
+    expect(cashMonth(d.cash, '2026-11')).toMatchObject({ opening: 11000, closing: 7000 });
+    expect(cashMonth(d.cash, '2026-12')).toMatchObject({ opening: 7000, closing: 5146 });
+    d = removeCashRecord(removeCashRecord(d, 'a'), 'x');
     expect(cashMonth(d.cash, '2026-12')).toMatchObject({ opening: 10000, closing: 8146 });
-    d = setCashStart(d, 0, '2026-12-14');
+    d = setCashStart(d, 0);
     expect(cashMonth(d.cash, '2026-12').closing).toBe(-1854);              // マイナスも記録できる
   });
-  it('未来の日・始まりの月より前・0円は記録できない', () => {
+  it('未来の日・0円・最初の残高がないときは記録できない。今日以前ならいつでも記録できる', () => {
     const d = started();
     expect(() => saveCashRecord(d, R('a', '2026-12-15', 'out', 1), '2026-12-14')).toThrow();
-    expect(() => saveCashRecord(d, R('a', '2026-10-31', 'out', 1), '2026-12-14')).toThrow();
     expect(() => saveCashRecord(d, R('a', '2026-11-01', 'out', 0), '2026-12-14')).toThrow();
     expect(() => saveCashRecord(initialData(), R('a', '2026-11-01', 'out', 1), '2026-12-14')).toThrow();
-    expect(saveCashRecord(d, R('a', '2026-11-01', 'out', 1), '2026-12-14').cash.records).toHaveLength(1);
+    expect(saveCashRecord(d, R('a', '2020-01-01', 'out', 1), '2026-12-14').cash.records).toHaveLength(1);
+    expect(saveCashRecord(d, R('a', '2026-12-14', 'out', 1), '2026-12-14').cash.records).toHaveLength(1);
   });
   it('金額の表示と入力', () => {
     expect(formatYen(1234)).toBe('1,234円');
@@ -480,20 +487,23 @@ describe('現金管理', () => {
     expect(parseYen('1.5')).toBeNull();
     expect(parseYen('1000000000000')).toBeNull();
   });
-  it('前月以前の月（新しい順）と、過去のデータの削除（今の残高は変わらない）', () => {
-    let d = setCashStart(initialData(), 10000, '2026-10-20');
+  it('前月以前は記録がある月だけ（新しい順）。過去のデータの削除で今の残高は変わらない', () => {
+    let d = started();
     d = saveCashRecord(d, R('a', '2026-11-03', 'out', 3000), '2026-12-14');
+    d = saveCashRecord(d, R('z', '2026-08-20', 'in', 2000), '2026-12-14');
     d = saveCashRecord(d, R('b', '2026-12-01', 'out', 100), '2026-12-14');
-    expect(cashPastMonths(d.cash, '2026-12-14')).toEqual(['2026-11', '2026-10']);
-    expect(cashPastInfo(d.cash, '2026-12-14')).toEqual({ from: '2026-10', to: '2026-11', count: 1 });
+    expect(cashPastMonths(d.cash, '2026-12-14')).toEqual(['2026-11', '2026-08']);   // 9・10月は記録がないので出さない
+    expect(cashPastInfo(d.cash, '2026-12-14')).toEqual({ from: '2026-08', to: '2026-11', count: 2 });
     const before = cashMonth(d.cash, '2026-12').closing;
     const c = clearCashPast(d, '2026-12-14');
-    expect(c.cash).toEqual({ start: 7000, startMonth: '2026-12', records: [R('b', '2026-12-01', 'out', 100)] });
+    expect(c.cash).toEqual({ start: 9000, records: [R('b', '2026-12-01', 'out', 100)] });
     expect(cashMonth(c.cash, '2026-12').closing).toBe(before);
     expect(cashPastMonths(c.cash, '2026-12-14')).toEqual([]);
     expect(cashPastInfo(c.cash, '2026-12-14')).toBeNull();
-    // 年をまたいでも数える
-    expect(cashPastMonths(setCashStart(initialData(), 0, '2025-11-01').cash, '2026-01-10')).toEqual(['2025-12', '2025-11']);
+    expect(clearCashPast(c, '2026-12-14')).toBe(c);
+    // 年をまたいでも並ぶ
+    const y = saveCashRecord(saveCashRecord(started(), R('p', '2025-11-02', 'out', 1), '2026-01-10'), R('q', '2025-12-31', 'out', 1), '2026-01-10');
+    expect(cashPastMonths(y.cash, '2026-01-10')).toEqual(['2025-12', '2025-11']);
   });
   it('バックアップに含まれる', () => {
     const d = saveCashRecord(started(), R('a', '2026-11-03', 'in', 5, 'x'), '2026-12-14');

@@ -13,7 +13,7 @@ import {
   activeTitles, applyPreset, buildAiReview, clearEntries, findPreset, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries,
   removePreset, removeTitle, renamePreset, savePreset, setPresetEntries, upsertEntry, type Preset,
   backupFilename, parseBackup, serializeBackup,
-  cashFirstDay, cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, type Cash, type CashKind, type CashMonth, type CashRecord,
+  cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, type Cash, type CashKind, type CashMonth, type CashRecord,
 } from './model';
 import { applyLegacySchedule, legacyCounts, parseLegacySchedule, type LegacySchedule } from './legacyScheduleImport'; // 移行用（一時的）
 import { addImage, cleanupOldImages, deleteImage, listImages, loadData, openAppDatabase, persistData, requestPersistence, setImageOrder, setImageTitle, type AppDatabase } from './storage';
@@ -1501,6 +1501,7 @@ const CHANGELOG: readonly ChangelogDay[] = [
     '前日より前の日には、画像を追加できないようにしました',
     'リストで、インデントした項目を折りたためるようにしました',
     '財布の現金の出し入れを記録する「現金管理」タブを追加しました',
+    '現金管理で、前の月の日付でも記録できるようにしました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -1592,8 +1593,8 @@ function CashEditor({ state, cash, today, onSave, onDelete, onCancel }: {
   const [confirmDelete, setConfirmDelete] = useState(false), { error, saving, run } = useSubmit();
   const amountRef = useRef<HTMLInputElement>(null);
   useEffect(() => { if (state.mode === 'new') amountRef.current?.focus(); }, []); // すぐに金額を入力できるようにする
-  const first = cashFirstDay(cash) ?? today, value = parseYen(amount);
-  const dateOk = /^\d{4}-\d{2}-\d{2}$/.test(date) && date >= first && date <= today;
+  const value = parseYen(amount);
+  const dateOk = /^\d{4}-\d{2}-\d{2}$/.test(date) && date <= today;
   const ok = dateOk && value !== null && value >= 1;
   return <Modal className="time-modal" title={confirmDelete ? '記録を削除' : state.mode === 'new' ? '出金・入金の記録' : '記録の修正'} busy={saving} onClose={onCancel}>
     {confirmDelete ? <>
@@ -1609,10 +1610,10 @@ function CashEditor({ state, cash, today, onSave, onDelete, onCancel }: {
         <div className="cash-kinds" role="radiogroup" aria-label="出金・入金">
           {(['out', 'in'] as const).map(k => <button key={k} type="button" role="radio" aria-checked={kind === k} className={`${k}${kind === k ? ' on' : ''}`} onClick={() => setKind(k)}>{kindLabel(k)}</button>)}
         </div>
-        <label className="cash-field"><span>日付</span><input aria-label="日付" type="date" min={first} max={today} required value={date} onChange={e => setDate(e.target.value)} /></label>
+        <label className="cash-field"><span>日付</span><input aria-label="日付" type="date" max={today} required value={date} onChange={e => setDate(e.target.value)} /></label>
         <label className="cash-field"><span>金額</span><YenInput inputRef={amountRef} value={amount} label="金額" onChange={setAmount} /></label>
         <label className="cash-field"><span>内容</span><input aria-label="内容" placeholder="例：自販機" value={memo} onChange={e => setMemo(e.target.value)} /></label>
-        {!dateOk && <p className="field-error">日付は {first.replaceAll('-', '/')} から今日までの日を選んでください。</p>}
+        {!dateOk && <p className="field-error">日付は今日までの日を選んでください。</p>}
         <div className="editor-control-row">
           <button className="primary" type="submit" disabled={!ok}>決定</button>
           <button className="secondary" type="button" onClick={onCancel}>キャンセル</button>
@@ -1630,7 +1631,7 @@ function CashStartEditor({ cash, today, onSave, onCancel }: { cash: Cash; today:
   return <Modal className="time-modal" title="最初の残高" busy={saving} onClose={onCancel}>
     <form className="entry-editor cash-editor" aria-label="最初の残高の変更" noValidate onSubmit={e => { e.preventDefault(); if (value !== null) void run(() => onSave(value)); }}>
       <fieldset disabled={saving}>
-        <p className="cash-note">始まりの月：{cashMonthLabel(cash.startMonth ?? today.slice(0, 7), today, true)}<br />変えると、それ以降の残高をすべて計算し直します。</p>
+        <p className="cash-note">すべての出金・入金の記録より前の残高です。<br />変えると、すべての残高を計算し直します。</p>
         <YenInput value={text} label="最初の残高" onChange={setText} />
         <div className="editor-control-row">
           <button className="primary" type="submit" disabled={value === null}>決定</button>
@@ -2203,7 +2204,7 @@ export default function App() {
     openEditor,
     recScroll,
     cashScroll,
-    saveCashStart: async start => { await commitNow(setCashStart(dataRef.current!, start, todayKey())); setCashScroll(n => n + 1); },
+    saveCashStart: async start => { await commitNow(setCashStart(dataRef.current!, start)); setCashScroll(n => n + 1); },
     openCash: record => {
       flush();
       setCashEditor(record ? { mode: 'edit', record: { ...record } } : { mode: 'new', record: { id: createId(), date: todayKey(), kind: 'out', amount: 0, memo: '' } });
@@ -2432,7 +2433,7 @@ export default function App() {
       }}
       onDelete={async () => { await commitNow(removeCashRecord(dataRef.current!, cashEditor.record.id)); setCashEditor(null); }} />}
     {data && cashStartOpen && <CashStartEditor cash={data.cash} today={today} onCancel={() => setCashStartOpen(false)}
-      onSave={async start => { await commitNow(setCashStart(dataRef.current!, start, todayKey())); setCashStartOpen(false); }} />}
+      onSave={async start => { await commitNow(setCashStart(dataRef.current!, start)); setCashStartOpen(false); }} />}
     {data && cashClearing && <CashClearConfirm cash={data.cash} today={today} onCancel={() => setCashClearing(false)}
       onConfirm={async () => { await commitNow(clearCashPast(dataRef.current!, todayKey())); setCashClearing(false); }} />}
     <input ref={importInput} type="file" accept=".json,application/json" hidden aria-label="バックアップのファイル"
