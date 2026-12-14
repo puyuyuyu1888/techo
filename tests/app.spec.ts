@@ -742,12 +742,13 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     await sheet(page).getByRole('button', { name: '更新履歴' }).click();
     const history = page.getByRole('dialog', { name: '更新履歴' });
     // 統合前の2つのアプリの履歴（古い順）と、最後に統合の記録。開いたときは一番下（最新）が見える
-    await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13']);
-    await expect(history.locator('.changelog-day li')).toHaveCount(55);
+    await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14']);
+    await expect(history.locator('.changelog-day li')).toHaveCount(57);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
-    await expect(history.locator('.changelog-day li').last()).toHaveText('通信を減らすため、アプリを開いたときの更新の確認をやめ、更新は「最新版に更新」を押したときだけにしました');
+    await expect(history.locator('.changelog-day li').nth(54)).toHaveText('通信を減らすため、アプリを開いたときの更新の確認をやめ、更新は「最新版に更新」を押したときだけにしました');
+    await expect(history.locator('.changelog-day li').last()).toHaveText('前日より前の日には、画像を追加できないようにしました');
     await expect(history.locator('.changelog-day li').last()).toBeInViewport();
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
     expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', 'プリセット管理', 'バックアップ', '更新履歴']);
@@ -1086,4 +1087,143 @@ test('外部への通信をせず、コンソールにエラーが出ない', as
   await page.goBack();
   expect(errors).toEqual([]);
   expect(requests.every(url => url.startsWith('http://127.0.0.1:4173/') || /^(data|blob):/.test(url))).toBe(true);
+});
+
+/* ---------- 古い画像の自動削除（前々日以前の画像を、アプリを開いたときに1日1回消す） ---------- */
+test.describe('古い画像の自動削除', () => {
+  const at = (date: string) => new Date(`${date}T10:00:00+09:00`);
+  /** 保存場所を直接さわる（テスト用。ページの CSP で文字列からの関数作成は使えないので、操作の種類で分ける）。 */
+  type Op = { kind: 'put'; key: string; value: unknown } | { kind: 'images'; dates: string[] } | { kind: 'many'; n: number } | { kind: 'keys' } | { kind: 'get'; key: string } | { kind: 'delete'; key: string };
+  const idb = (page: Page, op: Op) => page.evaluate(async op => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('techo-v1', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+    try {
+      return await new Promise<unknown>((resolve, reject) => {
+        const tx = db.transaction('app', 'readwrite'), store = tx.objectStore('app');
+        let req: IDBRequest | undefined;
+        if (op.kind === 'put') store.put(op.value, op.key);
+        if (op.kind === 'images') for (const date of op.dates) for (const id of ['a', 'b']) store.put({ id, date, blob: new Blob(['x'], { type: 'image/png' }), createdAt: id === 'a' ? 1 : 2 }, `image:${date}:${id}`);
+        if (op.kind === 'many') {
+          const big = new Blob([new Uint8Array(100 * 1024)], { type: 'image/png' });
+          for (let i = 0; i < op.n; i++) { const date = `2026-11-${String(1 + i % 28).padStart(2, '0')}`; store.put({ id: `p${i}`, date, blob: big, createdAt: i }, `image:${date}:p${i}`); }
+        }
+        if (op.kind === 'keys') req = store.getAllKeys();
+        if (op.kind === 'get') req = store.get(op.key);
+        if (op.kind === 'delete') store.delete(op.key);
+        tx.oncomplete = () => resolve(req?.result); tx.onerror = () => reject(tx.error);
+      });
+    } finally { db.close(); }
+  }, op);
+  const putImages = (page: Page, dates: string[]) => idb(page, { kind: 'images', dates });
+  /** 画像のある日付（キーだけを読む）。 */
+  const imageDates = async (page: Page) => [...new Set((await idb(page, { kind: 'keys' }) as string[]).filter(k => k.startsWith('image:')).map(k => k.split(':')[1]))].sort();
+  const lastCleanup = (page: Page) => idb(page, { kind: 'get', key: 'cleanup:images' });
+  const forgetCleanup = (page: Page) => idb(page, { kind: 'delete', key: 'cleanup:images' });
+  /** 開いたときの処理が終わるのを待つ（裏で行うので、画面の表示とは別に少し待つ）。 */
+  const settle = (page: Page) => page.waitForTimeout(1500);
+
+  test('前々日以前の画像を消し、前日・今日・未来の日の画像と、その日の予定は残す。同じ日は1回だけ、日が変わるとまた行う', async ({ page }) => {
+    await page.clock.setFixedTime(at('2026-12-14'));
+    await open(page);
+    await expect.poll(() => lastCleanup(page)).toBe('2026-12-14'); // 初めて開いたとき
+    // 予定と画像を用意する（前々日以前の日にも予定がある）
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await expect.poll(() => savedActive(page)).toBe('daily');
+    const data = await savedData(page);
+    const entry = (id: string, time: string) => ({ id, time, nextDay: false, freeTitle: '古い予定', titleId: null, elapsedTitle: '' });
+    data.days['2026-12-10'] = { title: '昔の日', entries: [entry('e1', '08:00')] };
+    data.days['2026-12-12'] = { title: '前々日', entries: [entry('e2', '09:00'), entry('e3', '10:00')] };
+    await idb(page, { kind: 'put', key: 'data', value: data });
+    await putImages(page, ['2026-12-10', '2026-12-12', '2026-12-13', '2026-12-14', '2026-12-15', '2026-12-20']);
+    await forgetCleanup(page); // まだ今日は削除していないことにする
+    await page.reload();
+    await expect(page.getByRole('tablist')).toBeVisible();
+    await expect.poll(() => imageDates(page)).toEqual(['2026-12-13', '2026-12-14', '2026-12-15', '2026-12-20']);
+    expect(await lastCleanup(page)).toBe('2026-12-14');
+    // 予定は残る
+    const after = await savedData(page);
+    expect(after.days['2026-12-10']).toEqual(data.days['2026-12-10']);
+    expect(after.days['2026-12-12']).toEqual(data.days['2026-12-12']);
+    await page.getByRole('tab', { name: 'カレンダー' }).click();
+    await page.getByRole('button', { name: /^2026-12-12/ }).click();
+    await expect(page.getByLabel('日付タイトル')).toHaveValue('前々日');
+    await expect(page.locator('.day-detail .entry-content')).toHaveText(['09:00古い予定', '10:00古い予定']);
+    await expect(page.locator('.day-image')).toHaveCount(0);
+
+    // 同じ日にもう一度開いても、削除は行わない
+    await putImages(page, ['2026-12-11']);
+    await page.reload();
+    await settle(page);
+    expect(await imageDates(page)).toEqual(['2026-12-11', '2026-12-13', '2026-12-14', '2026-12-15', '2026-12-20']);
+    // 日付が変わって開くと、また行う（12月15日には、12月13日以前を消す）
+    await page.clock.setFixedTime(at('2026-12-15'));
+    await page.reload();
+    await expect.poll(() => imageDates(page)).toEqual(['2026-12-14', '2026-12-15', '2026-12-20']);
+    expect(await lastCleanup(page)).toBe('2026-12-15');
+  });
+
+  test('削除に失敗しても何も表示せず、次に開いたときにもう一度試す', async ({ page }) => {
+    await page.clock.setFixedTime(at('2026-12-14'));
+    // テスト用：印があるとき、削除と記録の書き込みを途中で取り消す（失敗のまね）
+    await page.addInitScript(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (this: IDBObjectStore, value: unknown, key?: IDBValidKey) {
+        if (key === 'cleanup:images' && localStorage.getItem('test-fail-cleanup') === '1') { this.transaction.abort(); return {} as IDBRequest<IDBValidKey>; }
+        return put.call(this, value, key);
+      };
+    });
+    const errors: string[] = [];
+    page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    page.on('pageerror', e => errors.push(e.message));
+    await open(page);
+    await expect.poll(() => lastCleanup(page)).toBe('2026-12-14');
+    await putImages(page, ['2026-12-01', '2026-12-14']);
+    await forgetCleanup(page);
+    await page.evaluate(() => localStorage.setItem('test-fail-cleanup', '1'));
+    await page.reload();
+    await settle(page);
+    expect(await imageDates(page)).toEqual(['2026-12-01', '2026-12-14']); // 消えていない（取り消された）
+    expect(await lastCleanup(page)).toBeUndefined();                       // 記録も残らない
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(page.getByRole('status')).toHaveCount(0);
+    await page.getByRole('tab', { name: '毎日' }).click();                 // そのまま使える
+    await expect(activeTab(page)).toHaveText('毎日');
+    expect(errors).toEqual([]);
+    // 次に開いたときにもう一度試す
+    await page.evaluate(() => localStorage.removeItem('test-fail-cleanup'));
+    await page.reload();
+    await expect.poll(() => imageDates(page)).toEqual(['2026-12-14']);
+    expect(await lastCleanup(page)).toBe('2026-12-14');
+  });
+
+  test('画像がたくさんあっても、起動と操作を待たせない（削除は画面の表示の後に裏で行う）', async ({ page }) => {
+    await page.clock.setFixedTime(at('2026-12-14'));
+    await open(page);
+    await expect.poll(() => lastCleanup(page)).toBe('2026-12-14');
+    // 古い日の画像 300枚（1枚 100KB）
+    await idb(page, { kind: 'many', n: 300 });
+    await forgetCleanup(page);
+    const start = Date.now();
+    await page.reload();
+    await expect(page.getByRole('tablist')).toBeVisible();
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await expect(activeTab(page)).toHaveText('毎日');
+    const ready = Date.now() - start;
+    await expect.poll(() => imageDates(page)).toEqual([]);
+    expect(ready).toBeLessThan(5000);
+  });
+
+  test('前々日以前の日別画面には「画像追加」を出さない。前日・今日・未来の日には出す', async ({ page }) => {
+    await page.clock.setFixedTime(at('2026-12-14'));
+    await open(page);
+    await page.getByRole('tab', { name: 'カレンダー' }).click();
+    for (const [date, shown] of [['2026-12-12', false], ['2026-12-01', false], ['2026-12-13', true], ['2026-12-14', true], ['2026-12-20', true]] as const) {
+      await page.getByRole('button', { name: new RegExp(`^${date}`) }).click();
+      await page.getByRole('button', { name: '時刻を追加' }).click();
+      const card = page.getByRole('dialog', { name: '新規時刻入力' });
+      await expect(card).toBeVisible();
+      await expect(card.getByRole('button', { name: '画像追加' })).toHaveCount(shown ? 1 : 0);
+      await card.getByRole('button', { name: 'キャンセル' }).click();
+      await page.goBack();
+    }
+  });
 });

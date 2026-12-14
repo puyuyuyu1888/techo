@@ -15,7 +15,7 @@ import {
   backupFilename, parseBackup, serializeBackup,
 } from './model';
 import { applyLegacySchedule, legacyCounts, parseLegacySchedule, type LegacySchedule } from './legacyScheduleImport'; // 移行用（一時的）
-import { addImage, deleteImage, listImages, loadData, openAppDatabase, persistData, requestPersistence, setImageOrder, setImageTitle, type AppDatabase } from './storage';
+import { addImage, cleanupOldImages, deleteImage, listImages, loadData, openAppDatabase, persistData, requestPersistence, setImageOrder, setImageTitle, type AppDatabase } from './storage';
 import { Autosave } from './autosave';
 import { hasLayers, requestBack, startBackHandling, useBackLayer } from './backstack';
 import { appVersion, UpdateFooter } from './update';
@@ -1482,6 +1482,10 @@ const CHANGELOG: readonly ChangelogDay[] = [
     'メモアプリと予定アプリを統合し、「手帳」として公開しました',
     '通信を減らすため、アプリを開いたときの更新の確認をやめ、更新は「最新版に更新」を押したときだけにしました',
   ] },
+  { date: '2026.12.14', items: [
+    '容量を減らすため、前日より前の日の画像を自動で削除するようにしました',
+    '前日より前の日には、画像を追加できないようにしました',
+  ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
   const body = useRef<HTMLDivElement>(null);
@@ -1761,6 +1765,21 @@ export default function App() {
     document.addEventListener('visibilitychange', visibility);
     return () => { window.removeEventListener('pagehide', leave); document.removeEventListener('visibilitychange', visibility); saver.stop(); };
   }, []);
+
+  // 古い画像の自動削除：アプリを開いて画面を表示した後、手のすいたときに1回だけ行う（その日すでに行っていれば何もしない）。
+  // 知らせは出さず、失敗しても何もしない（最後に消した日が更新されないので、次に開いたときにもう一度試す）。
+  const cleanupStarted = useRef(false);
+  useEffect(() => {
+    if (!data || cleanupStarted.current || !db.current) return;
+    cleanupStarted.current = true;
+    const target = db.current;
+    const run = () => {
+      const now = todayKey();
+      cleanupOldImages(target, now, daysBefore(now, 1)).then(cleaned => { if (cleaned) setImageVersion(v => v + 1); }, () => {});
+    };
+    if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(run, { timeout: 3000 });
+    else window.setTimeout(run, 500);
+  }, [data]);
 
   const update = useCallback((next: Data, immediate = true) => {
     if (next === dataRef.current) return;
@@ -2199,7 +2218,8 @@ export default function App() {
     </ImportConfirm>}
     {info && <InfoModal title={info.title} message={info.message} onClose={() => setInfo(null)} />}
     {data && entryEditor && <EntryEditor key={entryEditor.entry.id} state={entryEditor} data={data} onCancel={() => setEntryEditor(null)}
-      onAddImages={async files => {
+      // 前々日以前の日には画像を追加できない（古い画像は自動で削除するため）
+      onAddImages={entryEditor.date < daysBefore(today, 1) ? undefined : async files => {
         // 1枚ずつ保存し、失敗したらそこで止める（それまでに保存した画像は残す）
         try { for (const file of files) await addImage(db.current!, entryEditor.date, file, createId()); }
         finally { setImageVersion(v => v + 1); }

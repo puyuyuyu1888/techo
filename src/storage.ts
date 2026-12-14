@@ -159,6 +159,33 @@ export function setImageOrder(db: AppDatabase, date: string, ids: string[]): Pro
   });
 }
 
+/*
+ * 古い画像の自動削除（spec.md 第7章・第15章）。前々日以前（keepFrom より前の日付）の画像を、1日1回だけ消す。
+ * 画像の中身は読まず、キー（image:<日付>:<ID>）の範囲で消す。最後に消した日は、同じ保存場所の別のキーに記録する
+ * （端末ごとの記録。予定データ 'data' とは別なので、バックアップには含まれない）。消すのと記録は1回の書き込みで行い、
+ * 失敗したら記録も残らない（次に開いたときにもう一度試す）。
+ */
+const IMAGE_CLEANUP_KEY = 'cleanup:images';
+/** 今日まだ行っていなければ、keepFrom より前の日付の画像を消して true を返す。行わなかったら false。 */
+export function cleanupOldImages(db: AppDatabase, today: string, keepFrom: string): Promise<boolean> {
+  if (db.mode !== 'indexeddb') return Promise.resolve(false); // 画像は IndexedDB にだけ保存する
+  return new Promise((resolve, reject) => {
+    const tx = db.db.transaction('app', 'readwrite'), store = tx.objectStore('app');
+    let cleaned = false;
+    const last = store.get(IMAGE_CLEANUP_KEY);
+    last.onsuccess = () => {
+      if (last.result === today) return;
+      // 'image:' 以上、'image:<keepFrom>' 未満＝keepFrom より前の日付の画像（keepFrom の日の画像は 'image:<keepFrom>:…' で範囲外）
+      store.delete(IDBKeyRange.bound('image:', `image:${keepFrom}`, false, true));
+      store.put(today, IMAGE_CLEANUP_KEY);
+      cleaned = true;
+    };
+    tx.oncomplete = () => resolve(cleaned);
+    tx.onerror = () => reject(tx.error ?? new Error('画像を削除できませんでした。'));
+    tx.onabort = () => reject(tx.error ?? new Error('画像の削除を中止しました。'));
+  });
+}
+
 /** 端末の空き容量が少なくなっても消されにくいように、ブラウザーに保存の継続を頼む（失敗しても何もしない）。 */
 export function requestPersistence(): void {
   const storage = navigator.storage;
