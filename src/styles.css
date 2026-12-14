@@ -287,6 +287,28 @@ textarea.text {
   cursor: grab;
 }
 .row.lifted .handle { color: var(--text-sub); }
+/* 子項目の開閉（つまみのすぐ左。線の太さ・色はつまみにそろえる。押せる範囲は 44px 以上） */
+.fold {
+  flex: none;
+  min-width: 44px;
+  height: var(--row-h);
+  margin: 0;
+  padding: 0 0 0 6px;
+  border: 0;
+  background: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 1px;
+  color: #6f7377;
+  font: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.fold-count { font-size: 13px; line-height: 1; font-variant-numeric: tabular-nums; }
+.fold-mark { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s ease; }
+.fold.open .fold-mark { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .fold-mark { transition: none; } }
 .row.pressed .row-main { background: #34343a; }
 .row.lifted { z-index: 10; overflow: visible; }
 .row.lifted .row-main { background: var(--card-lifted); box-shadow: 0 6px 16px rgba(0, 0, 0, .55); }

@@ -743,12 +743,12 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     const history = page.getByRole('dialog', { name: '更新履歴' });
     // 統合前の2つのアプリの履歴（古い順）と、最後に統合の記録。開いたときは一番下（最新）が見える
     await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14']);
-    await expect(history.locator('.changelog-day li')).toHaveCount(57);
+    await expect(history.locator('.changelog-day li')).toHaveCount(58);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
     await expect(history.locator('.changelog-day li').nth(54)).toHaveText('通信を減らすため、アプリを開いたときの更新の確認をやめ、更新は「最新版に更新」を押したときだけにしました');
-    await expect(history.locator('.changelog-day li').last()).toHaveText('前日より前の日には、画像を追加できないようにしました');
+    await expect(history.locator('.changelog-day li').last()).toHaveText('リストで、インデントした項目を折りたためるようにしました');
     await expect(history.locator('.changelog-day li').last()).toBeInViewport();
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
     expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', 'プリセット管理', 'バックアップ', '更新履歴']);
@@ -1225,5 +1225,158 @@ test.describe('古い画像の自動削除', () => {
       await card.getByRole('button', { name: 'キャンセル' }).click();
       await page.goBack();
     }
+  });
+});
+
+/* ---------- リストの子項目の折りたたみ（初めは折りたたみ。開閉の状態は保存しない） ---------- */
+test.describe('リストの折りたたみ', () => {
+  const C = (id: string, text: string, done = false) => ({ id, text, done });
+  const P = (id: string, text: string, children: ReturnType<typeof C>[] = [], done = false) => ({ id, text, done, children });
+  const seedTab = (todoFirst = '野菜') => ({
+    id: 'L', type: 'list', title: '買い物',
+    todo: [P('p1', todoFirst, [C('c1', '人参'), C('c2', '玉ねぎ'), C('c3', '芋')]), P('p2', '肉', [C('c4', '豚')]), P('p3', '卵')],
+    done: [P('d1', '済んだ', [C('d2', '済んだ子', true)], true)],
+  });
+  /** 作り物のリストを1つ入れて開き直す。 */
+  async function seed(page: Page, tab: object = seedTab()) {
+    await open(page);
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await expect.poll(() => savedActive(page)).toBe('daily');
+    const data = await savedData(page);
+    data.tabs.push(tab); data.activeId = 'L';
+    await page.evaluate(async value => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('techo-v1', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+      await new Promise<void>((resolve, reject) => { const tx = db.transaction('app', 'readwrite'); tx.objectStore('app').put(value, 'data'); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); });
+      db.close();
+    }, data);
+    await page.reload();
+    await expect(activeTab(page)).toHaveText(/買い物/);
+  }
+  const texts = (page: Page) => page.locator('.todo-card .row .text').allInnerTexts();
+  const fold = (page: Page, text: string) => page.locator('.row', { has: page.locator('.text', { hasText: new RegExp(`^${text}$`) }) }).locator('.fold');
+  const savedTab = async (page: Page) => (await savedData(page)).tabs.find((t: { id: string }) => t.id === 'L');
+  const rotation = (page: Page, text: string) => fold(page, text).locator('.fold-mark').evaluate(el => getComputedStyle(el).transform);
+
+  test('起動したときは、子項目がある親がすべて折りたたまれ、件数が出る。押すと開閉し、向きが変わる。タブを移っても覚えていて、開き直すと折りたたみに戻る。保存はしない', async ({ page }) => {
+    await seed(page);
+    expect(await texts(page)).toEqual(['野菜', '肉', '卵']);
+    await expect(page.locator('.todo-card .fold')).toHaveCount(2);            // 子項目がない「卵」にはない
+    await expect(fold(page, '野菜')).toHaveText('3');
+    await expect(fold(page, '肉')).toHaveText('1');
+    await expect(fold(page, '野菜')).toHaveAttribute('aria-expanded', 'false');
+    await expect.poll(() => rotation(page, '野菜')).toBe('none');               // 右向き「›」
+    await expect(activeTab(page).locator('.badge')).toHaveText('7');          // 隠れている子項目も数える
+
+    await fold(page, '野菜').tap();
+    expect(await texts(page)).toEqual(['野菜', '人参', '玉ねぎ', '芋', '肉', '卵']);
+    await expect(fold(page, '野菜')).toHaveAttribute('aria-expanded', 'true');
+    await expect(fold(page, '野菜')).toHaveText('');                          // 開いているときは件数を出さない
+    await expect.poll(() => rotation(page, '野菜')).toMatch(/^matrix\(0, 1, -1, 0/); // 90度回って下向き「∨」
+    await expect(activeTab(page).locator('.badge')).toHaveText('7');
+    await fold(page, '野菜').tap();
+    expect(await texts(page)).toEqual(['野菜', '肉', '卵']);
+    await fold(page, '肉').tap();
+
+    // タブを移って戻っても、開いた親は開いたまま
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await page.getByRole('tab', { name: /買い物/ }).click();
+    expect(await texts(page)).toEqual(['野菜', '肉', '豚', '卵']);
+    // 開閉の状態は保存データ（＝バックアップの中身）に入らない
+    expect(await savedTab(page)).toEqual(seedTab());
+    expect(JSON.stringify(await savedData(page))).not.toMatch(/open|fold|collapse|expand/i);
+    // 開き直すと、すべて折りたたみに戻る
+    await page.reload();
+    expect(await texts(page)).toEqual(['野菜', '肉', '卵']);
+    // 実行済みの一覧でも使える（見出しの開閉は今まで通り）
+    await page.getByRole('button', { name: '実行済み（2件）' }).tap();
+    await expect(page.locator('.done-card .row:not(.done-head) .text')).toHaveText(['済んだ']);
+    await page.locator('.done-card .fold').tap();
+    await expect(page.locator('.done-card .row:not(.done-head) .text')).toHaveText(['済んだ', '済んだ子']);
+  });
+
+  test('マークを押しても、チェック・編集・長押しメニュー・並べ替えは起きない。入力中に押すと、入力を確定してから開閉する', async ({ page }) => {
+    await seed(page);
+    await fold(page, '野菜').tap();
+    await expect(page.getByRole('checkbox', { name: '野菜' })).toHaveAttribute('aria-checked', 'false');
+    await expect(page.locator('textarea.text')).toHaveCount(0);
+    // 長押ししても、メニューも並べ替えも始まらない（指を離したところで、押したのと同じく開閉する）
+    await longPress(page, '.row[data-id="p2"] .fold', 800);
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(page.locator('.row.lifted')).toHaveCount(0);
+    expect(await texts(page)).toEqual(['野菜', '人参', '玉ねぎ', '芋', '肉', '豚', '卵']);
+    expect(await savedTab(page)).toEqual(seedTab());
+    // 入力中に押す
+    await page.locator('.row[data-id="p1"] .text').tap();
+    await expect(page.locator('textarea.text')).toBeFocused();
+    await page.keyboard.press('End');
+    await page.keyboard.type('と果物');
+    await fold(page, '野菜と果物').tap();
+    await expect(page.locator('textarea.text')).toHaveCount(0);
+    expect(await texts(page)).toEqual(['野菜と果物', '肉', '豚', '卵']);
+    await expect.poll(async () => (await savedTab(page)).todo[0].text).toBe('野菜と果物');
+  });
+
+  test('改行・インデント・並べ替え・実行済み。子項目がなくなるとマークが消える', async ({ page }) => {
+    await seed(page);
+    // 折りたたんだ親の入力中に改行すると、子項目の後ろに親と同じ階層で作る
+    await page.locator('.row[data-id="p1"] .text').tap();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('果物');
+    await page.locator('.blank').tap();
+    expect(await texts(page)).toEqual(['野菜', '果物', '肉', '卵']);
+    let tab = await savedTab(page);
+    expect(tab.todo.map((p: { text: string }) => p.text)).toEqual(['野菜', '果物', '肉', '卵']);
+    expect(tab.todo[0].children).toHaveLength(3);
+    // 折りたたんでいる「肉」の子にすると、「肉」を開く
+    await longPress(page, '.row[data-id="p3"] .text');
+    await page.getByRole('menuitem', { name: 'インデント' }).tap();
+    expect(await texts(page)).toEqual(['野菜', '果物', '肉', '豚', '卵']);
+    await expect(fold(page, '肉')).toHaveAttribute('aria-expanded', 'true');
+    // 折りたたんだ親を並べ替えると、子項目も一緒に動く
+    const handle = (await page.locator('.row[data-id="p1"] .handle').boundingBox())!;
+    const last = (await page.locator('.todo-card .row').last().boundingBox())!;
+    const x = handle.x + handle.width / 2, y = handle.y + handle.height / 2;
+    const session = await page.context().newCDPSession(page);
+    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    await page.waitForTimeout(600);
+    for (let i = 1; i <= 10; i++) await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + (last.y + last.height - y) * i / 10 }] });
+    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await session.detach();
+    expect(await texts(page)).toEqual(['果物', '肉', '豚', '卵', '野菜']);
+    tab = await savedTab(page);
+    expect(tab.todo.at(-1)).toMatchObject({ text: '野菜', children: [{ text: '人参' }, { text: '玉ねぎ' }, { text: '芋' }] });
+    // 折りたたんだ親を実行済みにすると、子項目も一緒に実行済みになる
+    await page.getByRole('checkbox', { name: '野菜' }).tap();
+    await expect.poll(async () => (await savedTab(page)).done.map((p: { text: string }) => p.text)).toContain('野菜');
+    tab = await savedTab(page);
+    expect(tab.done.find((p: { text: string }) => p.text === '野菜').children.every((c: { done: boolean }) => c.done)).toBe(true);
+    // 子項目をすべて消すと、マークが消える
+    for (const text of ['卵', '豚']) {
+      await longPress(page, `.row.child:has(.text:text-is("${text}")) .text`);
+      await page.getByRole('menuitem', { name: '削除' }).tap();
+    }
+    await expect(fold(page, '肉')).toHaveCount(0);
+    await expect(activeTab(page).locator('.badge')).toHaveText('2');
+  });
+
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：マークと件数を足しても崩れない。つまみは右端にそろう`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 780 });
+    const tab = seedTab('とても長い親の項目の名前とても長い親の項目の名前とても長い親の項目の名前');
+    tab.todo[0].children = Array.from({ length: 128 }, (_, i) => C(`m${i}`, `子${i}`));
+    await seed(page, tab);
+    await expect(fold(page, tab.todo[0].text)).toHaveText('128');
+    const check = () => page.evaluate(() => {
+      const handles = [...document.querySelectorAll('.todo-card .row .handle')].map(h => Math.round(h.getBoundingClientRect().right));
+      const folds = [...document.querySelectorAll('.todo-card .fold')].map(f => f.getBoundingClientRect());
+      return {
+        scroll: document.documentElement.scrollWidth <= window.innerWidth,
+        aligned: new Set(handles).size === 1,
+        inside: folds.every(r => r.right <= window.innerWidth && r.width >= 44 && r.height >= 44),
+      };
+    });
+    expect(await check()).toEqual({ scroll: true, aligned: true, inside: true });
+    await fold(page, '肉').tap();
+    expect(await check()).toEqual({ scroll: true, aligned: true, inside: true });
   });
 });
