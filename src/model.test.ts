@@ -9,6 +9,7 @@ import {
   calendarDays, currentRow, displayTitle, formatElapsed, initialTitles, removeEntry, saveEntry, saveTitle, setDay, setElapsedTitle, timelineRows,
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup,
+  cashMonth, cashOpening, cashPastInfo, cashPastMonths, clearCashPast, formatYen, parseYen, removeCashRecord, saveCashRecord, setCashStart, type CashRecord,
 } from './model';
 import { applyLegacySchedule, legacyCounts, parseLegacySchedule } from './legacyScheduleImport';
 
@@ -96,9 +97,9 @@ const list = (todo: ListItem[], done: ListItem[] = []): ListTab => ({ id: 'l', t
 const ids = (items: ListItem[]) => items.map(p => [p.id, ...p.children.map(c => c.id)].join(','));
 
 describe('初期データ', () => {
-  it('固定タブを「予定一覧・カレンダー・毎日・定期」の順に並べ、カレンダーを開く', () => {
+  it('固定タブを「予定一覧・カレンダー・毎日・定期・現金管理」の順に並べ、カレンダーを開く', () => {
     const data = initialData();
-    expect(data.tabs.map(tabTitle)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期']);
+    expect(data.tabs.map(tabTitle)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理']);
     expect(data.activeId).toBe('calendar');
     expect(data.trash).toEqual([]);
   });
@@ -130,7 +131,7 @@ describe('タブの操作', () => {
     expect(neighborTab(data, -1)?.id).toBe('agenda');
     expect(neighborTab(data, 1)?.id).toBe('daily');
     expect(neighborTab(setActive(data, 'agenda'), -1)).toBeNull();
-    expect(neighborTab(setActive(data, 'recurring'), 1)).toBeNull();
+    expect(neighborTab(setActive(data, 'cash'), 1)).toBeNull();
   });
   it('ないタブは開かない', () => {
     const data = initialData();
@@ -142,7 +143,7 @@ describe('ユーザータブ', () => {
   it('新規作成は末尾に足して開く。初期タイトルは「新しいメモ」「新しいリスト」', () => {
     let data = createUserTab(initialData(), 'memo', 'm');
     data = createUserTab(data, 'list', 'l');
-    expect(data.tabs.map(tabTitle)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '新しいメモ', '新しいリスト']);
+    expect(data.tabs.map(tabTitle)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '新しいメモ', '新しいリスト']);
     expect(data.activeId).toBe('l');
   });
   it('タイトルは改行を空白にして前後の空白を取り、空なら初期タイトルに戻る。固定タブは変えない', () => {
@@ -155,13 +156,13 @@ describe('ユーザータブ', () => {
   });
   it('削除するとゴミ箱へ入り、同じ位置のタブを開く。固定タブは削除できない', () => {
     let data = createUserTab(createUserTab(initialData(), 'memo', 'a'), 'memo', 'b');
-    data = moveTab(data, 5, 0); // b, 予定一覧, カレンダー, 毎日, 定期, a
+    data = moveTab(data, 6, 0); // b, 予定一覧, カレンダー, 毎日, 定期, 現金管理, a
     data = setActive(data, 'b');
     data = deleteTab(data, 'b', 1000);
     expect(data.activeId).toBe('agenda');
     expect(data.trash).toEqual([{ deletedAt: 1000, tab: expect.objectContaining({ id: 'b' }) }]);
     data = deleteTab(setActive(data, 'a'), 'a', 2000);
-    expect(data.activeId).toBe('recurring'); // 末尾を消したら1つ左
+    expect(data.activeId).toBe('cash'); // 末尾を消したら1つ左
     expect(deleteTab(data, 'calendar')).toBe(data);
   });
   it('ゴミ箱から戻すと末尾に戻る。24時間たったものは完全に削除する', () => {
@@ -175,7 +176,7 @@ describe('ユーザータブ', () => {
   });
   it('固定タブも並び替えられる', () => {
     const data = moveTab(initialData(), 0, 3);
-    expect(data.tabs.map(t => t.id)).toEqual(['calendar', 'daily', 'recurring', 'agenda']);
+    expect(data.tabs.map(t => t.id)).toEqual(['calendar', 'daily', 'recurring', 'agenda', 'cash']);
     expect(neighborTab(data, -1)).toBeNull(); // カレンダーが左端になった
   });
   it('検証で、親項目の子の一覧がなければ空にそろえる', () => {
@@ -426,5 +427,76 @@ describe('旧予定アプリからの読み込み（移行用）', () => {
     expect(() => parseLegacySchedule(file(withEntry({ titleId: null })))).toThrow(broken);
     expect(() => parseLegacySchedule(file({ ...legacyData(), titles: 'x' }))).toThrow(broken);
     expect(() => parseLegacySchedule(file({ ...legacyData(), days: { '2030-02-30': { title: 'x', memo: '', entries: [] } } }))).toThrow(broken);
+  });
+});
+
+describe('現金管理', () => {
+  const R = (id: string, date: string, kind: 'out' | 'in', amount: number, memo = ''): CashRecord => ({ id, date, kind, amount, memo });
+  const started = (start = 10000, today = '2026-11-05') => setCashStart(initialData(), start, today);
+  it('初めは空。最初の残高を入れた月が始まりの月。古いデータ（現金管理なし）は空の現金管理として読む', () => {
+    expect(initialData().cash).toEqual({ start: null, startMonth: null, records: [] });
+    const { cash: _c, ...old } = initialData();
+    expect(validateData(old).cash).toEqual({ start: null, startMonth: null, records: [] });
+    expect(started().cash).toEqual({ start: 10000, startMonth: '2026-11', records: [] });
+    // 最初の残高を変えても、始まりの月は変わらない
+    expect(setCashStart(started(), -500, '2026-12-20').cash).toMatchObject({ start: -500, startMonth: '2026-11' });
+    expect(() => validateData({ ...initialData(), cash: { start: null, startMonth: null, records: [R('a', '2026-11-01', 'out', 1)] } })).toThrow();
+    expect(() => validateData({ ...started(), cash: { ...started().cash, records: [R('a', '2026-11-01', 'out', 0)] } })).toThrow();
+  });
+  it('出金・入金で残高を計算する。前月の最後の残高が、今月の月初の残高になる。修正・削除でも計算し直す', () => {
+    let d = started();
+    d = saveCashRecord(d, R('a', '2026-11-03', 'out', 3000, ' 自販機 '), '2026-12-14');
+    d = saveCashRecord(d, R('b', '2026-12-10', 'in', 500), '2026-12-14');
+    d = saveCashRecord(d, R('c', '2026-12-02', 'out', 2354), '2026-12-14');
+    expect(d.cash.records[0].memo).toBe('自販機');
+    expect(cashOpening(d.cash, '2026-12')).toBe(7000);
+    const dec = cashMonth(d.cash, '2026-12');
+    expect(dec.records.map(r => r.id)).toEqual(['c', 'b']); // 古い順
+    expect(dec).toMatchObject({ opening: 7000, closing: 5146, outTotal: 2354 });
+    expect(cashMonth(d.cash, '2026-11')).toMatchObject({ opening: 10000, closing: 7000, outTotal: 3000 });
+    d = saveCashRecord(d, R('a', '2026-11-03', 'out', 4000), '2026-12-14');   // 過去の月の修正
+    expect(cashMonth(d.cash, '2026-12').closing).toBe(4146);
+    d = removeCashRecord(d, 'a');
+    expect(cashMonth(d.cash, '2026-12')).toMatchObject({ opening: 10000, closing: 8146 });
+    d = setCashStart(d, 0, '2026-12-14');
+    expect(cashMonth(d.cash, '2026-12').closing).toBe(-1854);              // マイナスも記録できる
+  });
+  it('未来の日・始まりの月より前・0円は記録できない', () => {
+    const d = started();
+    expect(() => saveCashRecord(d, R('a', '2026-12-15', 'out', 1), '2026-12-14')).toThrow();
+    expect(() => saveCashRecord(d, R('a', '2026-10-31', 'out', 1), '2026-12-14')).toThrow();
+    expect(() => saveCashRecord(d, R('a', '2026-11-01', 'out', 0), '2026-12-14')).toThrow();
+    expect(() => saveCashRecord(initialData(), R('a', '2026-11-01', 'out', 1), '2026-12-14')).toThrow();
+    expect(saveCashRecord(d, R('a', '2026-11-01', 'out', 1), '2026-12-14').cash.records).toHaveLength(1);
+  });
+  it('金額の表示と入力', () => {
+    expect(formatYen(1234)).toBe('1,234円');
+    expect(formatYen(-1234567)).toBe('−1,234,567円');
+    expect(formatYen(0)).toBe('0円');
+    expect(parseYen('１，２３４円')).toBe(1234);
+    expect(parseYen('')).toBeNull();
+    expect(parseYen('-5')).toBeNull();
+    expect(parseYen('-5', true)).toBe(-5);
+    expect(parseYen('1.5')).toBeNull();
+    expect(parseYen('1000000000000')).toBeNull();
+  });
+  it('前月以前の月（新しい順）と、過去のデータの削除（今の残高は変わらない）', () => {
+    let d = setCashStart(initialData(), 10000, '2026-10-20');
+    d = saveCashRecord(d, R('a', '2026-11-03', 'out', 3000), '2026-12-14');
+    d = saveCashRecord(d, R('b', '2026-12-01', 'out', 100), '2026-12-14');
+    expect(cashPastMonths(d.cash, '2026-12-14')).toEqual(['2026-11', '2026-10']);
+    expect(cashPastInfo(d.cash, '2026-12-14')).toEqual({ from: '2026-10', to: '2026-11', count: 1 });
+    const before = cashMonth(d.cash, '2026-12').closing;
+    const c = clearCashPast(d, '2026-12-14');
+    expect(c.cash).toEqual({ start: 7000, startMonth: '2026-12', records: [R('b', '2026-12-01', 'out', 100)] });
+    expect(cashMonth(c.cash, '2026-12').closing).toBe(before);
+    expect(cashPastMonths(c.cash, '2026-12-14')).toEqual([]);
+    expect(cashPastInfo(c.cash, '2026-12-14')).toBeNull();
+    // 年をまたいでも数える
+    expect(cashPastMonths(setCashStart(initialData(), 0, '2025-11-01').cash, '2026-01-10')).toEqual(['2025-12', '2025-11']);
+  });
+  it('バックアップに含まれる', () => {
+    const d = saveCashRecord(started(), R('a', '2026-11-03', 'in', 5, 'x'), '2026-12-14');
+    expect(parseBackup(serializeBackup(d)).cash).toEqual(d.cash);
   });
 });

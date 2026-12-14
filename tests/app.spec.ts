@@ -2,9 +2,9 @@ import { expect, test, type Page } from '@playwright/test';
 import { activeTab, longPress, menuItem, open, savedActive, savedData, swipe, tabNames } from './helpers';
 
 test.describe('タブ列と起動', () => {
-  test('初めての起動：固定タブ4つを初期の順に並べ、カレンダーを開く。右端に ⋮', async ({ page }) => {
+  test('初めての起動：固定タブ5つを初期の順に並べ、カレンダーを開く。右端に ⋮', async ({ page }) => {
     await open(page);
-    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期']);
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理']);
     await expect(activeTab(page)).toHaveText('カレンダー');
     await expect(page.getByRole('button', { name: 'メニュー', exact: true })).toBeVisible();
     // カレンダー・予定一覧ではタイトル行を表示しない。毎日・定期では表示する。
@@ -129,7 +129,7 @@ test.describe('メモタブ', () => {
     await page.keyboard.type('買い物');
     await page.keyboard.press('Enter');
     await expect(page.getByRole('heading', { level: 1, name: '買い物' })).toBeVisible();
-    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '買い物']);
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '買い物']);
     await page.getByRole('textbox', { name: 'メモ' }).fill('牛乳\nパン');
     await expect.poll(async () => (await savedData(page))?.tabs.at(-1)?.text).toBe('牛乳\nパン');
     await page.reload();
@@ -743,12 +743,12 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     const history = page.getByRole('dialog', { name: '更新履歴' });
     // 統合前の2つのアプリの履歴（古い順）と、最後に統合の記録。開いたときは一番下（最新）が見える
     await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14']);
-    await expect(history.locator('.changelog-day li')).toHaveCount(58);
+    await expect(history.locator('.changelog-day li')).toHaveCount(59);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
     await expect(history.locator('.changelog-day li').nth(54)).toHaveText('通信を減らすため、アプリを開いたときの更新の確認をやめ、更新は「最新版に更新」を押したときだけにしました');
-    await expect(history.locator('.changelog-day li').last()).toHaveText('リストで、インデントした項目を折りたためるようにしました');
+    await expect(history.locator('.changelog-day li').last()).toHaveText('財布の現金の出し入れを記録する「現金管理」タブを追加しました');
     await expect(history.locator('.changelog-day li').last()).toBeInViewport();
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
     expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', 'プリセット管理', 'バックアップ', '更新履歴']);
@@ -807,13 +807,13 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     await pick(Buffer.from(json));
     await confirm.getByRole('button', { name: '置き換える' }).click();
     await expect(page.getByRole('status').filter({ hasText: 'インポートしました' })).toBeVisible();
-    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '日記']);
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '日記']);
     await expect(page.locator('.month-navigation h2')).toHaveText('12月'); // 開いていた日別画面は閉じる
     await page.getByRole('button', { name: '2026-12-13 今日 予定あり' }).click();
     await expect(page.getByLabel('日付タイトル')).toHaveValue('旅行');
     await expect.poll(async () => (await savedData(page))?.days['2026-12-13'].title).toBe('旅行');
     await page.reload();
-    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '日記']);
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '日記']);
     await page.getByRole('tab', { name: '日記' }).click();
     await expect(page.locator('.memo-text')).toHaveValue('今日のこと');
   });
@@ -892,7 +892,7 @@ test.describe('旧予定アプリからの読み込み（移行用）', () => {
     await expect(page.getByLabel('日付タイトル')).toHaveValue('移行テスト');
     await expect(page.locator('.day-detail .entry-content')).toHaveText(['07:00テスト起床', '09:00昔の候補']);
     await page.reload();
-    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '日記']);
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '日記']);
     await page.getByRole('tab', { name: '日記' }).click();
     await expect(page.locator('.memo-text')).toHaveValue('今日のこと');
   });
@@ -909,15 +909,15 @@ test.describe('タブの削除・ゴミ箱・並び替え', () => {
     await page.keyboard.type('買い物');
     await page.keyboard.press('Enter');
     await menuItem(page, 'タブの削除');
-    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期']);
-    await expect(activeTab(page)).toHaveText('定期');
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理']);
+    await expect(activeTab(page)).toHaveText('現金管理');
     await menuItem(page, 'ゴミ箱');
     const sheet = page.getByRole('dialog', { name: 'メニュー' });
     await expect(sheet.locator('.trash-name')).toHaveText('買い物');
     await expect(sheet.locator('.trash-meta')).toHaveText(/^リスト・あと23時間59分で完全に削除$/);
     await sheet.getByRole('button', { name: '元に戻す' }).click();
     await expect(sheet.getByText('ゴミ箱は空です')).toBeVisible();
-    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '買い物']);
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '買い物']);
   });
 
   test('タブの並び替えで固定タブも動かせる。スワイプは新しい並び順の隣へ', async ({ page }) => {
@@ -930,8 +930,8 @@ test.describe('タブの削除・ゴミ箱・並び替え', () => {
     await page.mouse.down();
     await page.mouse.move(from.x + from.width / 2, to.y + to.height - 2, { steps: 10 });
     await page.mouse.up();
-    expect(await sheet.locator('.reorder-row .name').allInnerTexts()).toEqual(['カレンダー', '毎日', '予定一覧', '定期']);
-    expect(await tabNames(page)).toEqual(['カレンダー', '毎日', '予定一覧', '定期']);
+    expect(await sheet.locator('.reorder-row .name').allInnerTexts()).toEqual(['カレンダー', '毎日', '予定一覧', '定期', '現金管理']);
+    expect(await tabNames(page)).toEqual(['カレンダー', '毎日', '予定一覧', '定期', '現金管理']);
     await page.goBack();
     await swipe(page, 200); // カレンダーは左端になった
     await expect(activeTab(page)).toHaveText('カレンダー');
@@ -939,7 +939,7 @@ test.describe('タブの削除・ゴミ箱・並び替え', () => {
     await swipe(page, -200);
     await expect(activeTab(page)).toHaveText('予定一覧');
     await page.reload();
-    expect(await tabNames(page)).toEqual(['カレンダー', '毎日', '予定一覧', '定期']);
+    expect(await tabNames(page)).toEqual(['カレンダー', '毎日', '予定一覧', '定期', '現金管理']);
   });
 });
 
@@ -958,7 +958,7 @@ test.describe('画面幅', () => {
       await page.keyboard.type('とても長い項目の文字列とても長い項目の文字列とても長い項目の文字列');
       await page.locator('.blank').tap();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-      for (const name of ['予定一覧', 'カレンダー', '毎日', '定期']) {
+      for (const name of ['予定一覧', 'カレンダー', '毎日', '現金管理', '定期']) {
         await page.getByRole('tab', { name }).click();
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       }
@@ -1378,5 +1378,255 @@ test.describe('リストの折りたたみ', () => {
     expect(await check()).toEqual({ scroll: true, aligned: true, inside: true });
     await fold(page, '肉').tap();
     expect(await check()).toEqual({ scroll: true, aligned: true, inside: true });
+  });
+});
+
+/* ---------- 現金管理タブ ---------- */
+test.describe('現金管理', () => {
+  const at = (date: string) => new Date(`${date}T10:00:00+09:00`);
+  const cashTab = (page: Page) => page.getByRole('tab', { name: '現金管理' });
+  const rows = (page: Page, root = page.locator('.page')) => root.locator('.cash-row').evaluateAll(els => els.map(e => e.getAttribute('aria-label')));
+  const now = (page: Page) => page.locator('.page .cash-last-value');
+  const editor = (page: Page) => page.getByRole('dialog', { name: /出金・入金の記録|記録の修正|記録を削除/ });
+  async function record(page: Page, amount: string, memo = '', opts: { kind?: '出金' | '入金'; date?: string } = {}) {
+    await page.getByRole('button', { name: '出金・入金を記録' }).tap();
+    const card = editor(page);
+    await expect(card.getByLabel('金額', { exact: true })).toBeFocused();
+    if (opts.kind) await card.getByRole('radio', { name: opts.kind }).click();
+    if (opts.date) await card.getByLabel('日付').fill(opts.date);
+    await card.getByLabel('金額', { exact: true }).fill(amount);
+    if (memo) await card.getByLabel('内容').fill(memo);
+    await card.getByRole('button', { name: '決定' }).click();
+    await expect(card).toHaveCount(0);
+  }
+  async function start(page: Page, amount: string) {
+    await page.getByRole('textbox', { name: '最初の残高' }).fill(amount);
+    await page.getByRole('button', { name: '決定' }).click();
+    await expect(page.getByRole('button', { name: '出金・入金を記録' })).toBeVisible();
+  }
+  const savedCash = async (page: Page) => (await savedData(page))?.cash;
+  const color = (page: Page, selector: string) => page.locator(selector).first().evaluate(el => getComputedStyle(el).color);
+  const cssVar = (page: Page, name: string) => page.evaluate(n => { const el = document.createElement('span'); el.style.color = `var(${n})`; document.body.append(el); const c = getComputedStyle(el).color; el.remove(); return c; }, name);
+
+  test('最初の残高を入れると記録できる。出金・入金・修正・削除で残高を計算し直す。色', async ({ page }) => {
+    await page.clock.setFixedTime(at('2026-12-14'));
+    await open(page);
+    await cashTab(page).click();
+    await expect(page.locator('.titlebar h1')).toHaveText('現金管理');
+    await expect(activeTab(page).locator('.badge')).toHaveCount(0);
+    await expect(page.getByText('最初の残高を入力してください')).toBeVisible();
+    await expect(page.getByRole('button', { name: '出金・入金を記録' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '決定' })).toBeDisabled();
+    await start(page, '10000');
+    await expect(page.locator('.page .cash-opening')).toHaveText('12月の月初の残高10,000円');
+    await expect(page.locator('.page .cash-last-label')).toHaveText('現在の残高');
+    await expect(now(page)).toHaveText('10,000円');
+    expect(await savedCash(page)).toEqual({ start: 10000, startMonth: '2026-12', records: [] });
+
+    // 入力カード：日付は今日、種類は出金。0円・空欄・未来の日・始まりの月より前は決定できない
+    await page.getByRole('button', { name: '出金・入金を記録' }).tap();
+    const card = editor(page);
+    await expect(card).toHaveAccessibleName('出金・入金の記録');
+    const date = card.getByLabel('日付'), amount = card.getByLabel('金額', { exact: true }), ok = card.getByRole('button', { name: '決定' });
+    await expect(date).toHaveValue('2026-12-14');
+    await expect(date).toHaveAttribute('min', '2026-12-01');
+    await expect(date).toHaveAttribute('max', '2026-12-14');
+    await expect(amount).toHaveAttribute('inputmode', 'numeric');
+    await expect(card.getByRole('radio', { name: '出金' })).toHaveAttribute('aria-checked', 'true');
+    await expect(ok).toBeDisabled();
+    await amount.fill('0');
+    await expect(ok).toBeDisabled();
+    await amount.fill('2354');
+    await expect(ok).toBeEnabled();
+    await date.fill('2026-12-15');
+    await expect(ok).toBeDisabled();
+    await date.fill('2026-11-30');
+    await expect(ok).toBeDisabled();
+    await date.fill('2026-12-14');
+    await card.getByLabel('内容').fill('自販機');
+    await ok.click();
+    await expect(card).toHaveCount(0);
+    await expect(now(page)).toHaveText('7,646円');
+    await record(page, '500', '拾った', { kind: '入金', date: '2026-12-10' });
+    await record(page, '100'); // 金額だけでも記録できる
+    expect(await rows(page)).toEqual(['12/10　拾った　500円　入金', '12/14　自販機　2,354円　出金', '12/14　100円　出金']); // 古い順
+    await expect(now(page)).toHaveText('8,046円');
+
+    // 色：金額はほかの文字と同じ白。「出金」「入金」だけカレンダーの日曜・土曜の色
+    expect(await color(page, '.cash-kind.out')).toBe(await cssVar(page, '--s-sunday'));
+    expect(await color(page, '.cash-kind.in')).toBe(await cssVar(page, '--s-saturday'));
+    expect(await color(page, '.cash-row .cash-yen')).toBe(await color(page, '.cash-memo'));
+    expect(await color(page, '.cash-row .cash-yen')).toBe(await cssVar(page, '--text'));
+    expect(await color(page, '.cash-last-value')).toBe(await cssVar(page, '--text'));
+
+    // 修正・削除
+    await page.locator('.cash-row').nth(1).tap();
+    await expect(editor(page)).toHaveAccessibleName('記録の修正');
+    await editor(page).getByLabel('金額', { exact: true }).fill('3,000');
+    await editor(page).getByRole('button', { name: '決定' }).click();
+    await expect(now(page)).toHaveText('7,400円');
+    await page.locator('.cash-row').nth(2).tap();
+    await editor(page).getByRole('button', { name: '削除' }).click();
+    await expect(editor(page)).toContainText('この記録を削除しますか？');
+    await editor(page).getByRole('button', { name: '削除' }).click();
+    await expect(editor(page)).toHaveCount(0);
+    expect(await rows(page)).toEqual(['12/10　拾った　500円　入金', '12/14　自販機　3,000円　出金']);
+    await expect(now(page)).toHaveText('7,500円');
+
+    // 最初の残高を変えると計算し直す。マイナスの残高は日曜の色
+    await page.getByRole('button', { name: '現金管理の編集' }).click();
+    const startCard = page.getByRole('dialog', { name: '最初の残高' });
+    await expect(startCard.getByRole('textbox', { name: '最初の残高' })).toHaveValue('10000');
+    await startCard.getByRole('textbox', { name: '最初の残高' }).fill('-1000');
+    await startCard.getByRole('button', { name: '決定' }).click();
+    await expect(startCard).toHaveCount(0);
+    await expect(page.locator('.page .cash-opening')).toHaveText('12月の月初の残高−1,000円');
+    await expect(now(page)).toHaveText('−3,500円');
+    expect(await color(page, '.cash-last-value')).toBe(await cssVar(page, '--s-sunday'));
+    expect(await color(page, '.cash-opening .cash-yen')).toBe(await cssVar(page, '--s-sunday'));
+    const cash = await savedCash(page);
+    expect(cash.start).toBe(-1000);
+    expect(cash.records.map((r: { kind: string; amount: number; memo: string; date: string }) => [r.date, r.kind, r.amount, r.memo]))
+      .toEqual([['2026-12-14', 'out', 3000, '自販機'], ['2026-12-10', 'in', 500, '拾った']]);
+    await page.reload();
+    await expect(now(page)).toHaveText('−3,500円');
+  });
+
+  test('月が変わると前月の最後の残高が月初の残高になる。前月以前の画面で見て直せる。過去のデータを削除しても今の残高は変わらない', async ({ page }) => {
+    await page.clock.setFixedTime(at('2026-10-20'));
+    await open(page);
+    await cashTab(page).click();
+    await start(page, '10000');
+    await page.clock.setFixedTime(at('2026-11-20'));
+    await page.reload();
+    await record(page, '3000', '駐車場');
+    await page.clock.setFixedTime(at('2026-12-14'));
+    await page.reload();
+    await expect(page.locator('.page .cash-opening')).toHaveText('12月の月初の残高7,000円');
+    await expect(page.locator('.page .cash-empty')).toHaveText('12月の記録はありません');
+    await record(page, '100');
+    await expect(now(page)).toHaveText('6,900円');
+
+    await page.getByRole('button', { name: '前月以前' }).click();
+    const past = page.getByRole('dialog', { name: '前月以前' });
+    await expect(past.locator('.cash-month-name')).toHaveText(['2026年11月', '2026年10月']); // 新しい月から
+    await expect(past.locator('.cash-month-row').first()).toContainText('月末の残高 7,000円');
+    await expect(past.locator('.cash-month-row').first()).toContainText('出金の合計 3,000円');
+    await expect(past.locator('.cash-month-row').nth(1)).toContainText('月末の残高 10,000円');
+    await past.locator('.cash-month-row').first().click();
+    const month = page.getByRole('dialog', { name: '2026年11月' });
+    await expect(month.locator('.cash-opening')).toHaveText('11月の月初の残高10,000円');
+    expect(await rows(page, month)).toEqual(['11/20　駐車場　3,000円　出金']);
+    await expect(month.locator('.cash-last-label')).toHaveText('11月の月末の残高');
+    await expect(month.locator('.cash-last-value')).toHaveText('7,000円');
+    // 過去の記録を直すと、今月の残高も変わる。過去の月の日付も選べる
+    await month.locator('.cash-row').tap();
+    await expect(editor(page).getByLabel('日付')).toHaveAttribute('min', '2026-10-01');
+    await editor(page).getByLabel('金額', { exact: true }).fill('4000');
+    await editor(page).getByRole('button', { name: '決定' }).click();
+    await expect(month.locator('.cash-last-value')).toHaveText('6,000円');
+    await page.goBack();
+    await expect(month).toHaveCount(0);
+    await expect(past.locator('.cash-month-row').first()).toContainText('月末の残高 6,000円');
+    // 過去のデータを削除（キャンセルでは何も変わらない）
+    await past.getByRole('button', { name: '過去のデータを削除' }).click();
+    const confirm = page.getByRole('dialog', { name: '過去のデータを削除' });
+    await expect(confirm).toContainText('10月〜11月の記録（1件）を削除します。今の残高は変わりません。元に戻せません。');
+    await confirm.getByRole('button', { name: 'キャンセル' }).click();
+    await expect(past.locator('.cash-month-row')).toHaveCount(2);
+    await past.getByRole('button', { name: '過去のデータを削除' }).click();
+    await confirm.getByRole('button', { name: '削除' }).click();
+    await expect(confirm).toHaveCount(0);
+    await expect(past.getByText('前月以前の記録はありません')).toBeVisible();
+    await expect(past.getByRole('button', { name: '過去のデータを削除' })).toBeDisabled();
+    await page.goBack();
+    await expect(page.locator('.page .cash-opening')).toHaveText('12月の月初の残高6,000円');
+    await expect(now(page)).toHaveText('5,900円');
+    const cash = await savedCash(page);
+    expect(cash).toMatchObject({ start: 6000, startMonth: '2026-12' });
+    expect(cash.records.map((r: { date: string }) => r.date)).toEqual(['2026-12-14']);
+  });
+
+  test('バックアップに含まれる。現金管理のない古いバックアップは、空の現金管理として読み込む', async ({ page }) => {
+    await page.clock.setFixedTime(at('2026-12-14'));
+    await open(page);
+    await cashTab(page).click();
+    await start(page, '5000');
+    await record(page, '1200', 'ランチ');
+    await menuItem(page, 'バックアップ');
+    const sheet = page.getByRole('dialog', { name: 'メニュー' });
+    const [download] = await Promise.all([page.waitForEvent('download'), sheet.getByRole('button', { name: 'エクスポート' }).click()]);
+    const json = await new Promise<string>((resolve, reject) => {
+      download.createReadStream().then(stream => { let s = ''; stream.setEncoding('utf8'); stream.on('data', c => s += c); stream.on('end', () => resolve(s)); stream.on('error', reject); }, reject);
+    });
+    const saved = JSON.parse(json);
+    expect(saved.data.cash).toMatchObject({ start: 5000, startMonth: '2026-12', records: [{ date: '2026-12-14', kind: 'out', amount: 1200, memo: 'ランチ' }] });
+    const pick = async (data: unknown) => {
+      await menuItem(page, 'バックアップ');
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), sheet.getByRole('button', { name: 'インポート' }).click()]);
+      await chooser.setFiles({ name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) });
+      await page.getByRole('dialog', { name: 'データを置き換えますか？' }).getByRole('button', { name: '置き換える' }).click();
+      await expect(page.getByRole('status').filter({ hasText: 'インポートしました' })).toBeVisible();
+    };
+    // 古いバックアップ（現金管理のタブもデータもない）
+    const { cash: _cash, ...old } = saved.data;
+    await pick({ ...saved, data: { ...old, tabs: old.tabs.filter((t: { id: string }) => t.id !== 'cash'), activeId: 'daily' } });
+    expect(await tabNames(page)).toContain('現金管理');
+    await cashTab(page).click();
+    await expect(page.getByText('最初の残高を入力してください')).toBeVisible();
+    expect(await savedCash(page)).toEqual({ start: null, startMonth: null, records: [] });
+    await pick(saved);
+    await cashTab(page).click();
+    await expect(now(page)).toHaveText('3,800円');
+  });
+
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：開いたときは一番下が見え、＋ボタンと重ならない。長い内容や大きな金額でも崩れない`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 700 });
+    await page.clock.setFixedTime(at('2026-12-14'));
+    await open(page);
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await expect.poll(() => savedActive(page)).toBe('daily');
+    const data = await savedData(page);
+    data.cash = {
+      start: -999999999999, startMonth: '2026-11',
+      records: Array.from({ length: 30 }, (_, i) => ({ id: `r${i}`, date: `2026-12-${String(1 + (i % 14)).padStart(2, '0')}`, kind: i % 3 ? 'out' : 'in',
+        amount: i === 0 ? 999999999999 : 1000 + i, memo: i % 2 ? 'とても長い内容の文字列とても長い内容の文字列とても長い内容の文字列' : 'Averyveryverylongwordwithoutanyspaces' })),
+    };
+    data.activeId = 'cash';
+    await page.evaluate(async value => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('techo-v1', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+      await new Promise<void>((resolve, reject) => { const tx = db.transaction('app', 'readwrite'); tx.objectStore('app').put(value, 'data'); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); });
+      db.close();
+    }, data);
+    await page.reload();
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await cashTab(page).click();
+    await expect(now(page)).toBeVisible();
+    await page.waitForFunction(() => document.getAnimations().length === 0); // タブ切り替えの動きが終わるまで待つ
+    const check = () => page.evaluate(() => {
+      const r = (s: string) => document.querySelector(s)!.getBoundingClientRect();
+      const fab = r('.fab'), last = r('.page .cash-last'), btn = r('.cash-past-btn');
+      const hit = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+      return {
+        scroll: document.documentElement.scrollWidth <= window.innerWidth && window.innerWidth === window.visualViewport!.width,
+        bottom: Math.abs(window.scrollY + window.innerHeight - document.documentElement.scrollHeight) <= 2 && window.scrollY > 0,
+        visible: last.top >= 0 && btn.bottom <= window.innerHeight,
+        overlap: hit(fab, last) || hit(fab, btn),
+        rows: [...document.querySelectorAll('.cash-row')].every(e => e.getBoundingClientRect().right <= window.innerWidth),
+      };
+    });
+    expect(await check()).toEqual({ scroll: true, bottom: true, visible: true, overlap: false, rows: true });
+    await expect(page.locator('.page .cash-row').first()).toHaveAttribute('aria-label', /999,999,999,999円/);
+    // 前月以前の画面・入力カードも崩れない
+    await page.getByRole('button', { name: '前月以前' }).click();
+    const past = page.getByRole('dialog', { name: '前月以前' });
+    await expect(past.locator('.cash-month-row')).toHaveCount(1);
+    await expect(page.locator('.screen.show')).toHaveCount(1);
+    await page.waitForTimeout(400); // 横から出てくる動きが終わるのを待つ
+    expect(await page.evaluate(() => [...document.querySelectorAll('.screen *')].every(e => e.getBoundingClientRect().right <= window.innerWidth + 0.5))).toBe(true);
+    await page.goBack();
+    expect(await check()).toEqual({ scroll: true, bottom: true, visible: true, overlap: false, rows: true });
+    await page.getByRole('button', { name: '出金・入金を記録' }).tap();
+    expect(await page.evaluate(() => [...document.querySelectorAll('dialog *')].every(e => e.getBoundingClientRect().right <= window.innerWidth + 0.5))).toBe(true);
   });
 });

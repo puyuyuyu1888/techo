@@ -2,15 +2,16 @@
 export const DATA_VERSION = 1;
 
 // 固定タブ（削除・タイトル変更はできない）。今後増えたら FIXED_TABS の末尾に追加する。
-export type FixedTabType = 'calendar' | 'agenda' | 'daily' | 'recurring';
+export type FixedTabType = 'calendar' | 'agenda' | 'daily' | 'recurring' | 'cash';
 export const FIXED_TABS: readonly { type: FixedTabType; title: string }[] = [
   { type: 'calendar', title: 'カレンダー' },
   { type: 'agenda', title: '予定一覧' },
   { type: 'daily', title: '毎日' },
   { type: 'recurring', title: '定期' },
+  { type: 'cash', title: '現金管理' },
 ];
 // 初めて起動したときの並び順と、開くタブ。
-export const INITIAL_ORDER: readonly FixedTabType[] = ['agenda', 'calendar', 'daily', 'recurring'];
+export const INITIAL_ORDER: readonly FixedTabType[] = ['agenda', 'calendar', 'daily', 'recurring', 'cash'];
 export const INITIAL_ACTIVE: FixedTabType = 'calendar';
 
 // リストの項目は2階層まで（親項目と、その下の子項目）。
@@ -33,6 +34,12 @@ export type Daily = { items: DailyItem[]; checks: Record<string, string[]> };
 export type RuleEntry = { from: string; months: number[]; week: number; dow: number };
 export type Rule = { id: string; name: string; history: RuleEntry[] };
 export type Recurring = { rules: Rule[]; checks: Record<string, true> };
+// 現金管理タブ。start は最初の残高（円・未入力なら null）、startMonth は始まりの月（YYYY-MM）。
+// 記録の date は YYYY-MM-DD、amount は1円以上の整数。残高は保存せず、最初の残高と記録から計算する。
+export type CashKind = 'out' | 'in';
+export type CashRecord = { id: string; date: string; kind: CashKind; amount: number; memo: string };
+export type Cash = { start: number | null; startMonth: string | null; records: CashRecord[] };
+export const emptyCash = (): Cash => ({ start: null, startMonth: null, records: [] });
 
 // 予定（予定アプリと同じ形。日別画面のメモ欄は使わないので持たない）。
 // 自由入力タイトルと選択タイトル（titles の ID）は別々に持つ。経過時間の値は保存せず、時刻から計算する。
@@ -53,6 +60,7 @@ export type Data = {
   titles: TitleOption[];       // 予定のタイトル候補（並び順・削除済みの印を含む）
   days: Record<string, Day>;   // 日付（YYYY-MM-DD）ごとの予定
   presets: Preset[];           // 予定のプリセット
+  cash: Cash;                  // 現金管理
 };
 
 const FIXED_TYPES = new Set<string>(FIXED_TABS.map(t => t.type));
@@ -66,7 +74,7 @@ export function tabTitle(tab: Tab): string {
 export function initialData(): Data {
   return {
     version: DATA_VERSION, tabs: INITIAL_ORDER.map(type => ({ id: type, type })), activeId: INITIAL_ACTIVE, trash: [],
-    daily: { items: [], checks: {} }, recurring: { rules: [], checks: {} }, titles: initialTitles(), days: {}, presets: [],
+    daily: { items: [], checks: {} }, recurring: { rules: [], checks: {} }, titles: initialTitles(), days: {}, presets: [], cash: emptyCash(),
   };
 }
 /** 予定のタイトル候補の初期値（予定アプリと同じ）。 */
@@ -128,6 +136,16 @@ function validPresets(x: unknown): x is Preset[] {
   return Array.isArray(x) && x.every(p => isObject(p) && isString(p.id) && isString(p.name) && Array.isArray(p.entries) && p.entries.every(e => isObject(e) && validEntryFields(e)));
 }
 
+export const CASH_MAX = 999_999_999_999; // 金額・残高の入力の上限（12けた）
+const isMonthKey = (x: unknown): x is string => isString(x) && /^\d{4}-(0[1-9]|1[0-2])$/.test(x);
+function validCash(x: unknown): x is Cash {
+  if (!isObject(x) || !Array.isArray(x.records)) return false;
+  const started = x.start !== null || x.startMonth !== null;
+  if (started ? !(Number.isSafeInteger(x.start) && isMonthKey(x.startMonth)) : x.records.length > 0) return false;
+  return x.records.every(r => isObject(r) && isString(r.id) && isDateKey(r.date) && (r.kind === 'out' || r.kind === 'in') &&
+    Number.isSafeInteger(r.amount) && (r.amount as number) >= 1 && isString(r.memo));
+}
+
 /** 親項目の子の一覧がなければ空の一覧にそろえる。 */
 function normalizeTab<T extends Tab>(tab: T): T {
   if (tab.type !== 'list') return tab;
@@ -145,7 +163,7 @@ export function validateData(value: unknown): Data {
     !value.trash.every(e => isObject(e) && typeof e.deletedAt === 'number' && validUserTab(e.tab)) ||
     (value.daily !== undefined && !validDaily(value.daily)) || (value.recurring !== undefined && !validRecurring(value.recurring)) ||
     (value.titles !== undefined && !validTitles(value.titles)) || (value.days !== undefined && !validDays(value.days)) ||
-    (value.presets !== undefined && !validPresets(value.presets))) {
+    (value.presets !== undefined && !validPresets(value.presets)) || (value.cash !== undefined && !validCash(value.cash))) {
     throw new Error('保存データの形式が正しくありません。');
   }
   // 毎日・定期のデータがない（段階2までに保存した）データは、空の毎日・定期で始める。
@@ -155,6 +173,7 @@ export function validateData(value: unknown): Data {
   const titles = value.titles as TitleOption[] | undefined ?? initialTitles();
   const days = value.days as Record<string, Day> | undefined ?? {};
   const presets = value.presets as Preset[] | undefined ?? []; // プリセットがない（段階4までの）データは0件
+  const cash = value.cash as Cash | undefined ?? emptyCash();     // 現金管理がないデータ（古いバックアップなど）は空の現金管理
   const seen = new Set<string>();
   const tabs: Tab[] = [];
   for (const tab of value.tabs as Tab[]) {
@@ -165,7 +184,7 @@ export function validateData(value: unknown): Data {
   for (const { type } of FIXED_TABS) if (!seen.has(type)) tabs.push({ id: type, type });
   const activeId = tabs.some(t => t.id === value.activeId) ? value.activeId : INITIAL_ACTIVE;
   const trash = (value.trash as TrashEntry[]).filter(e => !seen.has(e.tab.id)).map(e => ({ deletedAt: e.deletedAt, tab: normalizeTab(e.tab) }));
-  return { version: DATA_VERSION, tabs, activeId, trash, daily, recurring, titles, days, presets };
+  return { version: DATA_VERSION, tabs, activeId, trash, daily, recurring, titles, days, presets, cash };
 }
 
 /* ---------- 操作 ---------- */
@@ -829,4 +848,75 @@ export function currentRow(k: string, entries: readonly Entry[], now: Date): str
   if (exact) return `time:${exact.id}`;
   const start = sorted.find((e, i) => sorted[i + 1] && absoluteTime(e) < cur && cur < absoluteTime(sorted[i + 1]));
   return start ? `elapsed:${start.id}` : undefined;
+}
+
+/* ---------- 現金管理 ---------- */
+export const monthKeyOf = (date: string) => date.slice(0, 7);
+export function shiftMonth(month: string, delta: number): string {
+  const [y, m] = month.split('-').map(Number), n = y * 12 + (m - 1) + delta;
+  return `${Math.floor(n / 12)}-${String(n % 12 + 1).padStart(2, '0')}`;
+}
+/** 「1,234円」「−1,234円」。 */
+export function formatYen(n: number): string {
+  return `${n < 0 ? '−' : ''}${String(Math.abs(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}円`;
+}
+/** 金額の入力を読む（全角数字・カンマ・「円」も受け付ける）。読めなければ null。 */
+export function parseYen(text: string, allowMinus = false): number | null {
+  const t = text.replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/[,，\s円]/g, '').replace(/^[−－ー]/, '-');
+  if (!(allowMinus ? /^-?\d+$/ : /^\d+$/).test(t)) return null;
+  const n = Number(t);
+  return Math.abs(n) <= CASH_MAX ? n : null;
+}
+const signed = (r: CashRecord) => r.kind === 'in' ? r.amount : -r.amount;
+/** 日付の古い順（同じ日は記録した順）。 */
+export const sortedCash = (records: readonly CashRecord[]) => records.map((r, i) => ({ r, i })).sort((a, b) => a.r.date < b.r.date ? -1 : a.r.date > b.r.date ? 1 : a.i - b.i).map(x => x.r);
+/** その月の月初の残高（前月の最後の残高をそのまま引き継ぐ）。 */
+export function cashOpening(cash: Cash, month: string): number {
+  const from = `${month}-01`;
+  return (cash.start ?? 0) + cash.records.reduce((sum, r) => r.date < from ? sum + signed(r) : sum, 0);
+}
+export type CashMonth = { month: string; opening: number; closing: number; outTotal: number; records: CashRecord[] };
+export function cashMonth(cash: Cash, month: string): CashMonth {
+  const records = sortedCash(cash.records.filter(r => monthKeyOf(r.date) === month)), opening = cashOpening(cash, month);
+  return { month, opening, records, closing: records.reduce((sum, r) => sum + signed(r), opening), outTotal: records.reduce((sum, r) => r.kind === 'out' ? sum + r.amount : sum, 0) };
+}
+/** 前月以前の月（始まりの月から前月まで。新しい月から順）。 */
+export function cashPastMonths(cash: Cash, today: string): string[] {
+  if (!cash.startMonth) return [];
+  const months: string[] = [];
+  for (let m = shiftMonth(monthKeyOf(today), -1); m >= cash.startMonth; m = shiftMonth(m, -1)) months.push(m);
+  return months;
+}
+/** 最初の残高を入れる（初めてのときは、今月を始まりの月にする）。変えると、それ以降の残高はすべて計算し直しになる。 */
+export function setCashStart(data: Data, start: number, today: string): Data {
+  if (!Number.isSafeInteger(start) || Math.abs(start) > CASH_MAX) throw new Error('金額を正しく入力してください。');
+  return { ...data, cash: { ...data.cash, start, startMonth: data.cash.startMonth ?? monthKeyOf(today) } };
+}
+/** 記録できる最初の日（始まりの月の1日）。 */
+export const cashFirstDay = (cash: Cash) => cash.startMonth ? `${cash.startMonth}-01` : null;
+/** 記録を追加・修正する（同じ ID があれば置き換える）。 */
+export function saveCashRecord(data: Data, record: CashRecord, today: string): Data {
+  const first = cashFirstDay(data.cash);
+  if (!first) throw new Error('先に最初の残高を入力してください。');
+  if (!isDateKey(record.date) || record.date < first || record.date > today) throw new Error('日付は、始まりの月の1日から今日までの日を選んでください。');
+  if (!Number.isSafeInteger(record.amount) || record.amount < 1 || record.amount > CASH_MAX) throw new Error('金額は1円以上で入力してください。');
+  const rec = { ...record, memo: record.memo.trim() };
+  const exists = data.cash.records.some(r => r.id === rec.id);
+  return { ...data, cash: { ...data.cash, records: exists ? data.cash.records.map(r => r.id === rec.id ? rec : r) : [...data.cash.records, rec] } };
+}
+export function removeCashRecord(data: Data, id: string): Data {
+  return { ...data, cash: { ...data.cash, records: data.cash.records.filter(r => r.id !== id) } };
+}
+/** 「過去のデータを削除」で消える範囲（前月以前の月がなければ null）。 */
+export function cashPastInfo(cash: Cash, today: string): { from: string; to: string; count: number } | null {
+  const months = cashPastMonths(cash, today);
+  if (!months.length) return null;
+  const first = `${monthKeyOf(today)}-01`;
+  return { from: months.at(-1)!, to: months[0], count: cash.records.filter(r => r.date < first).length };
+}
+/** 今月より前の記録をすべて消し、今月の月初の残高を新しい最初の残高、今月を始まりの月にする（今の残高は変わらない）。 */
+export function clearCashPast(data: Data, today: string): Data {
+  const month = monthKeyOf(today), first = `${month}-01`;
+  if (!data.cash.startMonth || data.cash.startMonth >= month) return data;
+  return { ...data, cash: { start: cashOpening(data.cash, month), startMonth: month, records: data.cash.records.filter(r => r.date >= first) } };
 }
