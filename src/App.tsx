@@ -955,11 +955,12 @@ function Timeline({ entries, titles, active, preview, onEdit, onElapsedDraft, on
 /**
  * 日別画面。左右スワイプで日付を移る（左で翌日、右で前日）。戻る操作で開いたときの画面に戻る。
  * 「今日の予定」タブ（from が 'today'）では、← を出さず、左右スワイプはタブの移動（この画面では受け取らない）にする。
+ * ヘッダーの右端：今日以外の日を表示しているときは「今日」、「今日の予定」タブでは「翌日 ›」も出す。
  */
-function DayView({ data, date, today, from, preview, db, imageVersion, weather, update, flush, onBack, onMove, onAddTime, onEditTime, onImageCount }: {
+function DayView({ data, date, today, from, preview, db, imageVersion, weather, update, flush, onBack, onMove, onToday, onAddTime, onEditTime, onImageCount }: {
   data: Data; date: string; today: string; from: SchedTab | 'today'; preview: boolean; db: AppDatabase | null; imageVersion: number; weather: Weather | null;
   update: (fn: (d: Data) => Data, immediate?: boolean) => void; flush: () => void;
-  onBack: () => void; onMove: (delta: number) => void; onAddTime: () => void; onEditTime: (id: string) => void; onImageCount?: (n: number) => void;
+  onBack: () => void; onMove: (delta: number) => void; onToday: () => void; onAddTime: () => void; onEditTime: (id: string) => void; onImageCount?: (n: number) => void;
 }) {
   const daySwipe = !preview && from !== 'today';
   const ref = useRef<HTMLElement>(null), slide = useRef<'' | 'next' | 'prev'>('');
@@ -1010,6 +1011,12 @@ function DayView({ data, date, today, from, preview, db, imageVersion, weather, 
         <span className={`date-weekday ${weekdayClass(date)}`}>{DOW[dowOfKey(date)]}曜日{date === today ? ' ・ 今日' : ''}</span>
       </div>
       <DayWeather date={date} today={today} weather={weather} />
+      {(date !== today || from === 'today') && <div className="day-jumps">
+        {date !== today && <button type="button" className="day-jump" tabIndex={preview ? -1 : undefined}
+          onClick={preview ? undefined : () => { blurActive(); slide.current = date > today ? 'prev' : 'next'; onToday(); }}><span>今日</span></button>}
+        {from === 'today' && <button type="button" className="day-jump" aria-label="翌日" tabIndex={preview ? -1 : undefined}
+          onClick={preview ? undefined : () => { blurActive(); slide.current = 'next'; onMove(1); }}><span>翌日 ›</span></button>}
+      </div>}
     </header>
     <div className="day-meta">
       <DayTitle key={date} initial={day.title} readOnly={preview} onChange={title => update(x => setDay(x, date, { title }), false)} onFlush={flush} />
@@ -1582,6 +1589,9 @@ const CHANGELOG: readonly ChangelogDay[] = [
     'アプリのアイコンを、白い背景のデザインに変えました',
     'アプリの色を紫にそろえ、赤い色も1色にまとめました',
     '日別画面に、今日から3日先までの天気と降水確率を表示するようにしました',
+    '「今日の予定」で、「翌日 ›」を押して翌日以降の予定も見られるようにしました',
+    '日別画面に、今日の表示にすぐ戻れる「今日」ボタンを付けました',
+    '天気の表示を、日付のすぐ横に移しました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -1820,6 +1830,9 @@ type ViewContext = {
   agendaPos: { current: ListPosition | null };
   openDay: (from: SchedTab, k: string) => void;
   moveDay: (from: SchedTab, delta: number) => void;
+  todayTabDay: string;
+  /** 「今日の予定」タブの表示日を delta 日進める（0 なら今日に戻す）。 */
+  moveTodayTab: (delta: number) => void;
   openEntry: (date: string, id: string | null) => void;
   setTodayImages: (has: boolean) => void;
   weather: Weather | null;
@@ -1845,15 +1858,15 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
     body = <CashView cash={ctx.data.cash} today={ctx.today} preview={preview} scrollKey={ctx.cashScroll} onStart={ctx.saveCashStart}
       onAdd={() => ctx.openCash(null)} onEdit={r => ctx.openCash(r)} onPast={ctx.openCashPast} />;
   } else if (tab.type === 'today') {
-    // 今日の日別画面（カレンダー・予定一覧から開く日別画面と同じデータ）
-    const day = ctx.today;
+    // 今日の日別画面（カレンダー・予定一覧から開く日別画面と同じデータ）。「翌日 ›」で翌日以降も表示できる（隣のタブとして見せるときは今日）
+    const day = preview ? ctx.today : ctx.todayTabDay;
     body = <DayView data={ctx.data} date={day} today={ctx.today} from="today" preview={preview} db={ctx.db} imageVersion={ctx.imageVersion} weather={ctx.weather} update={ctx.updateData} flush={ctx.flush}
-      onBack={() => {}} onMove={() => {}} onAddTime={() => ctx.openEntry(day, null)} onEditTime={id => ctx.openEntry(day, id)} onImageCount={n => ctx.setTodayImages(n > 0)} />;
+      onBack={() => {}} onMove={delta => ctx.moveTodayTab(delta)} onToday={() => ctx.moveTodayTab(0)} onAddTime={() => ctx.openEntry(day, null)} onEditTime={id => ctx.openEntry(day, id)} onImageCount={n => ctx.setTodayImages(n > 0)} />;
   } else if (tab.type === 'calendar' || tab.type === 'agenda') {
     const from = tab.type, day = ctx.dayOpen[from];
     body = day
       ? <DayView data={ctx.data} date={day} today={ctx.today} from={from} preview={preview} db={ctx.db} imageVersion={ctx.imageVersion} weather={ctx.weather} update={ctx.updateData} flush={ctx.flush}
-        onBack={requestBack} onMove={delta => ctx.moveDay(from, delta)} onAddTime={() => ctx.openEntry(day, null)} onEditTime={id => ctx.openEntry(day, id)} onImageCount={n => ctx.setTodayImages(n > 0)} />
+        onBack={requestBack} onMove={delta => ctx.moveDay(from, delta)} onToday={() => ctx.openDay(from, ctx.today)} onAddTime={() => ctx.openEntry(day, null)} onEditTime={id => ctx.openEntry(day, id)} onImageCount={n => ctx.setTodayImages(n > 0)} />
       : from === 'calendar'
         // 隣のタブとして見せるときは、切り替えたときと同じ今月を表示する
         ? <CalendarView data={ctx.data} today={ctx.today} month={preview ? monthOf(ctx.today) : ctx.calMonth} preview={preview} onMonth={ctx.setCalMonth} onOpen={k => ctx.openDay(from, k)} />
@@ -2009,6 +2022,8 @@ export default function App() {
   const [dayOpen, setDayOpen] = useState<Record<SchedTab, string | null>>({ calendar: null, agenda: null });
   // 今日に画像があるか（「今日の予定」タブの表示・非表示のため。画像の中身は読まず、枚数だけを数える）
   const [todayImages, setTodayImages] = useState(false);
+  // 「今日の予定」タブで表示している日（null は今日。保存しない。今日より前の日にはならない）
+  const [todayShown, setTodayShown] = useState<string | null>(null);
   const [weather, setWeather] = useState<Weather | null>(null);
   const dayOpenRef = useRef(dayOpen);
   dayOpenRef.current = dayOpen;
@@ -2194,9 +2209,12 @@ export default function App() {
     if (id === current.activeId) {
       // 日別画面を開いているタブをもう一度タップすると、戻るボタンと同じく元の画面に戻る
       if ((id === 'calendar' || id === 'agenda') && dayOpenRef.current[id] && hasLayers()) requestBack();
+      // 「今日の予定」タブをもう一度タップすると、今日の表示に戻る
+      if (id === 'today') { blurActive(); setTodayShown(null); window.scrollTo(0, 0); }
       return;
     }
     blurActive(); // 入力中の内容を確定・保存し、キーボードを閉じる
+    setTodayShown(null); // 「今日の予定」タブは、ほかのタブから戻ってきたら今日の表示にする
     // カレンダーは毎回今月、予定一覧は毎回今日の位置から（日別画面を開いたままのタブは日別画面のまま）
     if (id === 'calendar' && !dayOpenRef.current.calendar) setCalMonth(monthOf(todayKey()));
     if (id === 'agenda' && !dayOpenRef.current.agenda) agendaPos.current = null;
@@ -2329,7 +2347,8 @@ export default function App() {
   const activeTab = data?.tabs.find(t => t.id === data.activeId);
   const activeSched = activeTab?.type === 'calendar' || activeTab?.type === 'agenda' ? activeTab.type : null;
   const schedDay = activeSched ? dayOpen[activeSched] : null;           // カレンダー・予定一覧から開いた日別画面
-  const activeDay = activeTab?.type === 'today' ? today : schedDay;     // 表示している日別画面（「今日の予定」タブを含む）
+  const todayTabDay = todayShown && todayShown > today ? todayShown : today; // 「今日の予定」タブで表示している日
+  const activeDay = activeTab?.type === 'today' ? todayTabDay : schedDay;     // 表示している日別画面（「今日の予定」タブを含む）
   const flush = () => { void saver.flush().catch(() => {}); };
   /** 日別画面を閉じて元の画面に戻る（カレンダーなら最後に表示していた日の月、予定一覧なら元のスクロール位置）。 */
   const closeDay = () => {
@@ -2342,7 +2361,10 @@ export default function App() {
     setDayOpen(cur => ({ ...cur, [from]: null }));
     window.scrollTo(0, 0);
   };
-  useBackLayer(!!schedDay, closeDay); // 「今日の予定」タブでは、戻る操作で何もしない（ほかのタブと同じ）
+  useBackLayer(!!schedDay, closeDay);
+  // 「今日の予定」タブ：今日以外を表示しているときは、戻る操作で今日の表示に戻す（今日を表示しているときは何もしない）
+  // （タブ切り替えのスワイプは止めない）
+  useBackLayer(activeTab?.type === 'today' && todayTabDay !== today, () => { blurActive(); setTodayShown(null); window.scrollTo(0, 0); }, true);
   /** 予定を変えて、保存に成功するまで待つ（失敗したら元に戻して、カード内にエラーを出す）。 */
   const commitNow = async (next: Data) => {
     const prev = dataRef.current!;
@@ -2361,6 +2383,8 @@ export default function App() {
     agendaPos,
     openDay: (from, k) => { blurActive(); setDayOpen(cur => ({ ...cur, [from]: k })); window.scrollTo(0, 0); },
     moveDay: (from, delta) => setDayOpen(cur => cur[from] ? { ...cur, [from]: shiftDay(cur[from]!, delta) } : cur),
+    todayTabDay,
+    moveTodayTab: delta => { setTodayShown(delta === 0 ? null : shiftDay(todayTabDay, delta)); window.scrollTo(0, 0); },
     setTodayImages,
     weather,
     openEntry: (date, id) => {

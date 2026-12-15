@@ -3,7 +3,8 @@
 // 何も開いていないときは何もしない（アプリを閉じない）。
 import { useEffect, useRef } from 'react';
 
-type Layer = { id: number; onBack: () => void };
+// soft の層は、戻る操作では閉じるが、「何か開いている」には数えない（タブ切り替えのスワイプなどを止めない）
+type Layer = { id: number; onBack: () => void; soft: boolean };
 const layers: Layer[] = [];
 let nextId = 1;
 // 履歴の移動（history.go）は少し後で実行されるため、移動中に積んだり取り除いたりした分はためておき、
@@ -17,7 +18,7 @@ const listeners = new Set<() => void>();
 const notify = () => listeners.forEach(listener => listener());
 
 /** 何か開いているか（開いている間はタブ切り替えのスワイプをしない）。 */
-export const hasLayers = () => layers.length > 0;
+export const hasLayers = () => layers.some(layer => !layer.soft);
 export function onLayersChange(listener: () => void): () => void { listeners.add(listener); return () => listeners.delete(listener); }
 
 // 戻る操作でアプリを閉じないよう、履歴を常に1つ積んでおく。
@@ -44,9 +45,9 @@ function sync(): void {
   for (; owedPush > 0; owedPush--) history.pushState({ techo: 'layer' }, '');
 }
 
-function open(onBack: () => void): number {
+function open(onBack: () => void, soft: boolean): number {
   const id = nextId++;
-  layers.push({ id, onBack });
+  layers.push({ id, onBack, soft });
   owedPush++;
   sync();
   notify();
@@ -85,14 +86,15 @@ function discard(id: number): void {
 /**
  * open が true の間、層を1つ積む。戻る操作で onBack が呼ばれる（呼ばれたら open を false にすること）。
  * open が別の理由で false になったときは、積んだ層を履歴から取り除く。
+ * soft が true の層は、開いている間もタブ切り替えのスワイプなどを止めない。
  */
-export function useBackLayer(open_: boolean, onBack: () => void): void {
+export function useBackLayer(open_: boolean, onBack: () => void, soft = false): void {
   const handler = useRef(onBack);
   handler.current = onBack;
   useEffect(() => {
     if (!open_) return;
     let popped = false;
-    const id = open(() => { popped = true; handler.current(); });
+    const id = open(() => { popped = true; handler.current(); }, soft);
     return () => { if (!popped) discard(id); };
   }, [open_]);
 }

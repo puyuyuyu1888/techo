@@ -665,14 +665,18 @@ textarea.text {
 .day-detail { flex: 1 0 auto; padding: 0 20px calc(30px + env(safe-area-inset-bottom)); touch-action: pan-y; }
 .day-head { display: flex; align-items: center; gap: 12px; min-height: 76px; padding: 14px 0; border-bottom: 1px solid var(--s-line); }
 .back-button { margin-left: -10px; }
-.header-title { flex: 1; min-width: 0; }
+.header-title { flex: none; }
 .header-title h1 { font-size: 21px; font-weight: 650; letter-spacing: .035em; }
-/* 天気（日別画面のヘッダーの右端）：マークと降水確率。日付の文字より少し小さい */
+/* 天気（日別画面のヘッダーの日付のすぐ右）：マークと降水確率。日付の文字より少し小さい */
 .day-weather { flex: none; display: flex; align-items: center; gap: 4px; color: var(--s-muted); }
 .day-weather svg { flex: none; }
 .weather-sunny { color: var(--weather-sun); }
 .weather-rain { color: var(--s-saturday); }
 .day-weather .weather-pop { color: var(--s-text); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+/* 「今日」「翌日 ›」：ヘッダーの右端。控えめな灰色の文字に小さな枠。押せる範囲は高さ 44px */
+.day-jumps { display: flex; align-items: center; gap: 2px; margin-left: auto; margin-right: -6px; }
+.sch .day-jump { flex: none; padding: 0 3px; border: 0; background: transparent; color: var(--s-muted); font-size: 12px; white-space: nowrap; }
+.day-jump > span { display: block; padding: 4px 9px; border: 1px solid var(--s-line); border-radius: 14px; line-height: 1.4; }
 .date-weekday { display: block; margin-top: 4px; font-size: 12px; color: var(--s-muted); letter-spacing: .04em; }
 .day-meta { display: flex; align-items: center; gap: 8px; padding: 25px 0 23px; border-bottom: 1px solid var(--s-line); }
 .day-title { flex: 1; min-width: 0; width: 0; border: 0; background: transparent; border-radius: 0; font-size: 22px !important; font-weight: 550; padding: 0; line-height: 1.5; }
@@ -779,6 +783,9 @@ textarea.text {
   .screen-body.manager, .screen-body.preset-detail { padding-left: 14px; padding-right: 14px; }
   .day-detail { padding-left: 14px; padding-right: 14px; }
   .header-title h1 { font-size: 19px; }
+  .day-head { gap: 8px; }
+  .day-weather .weather-pop { font-size: 14px; }
+  .day-jump > span { padding: 4px 7px; }
   .calendar { padding-left: 8px; padding-right: 8px; }
   .calendar-day { height: 62px; }
   .modal > section { padding: 14px; }
