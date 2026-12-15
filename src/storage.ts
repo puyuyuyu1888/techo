@@ -197,3 +197,23 @@ export function requestPersistence(): void {
   if (!storage?.persist) return;
   storage.persisted().then(persisted => { if (!persisted) return storage.persist(); }).catch(() => {});
 }
+
+/*
+ * 天気予報の記録（最後に取得した予報と取得した日時）。予定データ 'data' とは別のキーに保存するので、
+ * バックアップ（エクスポート・インポート）には含まれない。localStorage のときは 'techo-v1:weather'。
+ */
+const WEATHER_KEY = 'weather';
+let memoryWeather: unknown;
+export async function loadWeather(db: AppDatabase): Promise<unknown> {
+  if (db.mode === 'memory') return memoryWeather;
+  if (db.mode === 'local') {
+    const saved = db.storage.getItem(`${STORAGE_NAME}:${WEATHER_KEY}`);
+    return saved === null ? undefined : JSON.parse(saved);
+  }
+  return transaction(db.db, 'readonly', store => store.get(WEATHER_KEY));
+}
+export async function saveWeather(db: AppDatabase, value: unknown): Promise<void> {
+  if (db.mode === 'memory') { memoryWeather = value; return; }
+  if (db.mode === 'local') { db.storage.setItem(`${STORAGE_NAME}:${WEATHER_KEY}`, JSON.stringify(value)); return; }
+  await transaction(db.db, 'readwrite', store => store.put(value, WEATHER_KEY));
+}

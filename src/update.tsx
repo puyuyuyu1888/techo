@@ -1,5 +1,5 @@
 // 版の表示と「最新版に更新」。更新は、このボタンを押したときだけ行う（spec.md 第17章）。
-// ページからはネットワークに通信しない（CSP の connect-src 'none'）。新しい版の確認とダウンロードは Service Worker に頼む。
+// ページからは公開場所に通信しない（CSP の connect-src は天気予報の https://api.open-meteo.com だけ）。新しい版の確認とダウンロードは Service Worker に頼む。
 import { useEffect, useRef, useState } from 'react';
 
 /** 版（ビルドした日時）。ビルド時に HTML の meta に埋め込む。開発中の画面などでは空。 */
@@ -71,7 +71,9 @@ export function UpdateFooter({ version, active, onSave, onResult }: { version: s
     if (run.current === id) { markUpdating(); window.location.reload(); }
   };
   return <div className="update-footer">
-    <div className="update-info"><span className="update-version">版 {shortVersion(version)}</span></div>
+    <div className="update-info"><span className="update-version">版 {shortVersion(version)}</span>
+      {/* 天気予報のデータの出どころ（Open-Meteo のライセンス CC BY 4.0）。リンクにはしない */}
+      <span className="weather-credit">天気データ：Open-Meteo.com（CC BY 4.0）</span></div>
     <button type="button" className="update-button" disabled={checking} onClick={() => void update()}>{checking ? '確認中…' : '最新版に更新'}</button>
   </div>;
 }

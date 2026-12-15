@@ -1,4 +1,17 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, test as base, type Page, type Route } from '@playwright/test';
+
+/* ---------- 天気予報：テストでは本物のサービス（Open-Meteo）を呼ばず、作り物の応答を返す ---------- */
+export const WEATHER_API = 'https://api.open-meteo.com/**';
+export type Forecast = { daily: { time: string[]; weather_code: number[]; precipitation_probability_max: (number | null)[] } };
+export const forecast = (days: [string, number, number | null][]): Forecast =>
+  ({ daily: { time: days.map(d => d[0]), weather_code: days.map(d => d[1]), precipitation_probability_max: days.map(d => d[2]) } });
+export const fulfillForecast = (route: Route, body: Forecast) =>
+  route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify(body) });
+/** すべてのテストで、天気予報の通信には空の予報を返す（各テストで page.route を足すと、そちらが優先される）。 */
+export const test = base.extend({
+  context: async ({ context }, use) => { await context.route(WEATHER_API, route => fulfillForecast(route, forecast([]))); await use(context); },
+  page: async ({ page }, use) => { await page.route(WEATHER_API, route => fulfillForecast(route, forecast([]))); await use(page); },
+});
 
 export async function open(page: Page) {
   await page.goto('./');

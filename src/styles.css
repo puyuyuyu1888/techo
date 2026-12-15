@@ -35,6 +35,7 @@
   --s-line: #333333;
   --s-border: #666666;
   --s-saturday: #7fb4d6;
+  --weather-sun: #ffd54f;          /* 天気のマーク（晴れ）の明るい黄色 */
   --s-shadow: #00000080;
   --s-backdrop: #000000b3;
 }
@@ -606,6 +607,7 @@ textarea.text {
 }
 .update-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding-top: 8px; }
 .update-version { font-size: 12px; color: var(--text-sub); white-space: nowrap; }
+.weather-credit { font-size: 11px; color: var(--text-sub); }
 .update-button {
   flex: none;
   height: 36px;
@@ -665,6 +667,12 @@ textarea.text {
 .back-button { margin-left: -10px; }
 .header-title { flex: 1; min-width: 0; }
 .header-title h1 { font-size: 21px; font-weight: 650; letter-spacing: .035em; }
+/* 天気（日別画面のヘッダーの右端）：マークと降水確率。日付の文字より少し小さい */
+.day-weather { flex: none; display: flex; align-items: center; gap: 4px; color: var(--s-muted); }
+.day-weather svg { flex: none; }
+.weather-sunny { color: var(--weather-sun); }
+.weather-rain { color: var(--s-saturday); }
+.day-weather .weather-pop { color: var(--s-text); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .date-weekday { display: block; margin-top: 4px; font-size: 12px; color: var(--s-muted); letter-spacing: .04em; }
 .day-meta { display: flex; align-items: center; gap: 8px; padding: 25px 0 23px; border-bottom: 1px solid var(--s-line); }
 .day-title { flex: 1; min-width: 0; width: 0; border: 0; background: transparent; border-radius: 0; font-size: 22px !important; font-weight: 550; padding: 0; line-height: 1.5; }

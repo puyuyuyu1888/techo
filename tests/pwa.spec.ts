@@ -1,7 +1,7 @@
-import { expect, test, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
+import { expect, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { activeTab, open, savedActive } from './helpers';
+import { activeTab, open, savedActive, test } from './helpers';
 
 async function controlled(page: import('@playwright/test').Page) {
   await page.evaluate(() => navigator.serviceWorker.ready);

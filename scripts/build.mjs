@@ -32,9 +32,10 @@ const now = new Date();
 const appVersion = `${new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo', dateStyle: 'short', timeStyle: 'medium' }).format(now).replaceAll('-', '.')}.${String(now.getMilliseconds()).padStart(3, '0')}`;
 if (!/^\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/.test(appVersion)) throw new Error(`版の形式が不正です：${appVersion}`);
 
-// 外部への通信はしない（connect-src 'none'）。同じ公開場所の manifest・Service Worker・アイコンだけ読み込む。
+// 外部への通信は、天気予報の取得（Open-Meteo）だけを許可する（connect-src https://api.open-meteo.com だけ）。
+// それ以外は同じ公開場所の manifest・Service Worker・アイコンだけ読み込む。
 // 新しい版の確認とダウンロードは、ページではなく Service Worker の中で、同じ公開場所のファイルだけを読む。
-const csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: 'self'; font-src 'none'; connect-src 'none'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'";
+const csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: 'self'; font-src 'none'; connect-src https://api.open-meteo.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'";
 const html = `<!doctype html>
 <html lang="ja">
 <head>

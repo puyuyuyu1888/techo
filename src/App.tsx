@@ -16,7 +16,8 @@ import {
   cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, type Cash, type CashKind, type CashMonth, type CashRecord,
 } from './model';
 import { applyLegacySchedule, legacyCounts, parseLegacySchedule, type LegacySchedule } from './legacyScheduleImport'; // 移行用（一時的）
-import { addImage, cleanupOldImages, countImages, deleteImage, listImages, loadData, openAppDatabase, persistData, requestPersistence, setImageOrder, setImageTitle, type AppDatabase } from './storage';
+import { addImage, cleanupOldImages, countImages, deleteImage, listImages, loadData, loadWeather, openAppDatabase, persistData, requestPersistence, saveWeather, setImageOrder, setImageTitle, type AppDatabase } from './storage';
+import { fetchWeather, validWeather, WEATHER_DAYS_AHEAD, WEATHER_NAME, weatherKind, weatherStale, type Weather, type WeatherDay, type WeatherKind } from './weather';
 import { Autosave } from './autosave';
 import { hasLayers, requestBack, startBackHandling, useBackLayer } from './backstack';
 import { appVersion, UpdateFooter, versionNotice, type UpdateTone } from './update';
@@ -63,6 +64,29 @@ const ICON = {
 type IconName = keyof typeof ICON;
 function Icon({ name, size = 24 }: { name: IconName; size?: number }) {
   return <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true"><path fill="currentColor" d={ICON[name]} /></svg>;
+}
+
+/* ---------- 天気のマーク（日別画面のヘッダーの右端。外部のアイコンは使わず、ここで描く） ---------- */
+const CLOUD = 'M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z';
+const SMALL_CLOUD = 'translate(2.4 -1.4) scale(.8)'; // 雨・雷のときは、雲を少し小さくして上に寄せる
+function WeatherMark({ kind }: { kind: WeatherKind }) {
+  return <svg viewBox="0 0 24 24" width={20} height={20} aria-hidden="true" fill="currentColor">
+    {kind === 'sunny' && <><circle cx="12" cy="12" r="4.6" /><path d="M11 1.5h2v3h-2zm0 18h2v3h-2zM1.5 11h3v2h-3zm18 0h3v2h-3zM4.22 5.64l1.42-1.42 2.12 2.12-1.42 1.42zm12.02 12.02 1.42-1.42 2.12 2.12-1.42 1.42zM4.22 18.36l2.12-2.12 1.42 1.42-2.12 2.12zM16.24 6.34l2.12-2.12 1.42 1.42-2.12 2.12z" /></>}
+    {kind === 'cloudy' && <path d={CLOUD} />}
+    {kind === 'rain' && <><path d={CLOUD} transform={SMALL_CLOUD} /><path d="M8 17.5 6.8 21.2M12.4 17.5l-1.2 3.7M16.8 17.5l-1.2 3.7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></>}
+    {kind === 'snow' && <path d="M22 11h-4.17l3.24-3.24-1.41-1.42L15 11h-2V9l4.66-4.66-1.42-1.41L13 6.17V2h-2v4.17L7.76 2.93 6.34 4.34 11 9v2H9L4.34 6.34 2.93 7.76 6.17 11H2v2h4.17l-3.24 3.24 1.41 1.42L9 13h2v2l-4.66 4.66 1.42 1.41L11 17.83V22h2v-4.17l3.24 3.24 1.42-1.41L13 15v-2h2l4.66 4.66 1.41-1.42L17.83 13H22z" />}
+    {kind === 'thunder' && <><path d={CLOUD} transform={SMALL_CLOUD} /><path d="M12.8 15.2 9.4 20.4h2.5l-1 3.6 4.4-5.8h-2.6l1.2-3z" /></>}
+  </svg>;
+}
+/** その日の天気（マーク1つと降水確率）。今日〜3日先で、予報が保存されている日だけ出す。タップしても何も起きない。 */
+function DayWeather({ date, today, weather }: { date: string; today: string; weather: Weather | null }) {
+  const day: WeatherDay | undefined = date >= today && date <= shiftDay(today, WEATHER_DAYS_AHEAD) ? weather?.days[date] : undefined;
+  const kind = day ? weatherKind(day.code) : null;
+  if (!day || !kind) return null;
+  const label = day.rain === null ? WEATHER_NAME[kind] : `${WEATHER_NAME[kind]}　降水確率${day.rain}%`;
+  return <div className={`day-weather weather-${kind}`} role="img" aria-label={label}>
+    <WeatherMark kind={kind} />{day.rain !== null && <span className="weather-pop">{day.rain}%</span>}
+  </div>;
 }
 
 const errorText = (error: unknown) => (error as DOMException)?.name === 'QuotaExceededError' ? '保存容量が不足しています。入力内容は保持しています。' : '保存できませんでした。入力内容は保持しています。';
@@ -932,8 +956,8 @@ function Timeline({ entries, titles, active, preview, onEdit, onElapsedDraft, on
  * 日別画面。左右スワイプで日付を移る（左で翌日、右で前日）。戻る操作で開いたときの画面に戻る。
  * 「今日の予定」タブ（from が 'today'）では、← を出さず、左右スワイプはタブの移動（この画面では受け取らない）にする。
  */
-function DayView({ data, date, today, from, preview, db, imageVersion, update, flush, onBack, onMove, onAddTime, onEditTime, onImageCount }: {
-  data: Data; date: string; today: string; from: SchedTab | 'today'; preview: boolean; db: AppDatabase | null; imageVersion: number;
+function DayView({ data, date, today, from, preview, db, imageVersion, weather, update, flush, onBack, onMove, onAddTime, onEditTime, onImageCount }: {
+  data: Data; date: string; today: string; from: SchedTab | 'today'; preview: boolean; db: AppDatabase | null; imageVersion: number; weather: Weather | null;
   update: (fn: (d: Data) => Data, immediate?: boolean) => void; flush: () => void;
   onBack: () => void; onMove: (delta: number) => void; onAddTime: () => void; onEditTime: (id: string) => void; onImageCount?: (n: number) => void;
 }) {
@@ -985,6 +1009,7 @@ function DayView({ data, date, today, from, preview, db, imageVersion, update, f
         <h1>{m}月{d}日</h1>
         <span className={`date-weekday ${weekdayClass(date)}`}>{DOW[dowOfKey(date)]}曜日{date === today ? ' ・ 今日' : ''}</span>
       </div>
+      <DayWeather date={date} today={today} weather={weather} />
     </header>
     <div className="day-meta">
       <DayTitle key={date} initial={day.title} readOnly={preview} onChange={title => update(x => setDay(x, date, { title }), false)} onFlush={flush} />
@@ -1556,6 +1581,7 @@ const CHANGELOG: readonly ChangelogDay[] = [
   { date: '2026.12.15', items: [
     'アプリのアイコンを、白い背景のデザインに変えました',
     'アプリの色を紫にそろえ、赤い色も1色にまとめました',
+    '日別画面に、今日から3日先までの天気と降水確率を表示するようにしました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -1796,6 +1822,7 @@ type ViewContext = {
   moveDay: (from: SchedTab, delta: number) => void;
   openEntry: (date: string, id: string | null) => void;
   setTodayImages: (has: boolean) => void;
+  weather: Weather | null;
   db: AppDatabase | null;
   imageVersion: number;
 };
@@ -1820,12 +1847,12 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
   } else if (tab.type === 'today') {
     // 今日の日別画面（カレンダー・予定一覧から開く日別画面と同じデータ）
     const day = ctx.today;
-    body = <DayView data={ctx.data} date={day} today={ctx.today} from="today" preview={preview} db={ctx.db} imageVersion={ctx.imageVersion} update={ctx.updateData} flush={ctx.flush}
+    body = <DayView data={ctx.data} date={day} today={ctx.today} from="today" preview={preview} db={ctx.db} imageVersion={ctx.imageVersion} weather={ctx.weather} update={ctx.updateData} flush={ctx.flush}
       onBack={() => {}} onMove={() => {}} onAddTime={() => ctx.openEntry(day, null)} onEditTime={id => ctx.openEntry(day, id)} onImageCount={n => ctx.setTodayImages(n > 0)} />;
   } else if (tab.type === 'calendar' || tab.type === 'agenda') {
     const from = tab.type, day = ctx.dayOpen[from];
     body = day
-      ? <DayView data={ctx.data} date={day} today={ctx.today} from={from} preview={preview} db={ctx.db} imageVersion={ctx.imageVersion} update={ctx.updateData} flush={ctx.flush}
+      ? <DayView data={ctx.data} date={day} today={ctx.today} from={from} preview={preview} db={ctx.db} imageVersion={ctx.imageVersion} weather={ctx.weather} update={ctx.updateData} flush={ctx.flush}
         onBack={requestBack} onMove={delta => ctx.moveDay(from, delta)} onAddTime={() => ctx.openEntry(day, null)} onEditTime={id => ctx.openEntry(day, id)} onImageCount={n => ctx.setTodayImages(n > 0)} />
       : from === 'calendar'
         // 隣のタブとして見せるときは、切り替えたときと同じ今月を表示する
@@ -1982,6 +2009,7 @@ export default function App() {
   const [dayOpen, setDayOpen] = useState<Record<SchedTab, string | null>>({ calendar: null, agenda: null });
   // 今日に画像があるか（「今日の予定」タブの表示・非表示のため。画像の中身は読まず、枚数だけを数える）
   const [todayImages, setTodayImages] = useState(false);
+  const [weather, setWeather] = useState<Weather | null>(null);
   const dayOpenRef = useRef(dayOpen);
   dayOpenRef.current = dayOpen;
   const [calMonth, setCalMonth] = useState<Month>(() => monthOf(todayKey()));
@@ -2076,6 +2104,39 @@ export default function App() {
     if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(run, { timeout: 3000 });
     else window.setTimeout(run, 500);
   }, [data]);
+
+  // 天気予報：開いたとき（画面の表示の後）と、アプリに戻ってきたときに、前回の取得から3時間以上たっていれば裏で取得する。
+  // 失敗したら何も表示せず、前回の予報を使い続ける（その場では繰り返さず、次に開いたとき・戻ってきたときにもう一度試す）。
+  // 予報の記録の保存に失敗しても知らせない（予定データではなく、次に取得し直せばよいため）。
+  const weatherRef = useRef<{ started: boolean; loaded: boolean; busy: boolean; value: Weather | null }>({ started: false, loaded: false, busy: false, value: null });
+  const refreshWeather = useCallback(() => {
+    const state = weatherRef.current, target = db.current;
+    if (!state.loaded || state.busy || !target || !weatherStale(state.value)) return;
+    state.busy = true;
+    fetchWeather().then(next => {
+      state.value = next;
+      setWeather(next);
+      return saveWeather(target, next).catch(() => {});
+    }, () => {}).finally(() => { state.busy = false; });
+  }, []);
+  useEffect(() => {
+    if (!data || !db.current || weatherRef.current.started) return;
+    weatherRef.current.started = true;
+    const target = db.current;
+    loadWeather(target).catch(() => undefined).then(raw => {
+      const saved = validWeather(raw);
+      weatherRef.current.value = saved;
+      weatherRef.current.loaded = true;
+      if (saved) setWeather(saved);
+      if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(refreshWeather, { timeout: 2000 });
+      else window.setTimeout(refreshWeather, 300);
+    });
+  }, [data, refreshWeather]);
+  useEffect(() => {
+    const visible = () => { if (document.visibilityState === 'visible') refreshWeather(); };
+    document.addEventListener('visibilitychange', visible);
+    return () => document.removeEventListener('visibilitychange', visible);
+  }, [refreshWeather]);
 
   // 今日の画像の有無を数え直す（開いたとき・日付が変わったとき・画像を追加したときなど）
   const loadedData = !!data;
@@ -2301,6 +2362,7 @@ export default function App() {
     openDay: (from, k) => { blurActive(); setDayOpen(cur => ({ ...cur, [from]: k })); window.scrollTo(0, 0); },
     moveDay: (from, delta) => setDayOpen(cur => cur[from] ? { ...cur, [from]: shiftDay(cur[from]!, delta) } : cur),
     setTodayImages,
+    weather,
     openEntry: (date, id) => {
       flush();
       const entry = id ? dataRef.current?.days[date]?.entries.find(e => e.id === id) : { id: createId(), time: '', nextDay: false, freeTitle: '', titleId: null, elapsedTitle: '' };
