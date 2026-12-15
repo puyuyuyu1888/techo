@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import {
   addItem, canIndent, clearDone, commitItem, createId, createUserTab, deleteItem, deleteTab, doneCount, findItem, indentItem, insertAfter,
   isUserTab, dayHasSchedule, moveChild, moveParent, moveTab, neighborTab, outdentItem, pendingCount, purgeTrash, renameTab, restoreTab, setActive, setItemText,
-  tabTitle, toggleItem, updateUserTab, TRASH_TTL, TYPE_LABEL, appendPasted, parsePastedList, type PastedItem,
+  tabTitle, toggleItem, updateUserTab, TRASH_TTL, TYPE_LABEL, appendPasted, parsePastedList, type PastedItem, REMOVED_TTL, removedItems, restoreItem,
   ALL_MONTHS, DOW, MONTH_PRESETS, WEEK_LABEL, allOccurrences, changeRule, cleanText, commitDailyItem, curRule, dailyDoneCount, dailyFirstDay,
   dailyItemsOn, dailyPendingCount, dateLabel, daysBefore, deleteDailyItem, deleteRule, isDailyChecked, moveDailyItem, moveRule, newDailyItem,
   newRule, occKey, occurrencesOf, recDueCount, ruleText, sameSet, setDailyCheck, setDailyName, setRuleName, finishRule, todayKey, toggleOccurrence,
@@ -1628,6 +1628,7 @@ const CHANGELOG: readonly ChangelogDay[] = [
     '駅の出発・到着などの組み合わせで、経過時間のタイトルが自動で入るようにしました',
     '予定一覧を開いたとき、3日前から表示するようにしました（今日は上から4段目）',
     'ボタンの名前を「今月に戻る」「今日に戻る」に変え、「今日に戻る」の色を「今月に戻る」にそろえました',
+    'リストで削除した項目を、24時間は「削除済みを表示」から見たり元に戻したりできるようにしました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -2008,6 +2009,29 @@ function remainText(ms: number): string {
   return hh > 0 ? `あと${hh}時間${mm}分で完全に削除` : `あと${mm}分で完全に削除`;
 }
 
+/** リストの「削除済み」の一覧（全画面）。削除した日時の新しい順。見るだけで、「元に戻す」だけができる（親を戻すと子も一緒）。 */
+function RemovedView({ tab, onRestore, onBack }: { tab: ListTab; onRestore: (id: string) => void; onBack: () => void }) {
+  const now = Date.now(), list = removedItems(tab);
+  const state = (done: boolean) => done ? '実行済み' : '未完了';
+  return <Screen title="削除済み" onBack={onBack}>
+    <div className="screen-body removed-list">
+      {list.length === 0 ? <p className="sheet-empty">削除済みの項目はありません</p> : list.map(r => <div key={r.item.id} className="removed-entry">
+        <div className="trash-row removed-row">
+          <div className="trash-info">
+            <div className="trash-name removed-text">{r.item.text}</div>
+            <div className="trash-meta">{state(r.item.done)}・{remainText(r.deletedAt + REMOVED_TTL - now)}</div>
+          </div>
+          <button type="button" className="pill-btn" aria-label={`${r.item.text}を元に戻す`} onClick={() => onRestore(r.item.id)}>元に戻す</button>
+        </div>
+        {r.item.children.map(c => <div key={c.id} className="removed-child">
+          <div className="trash-name removed-text">{c.text}</div>
+          <div className="trash-meta">{state(c.done)}</div>
+        </div>)}
+      </div>)}
+    </div>
+  </Screen>;
+}
+
 function TrashView({ trash, onRestore }: { trash: TrashEntry[]; onRestore: (id: string) => void }) {
   const now = Date.now();
   const list = [...trash].sort((a, b) => b.deletedAt - a.deletedAt);
@@ -2087,6 +2111,7 @@ export default function App() {
   const setToast = useCallback((text: string, tone: UpdateTone = 'ok') => setToastState(text ? { text, tone } : null), []);
   // 更新履歴の画面、バックアップ（インポートの確認と、読めなかったときの知らせ）
   const [changelogOpen, setChangelogOpen] = useState(false);
+  const [removedOpen, setRemovedOpen] = useState<string | null>(null); // 「削除済み」の一覧を開いているリストタブの ID
   const [importing, setImporting] = useState<Data | null>(null);
   const [info, setInfo] = useState<{ title: string; message: string } | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
@@ -2259,7 +2284,7 @@ export default function App() {
     const latest = dataRef.current!;
     const order = latest.tabs.map(t => t.id);
     const dir = order.indexOf(id) > order.indexOf(latest.activeId) ? 1 : -1;
-    update(setActive(latest, id));
+    update(setActive(purgeTrash(latest), id)); // 24時間たったゴミ箱のタブ・リストの削除済みの項目も消す
     window.scrollTo(0, 0);
     const page = pageRef.current;
     if (animate && page?.animate && !reducedMotion()) {
@@ -2483,7 +2508,7 @@ export default function App() {
   const showTrash = () => { update(purgeTrash(dataRef.current!)); setMenuView('trash'); };
 
   // 全画面の画面を開いている間は、タブ（⋮ 以外）とメニューの一部の項目を押せない
-  const screenOpen = dailyEditor || recEditor || !!titlesOpen || presetsOpen || !!presetView || changelogOpen || cashPastOpen;
+  const screenOpen = dailyEditor || recEditor || !!titlesOpen || presetsOpen || !!presetView || changelogOpen || cashPastOpen || !!removedOpen;
   const dayScreen = !!activeDay && !screenOpen; // 日別画面を表示しているとき（AI確認用コピー・全削除・プリセットの作成と読み込み）
   const currentPreset = presetView ? data?.presets.find(p => p.id === presetView.id) : undefined;
   const openTitles = (kind: TitleListKey) => { closeMenu(); setTitlesOpen(kind); };
@@ -2559,7 +2584,7 @@ export default function App() {
     setData(restored); setStorageError('');
     // 開いている画面をすべて閉じて、最初から表示する
     setImporting(null); setLegacy(null); setEntryEditor(null); setPresetEditor(null); setPresetView(null); setPresetsOpen(false); setTitlesOpen(null); setElapsedEditor(null);
-    setDailyEditor(false); setRecEditor(false); setRuleDetail(null); setChangelogOpen(false); setPresetDialog(null); setClearing(null);
+    setDailyEditor(false); setRecEditor(false); setRuleDetail(null); setChangelogOpen(false); setRemovedOpen(null); setPresetDialog(null); setClearing(null);
     setDayOpen({ calendar: null, agenda: null }); setCalMonth(monthOf(todayKey())); agendaPos.current = null;
     setTitleEdit(null); setDoneOpen(new Set()); setOpenParents(new Set()); setRecScroll(n => n + 1); setImageVersion(v => v + 1);
     setCashEditor(null); setCashStartOpen(false); setCashPastOpen(false); setCashClearing(false); setPaste(null);
@@ -2580,9 +2605,10 @@ export default function App() {
     } else if (menuView === 'trash') {
       sheet = <><div className="sheet-title">ゴミ箱</div><TrashView trash={data.trash} onRestore={id => update(restoreTab(dataRef.current!, id))} /></>;
     } else if (menuView === 'list' && activeTab?.type === 'list') {
-      // リストの編集ボタンの選択肢（今は1つ。後で増やせる）
+      // リストの編集ボタンの選択肢
       sheet = <><div className="sheet-title">{tabTitle(activeTab)}</div><div className="sheet-scroll">
         <SheetItem icon="paste" label="貼り付けて追加" onClick={() => void startPaste(activeTab.id)} />
+        <SheetItem icon="trash" label="削除済みを表示" onClick={() => { closeMenu(); update(purgeTrash(dataRef.current!)); setRemovedOpen(activeTab.id); }} />
       </div></>;
     } else if (menuView === 'backup') {
       sheet = <><div className="sheet-title">バックアップ</div><div className="sheet-scroll">
@@ -2689,6 +2715,13 @@ export default function App() {
       ? <PasteConfirm items={paste.items} onCancel={() => setPaste(null)} onAdd={() => addPasted(paste.tabId, paste.items!)} />
       : <PasteInput onCancel={() => setPaste(null)} onNext={items => setPaste({ tabId: paste.tabId, items })} />)}
     {changelogOpen && <Changelog onBack={() => setChangelogOpen(false)} />}
+    {(() => {
+      const tab = removedOpen ? data?.tabs.find(t => t.id === removedOpen) : undefined;
+      return tab?.type === 'list' && <RemovedView tab={tab} onBack={() => setRemovedOpen(null)} onRestore={id => {
+        update(updateUserTab<ListTab>(dataRef.current!, tab.id, t => restoreItem(t, id)));
+        setToast('元に戻しました');
+      }} />;
+    })()}
     {data && cashPastOpen && <CashPast cash={data.cash} today={today} onEdit={r => ctx.openCash(r)} onClear={() => setCashClearing(true)} onBack={() => setCashPastOpen(false)} />}
     {data && cashEditor && <CashEditor key={cashEditor.record.id} state={cashEditor} cash={data.cash} today={today} onCancel={() => setCashEditor(null)}
       onSave={async record => {

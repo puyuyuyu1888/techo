@@ -5,6 +5,7 @@ import {
   FIXED_TABS, TRASH_TTL, addItem, canIndent, clearDone, commitItem, createUserTab, deleteItem, deleteTab, indentItem, initialData, insertAfter,
   moveChild, moveParent, moveTab, neighborTab, outdentItem, pendingCount, purgeTrash, renameTab, restoreTab, setActive, setItemText, tabTitle,
   toggleItem, validateData, type Data, type ListItem, type ListTab,
+  REMOVED_TTL, removedItems, restoreItem, purgeRemovedItems, doneCount,
   allOccurrences, changeRule, commitDailyItem, dailyItemsOn, dailyPendingCount, dateLabel, deleteDailyItem, deleteRule, finishRule,
   isDailyChecked, moveDailyItem, newDailyItem, newRule, nthWeekday, occurrencesOf, recDueCount, ruleText, setDailyCheck, setDailyName,
   setRuleName, toggleOccurrence,
@@ -661,5 +662,78 @@ describe('経過時間タイトル（自由入力・選択・自動入力）', (
     expect(fillElapsedTitles(d, '2026-12-14', '2026-12-15')).toBe(d);               // 過去の日
     expect(fillElapsedTitles(filled, '2026-12-14', '2026-12-14')).toBe(filled);     // 変わるものがなければそのまま
     expect(fillElapsedTitles(d, '2026-12-20', '2026-12-14')).toBe(d);               // 予定のない日
+  });
+});
+
+describe('リストの削除済みの項目（24時間残して元に戻せる）', () => {
+  const C = (id: string, done = false) => ({ id, text: id.toUpperCase(), done });
+  const P = (id: string, children: ReturnType<typeof C>[] = [], done = false): ListItem => ({ id, text: id.toUpperCase(), done, children });
+  const tab = (): ListTab => ({ id: 'l', type: 'list', title: 'L', todo: [P('a', [C('a1'), C('a2', true)]), P('b'), P('c')], done: [P('d', [C('d1', true)], true), P('e', [], true)] });
+  const T0 = 1_000_000;
+  it('削除：親は子と一緒に、子だけなら元の親の ID を付けて、削除した日時とチェックの状態を残す。件数には数えない', () => {
+    let t = deleteItem(tab(), 'a', T0);
+    expect(t.todo.map(p => p.id)).toEqual(['b', 'c']);
+    expect(t.removed).toEqual([{ item: P('a', [C('a1'), C('a2', true)]), deletedAt: T0, parentId: null }]);
+    t = deleteItem(t, 'd1', T0 + 1);
+    expect(t.removed![0]).toEqual({ item: { ...P('d1'), done: true }, deletedAt: T0 + 1, parentId: 'd' });
+    expect(pendingCount(t)).toBe(2);
+    expect(doneCount(t)).toBe(2);
+    // 空のまま確定して消えた項目は、削除済みにしない
+    const empty = commitItem(setItemText(addItem(t, 'z'), 'z', ''), 'z', '');
+    expect(empty.removed).toHaveLength(2);
+    expect(empty.todo.map(p => p.id)).toEqual(['b', 'c']);
+  });
+  it('実行済みの項目を削除する：まとめて削除済み（並び順のまま）', () => {
+    const t = clearDone(deleteItem(tab(), 'b', T0), T0 + 5);
+    expect(t.done).toEqual([]);
+    expect(removedItems(t).map(r => [r.item.id, r.item.done, r.deletedAt])).toEqual([['d', true, T0 + 5], ['e', true, T0 + 5], ['b', false, T0]]);
+  });
+  it('元に戻す：チェックの状態のまま。未完了は未完了の一番下、実行済みは実行済みの一番上。親は子と一緒に', () => {
+    let t = clearDone(deleteItem(tab(), 'a', T0), T0);
+    t = restoreItem(t, 'a');
+    expect(t.todo.map(p => p.id)).toEqual(['b', 'c', 'a']);
+    expect(t.todo[2].children).toEqual([C('a1'), C('a2', true)]);
+    t = restoreItem(restoreItem(t, 'e'), 'd');
+    expect(t.done.map(p => p.id)).toEqual(['d', 'e']);
+    expect(t.done[0]).toEqual(P('d', [C('d1', true)], true));
+    expect(t.removed).toEqual([]);
+    expect(restoreItem(t, 'none')).toBe(t);
+  });
+  it('子だけを戻す：元の親があればその子へ（未完了の子の一番下）。親が削除済み・完全に消えたなら親の項目として戻す', () => {
+    let t = deleteItem(tab(), 'a1', T0);
+    t = restoreItem(t, 'a1');
+    expect(t.todo[0].children.map(c => c.id)).toEqual(['a1', 'a2']);
+    t = deleteItem(t, 'a2', T0);             // 実行済みの子は子の一番下
+    t = restoreItem(t, 'a2');
+    expect(t.todo[0].children.map(c => [c.id, c.done])).toEqual([['a1', false], ['a2', true]]);
+    // 親も削除済み：子は親の項目として、チェックの状態のまま戻す（親は戻さない）
+    t = deleteItem(deleteItem(t, 'a2', T0), 'a', T0 + 1);
+    t = restoreItem(t, 'a2');
+    expect(t.done[0]).toEqual(P('a2', [], true));
+    expect(removedItems(t).map(r => r.item.id)).toEqual(['a']);
+    // 実行済みの親の子に戻すときは、実行済みにする
+    t = deleteItem(tab(), 'd1', T0);
+    t = { ...t, removed: t.removed!.map(r => ({ ...r, item: { ...r.item, done: false } })) };
+    expect(restoreItem(t, 'd1').done[0].children).toEqual([C('d1', true)]);
+  });
+  it('24時間たったものは完全に消す（タブとゴミ箱の中のリスト）', () => {
+    const t = deleteItem(deleteItem(tab(), 'a', T0), 'b', T0 + 1000);
+    expect(purgeRemovedItems(t, T0 + REMOVED_TTL - 1)).toBe(t);
+    expect(removedItems(purgeRemovedItems(t, T0 + REMOVED_TTL)).map(r => r.item.id)).toEqual(['b']);
+    let d = { ...initialData(), tabs: [...initialData().tabs, t] };
+    d = deleteTab(d, 'l', T0 + 2000);
+    const purged = purgeTrash(d, T0 + REMOVED_TTL + 1);
+    expect((purged.trash[0].tab as ListTab).removed!.map(r => r.item.id)).toEqual(['b']);
+    expect(purgeTrash(purged, T0 + REMOVED_TTL + 2)).toBe(purged);
+    // ゴミ箱から戻すと削除済みも戻る（期限はそのまま）
+    expect((restoreTab(purged, 'l').tabs.at(-1) as ListTab).removed![0].deletedAt).toBe(T0 + 1000);
+  });
+  it('保存データ・バックアップ：削除済みの項目を含めて読み込める。削除済みのない以前の形も読める。形が違えば断る', () => {
+    const t = deleteItem(tab(), 'a', T0);
+    const d = { ...initialData(), tabs: [...initialData().tabs, t] };
+    expect(validateData(JSON.parse(JSON.stringify(d)))).toEqual(d);
+    const old = { ...initialData(), tabs: [...initialData().tabs, tab()] };
+    expect(validateData(old).tabs.at(-1)).toEqual(tab());
+    expect(() => validateData({ ...d, tabs: [...initialData().tabs, { ...t, removed: [{ item: P('x'), deletedAt: 'x', parentId: null }] }] })).toThrow();
   });
 });

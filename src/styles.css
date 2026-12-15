@@ -584,6 +584,12 @@ textarea.text {
 .trash-info { flex: 1; min-width: 0; }
 .trash-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trash-meta { margin-top: 2px; font-size: 13px; color: var(--text-sub); }
+/* リストの「削除済み」の一覧：項目の文字は省略せずに折り返す。子は字下げして親の下に出す */
+.removed-list { padding: 4px 0 120px; }
+.removed-entry { border-bottom: 1px solid var(--line); }
+.removed-text { white-space: normal; overflow-wrap: anywhere; }
+.removed-child { padding: 4px 16px 8px 48px; }
+.removed-child:last-child { padding-bottom: 14px; }
 .pill-btn {
   flex: none;
   height: 36px;

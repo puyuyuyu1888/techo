@@ -20,7 +20,10 @@ export type ListChild = { id: string; text: string; done: boolean };
 export type ListItem = ListChild & { children: ListChild[] };
 export type FixedTab = { id: FixedTabType; type: FixedTabType };
 export type MemoTab = { id: string; type: 'memo'; title: string; text: string };
-export type ListTab = { id: string; type: 'list'; title: string; todo: ListItem[]; done: ListItem[] };
+// 削除済みの項目（24時間だけ残し、元に戻せる）。item.done が削除したときのチェックの状態。
+// 親を削除したときは子も item.children に一緒に入る（parentId は null）。子だけを削除したときは parentId が元の親の ID。
+export type RemovedItem = { item: ListItem; deletedAt: number; parentId: string | null };
+export type ListTab = { id: string; type: 'list'; title: string; todo: ListItem[]; done: ListItem[]; removed?: RemovedItem[] };
 export type UserTabType = 'memo' | 'list';
 export type UserTab = MemoTab | ListTab;
 export type Tab = FixedTab | UserTab;
@@ -107,7 +110,9 @@ function validItem(x: unknown, depth: number): boolean {
 function validUserTab(x: unknown): x is UserTab {
   if (!isObject(x) || !isString(x.id) || !isString(x.title) || isFixedType(x.id)) return false;
   if (x.type === 'memo') return isString(x.text);
-  if (x.type === 'list') return Array.isArray(x.todo) && Array.isArray(x.done) && x.todo.every(i => validItem(i, 0)) && x.done.every(i => validItem(i, 0));
+  if (x.type === 'list') return Array.isArray(x.todo) && Array.isArray(x.done) && x.todo.every(i => validItem(i, 0)) && x.done.every(i => validItem(i, 0)) &&
+    (x.removed === undefined || (Array.isArray(x.removed) && x.removed.every(r => isObject(r) && validItem(r.item, 0) && typeof r.deletedAt === 'number' &&
+      Number.isFinite(r.deletedAt) && (r.parentId === null || isString(r.parentId))))); // 削除済みの項目がない（以前の）形も受け付ける
   return false;
 }
 
@@ -160,7 +165,9 @@ function validCash(x: unknown): x is Cash {
 function normalizeTab<T extends Tab>(tab: T): T {
   if (tab.type !== 'list') return tab;
   const fix = (items: ListItem[]) => items.map(p => ({ ...p, children: p.children ?? [] }));
-  return { ...tab, todo: fix(tab.todo), done: fix(tab.done) };
+  const next: ListTab = { ...tab, todo: fix(tab.todo), done: fix(tab.done) };
+  if (tab.removed) next.removed = tab.removed.map(r => ({ ...r, item: fix([r.item])[0] })); // 削除済みがない（以前の）形はそのまま
+  return next as Tab as T;
 }
 
 /**
@@ -273,10 +280,19 @@ export function restoreTab(data: Data, id: string): Data {
   return { ...data, tabs: [...data.tabs, entry.tab], trash: data.trash.filter(e => e !== entry) };
 }
 
-/** 24時間たったゴミ箱のタブを完全に削除する。 */
+/** 24時間たったゴミ箱のタブと、リストの削除済みの項目（ゴミ箱の中のリストも）を完全に削除する。変わらなければ同じものを返す。 */
 export function purgeTrash(data: Data, now = Date.now()): Data {
-  const trash = data.trash.filter(e => now - e.deletedAt < TRASH_TTL);
-  return trash.length === data.trash.length ? data : { ...data, trash };
+  let changed = false;
+  const purgeTab = <T extends Tab>(tab: T): T => {
+    if (tab.type !== 'list' || !(tab as ListTab).removed?.length) return tab;
+    const next = purgeRemovedItems(tab as ListTab, now);
+    if (next !== (tab as Tab)) changed = true;
+    return next as Tab as T;
+  };
+  const tabs = data.tabs.map(purgeTab);
+  const trash = data.trash.filter(e => now - e.deletedAt < TRASH_TTL).map(e => { const tab = purgeTab(e.tab); return tab === e.tab ? e : { ...e, tab }; });
+  if (trash.length !== data.trash.length) changed = true;
+  return changed ? { ...data, tabs, trash } : data;
 }
 
 /** タブの並び順を変える（固定タブも動かせる）。 */
@@ -459,14 +475,50 @@ export function outdentItem(tab: ListTab, id: string): ListTab {
   });
 }
 
-/** 項目を削除する（親を消すと子も一緒に消える）。 */
-export function deleteItem(tab: ListTab, id: string): ListTab {
-  return edit(tab, t => { const f = find(t, id); if (!f) return false; f.list.splice(f.index, 1); });
+/** 項目を削除済みにする（親を消すと子も一緒に）。削除した日時とチェックの状態を付けて、削除済みの先頭に残す。 */
+export function deleteItem(tab: ListTab, id: string, now = Date.now()): ListTab {
+  return edit(tab, t => {
+    const f = find(t, id);
+    if (!f) return false;
+    f.list.splice(f.index, 1);
+    const item: ListItem = f.parent ? { id: f.item.id, text: f.item.text, done: f.item.done, children: [] } : f.item as ListItem;
+    t.removed = [{ item, deletedAt: now, parentId: f.parent?.id ?? null }, ...(t.removed ?? [])];
+  });
 }
 
-/** 実行済みの項目をすべて削除する。 */
-export function clearDone(tab: ListTab): ListTab {
-  return tab.done.length ? { ...tab, done: [] } : tab;
+/** 実行済みの項目をすべて削除済みにする（並び順のまま、まとめて削除済みの先頭へ）。 */
+export function clearDone(tab: ListTab, now = Date.now()): ListTab {
+  if (!tab.done.length) return tab;
+  return { ...tab, done: [], removed: [...tab.done.map(item => ({ item, deletedAt: now, parentId: null })), ...(tab.removed ?? [])] };
+}
+
+export const REMOVED_TTL = 24 * 60 * 60 * 1000; // 削除済みの項目は24時間後に完全に消す
+/** 削除済みの項目（削除した日時の新しい順）。 */
+export const removedItems = (tab: ListTab) => [...(tab.removed ?? [])].sort((a, b) => b.deletedAt - a.deletedAt);
+/**
+ * 削除済みの項目を元に戻す（削除したときのチェックの状態のまま）。未完了は未完了の一番下、実行済みは実行済みの一番上。
+ * 子だけを削除していたときは、元の親がリストにあればその親の子に戻し（未完了の子の一番下か、子の一番下。実行済みの親の子は実行済みにする）、
+ * なければ親の項目として戻す。
+ */
+export function restoreItem(tab: ListTab, id: string): ListTab {
+  return edit(tab, t => {
+    const index = (t.removed ?? []).findIndex(r => r.item.id === id);
+    if (index < 0) return false;
+    const [{ item, parentId }] = t.removed!.splice(index, 1);
+    const parent = parentId ? find(t, parentId) : null;
+    if (parent && !parent.parent) {
+      const p = parent.item as ListItem, done = parent.section === 'done' || item.done;
+      const child: ListChild = { id: item.id, text: item.text, done };
+      if (done) p.children.push(child); else p.children.splice(firstDoneIndex(p.children), 0, child);
+    } else if (item.done) t.done.unshift(item);
+    else t.todo.push(item);
+  });
+}
+/** 24時間たった削除済みの項目を完全に消す。 */
+export function purgeRemovedItems(tab: ListTab, now = Date.now()): ListTab {
+  const removed = tab.removed ?? [];
+  const kept = removed.filter(r => now - r.deletedAt < REMOVED_TTL);
+  return kept.length === removed.length ? tab : { ...tab, removed: kept };
 }
 
 /** 親項目の並び替え（section の中で from 番目を to 番目へ）。 */

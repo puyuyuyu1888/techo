@@ -760,12 +760,12 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     const history = page.getByRole('dialog', { name: '更新履歴' });
     // 統合前の2つのアプリの履歴（古い順）と、最後に統合の記録。開いたときは一番下（最新）が見える
     await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15', '2026.12.16']);
-    await expect(history.locator('.changelog-day li')).toHaveCount(74);
+    await expect(history.locator('.changelog-day li')).toHaveCount(75);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
     await expect(history.locator('.changelog-day li').nth(54)).toHaveText('通信を減らすため、アプリを開いたときの更新の確認をやめ、更新は「最新版に更新」を押したときだけにしました');
-    await expect(history.locator('.changelog-day li').last()).toHaveText('ボタンの名前を「今月に戻る」「今日に戻る」に変え、「今日に戻る」の色を「今月に戻る」にそろえました');
+    await expect(history.locator('.changelog-day li').last()).toHaveText('リストで削除した項目を、24時間は「削除済みを表示」から見たり元に戻したりできるようにしました');
     await expect(history.locator('.changelog-day li').last()).toBeInViewport();
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
     expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', '経過時間タイトル一覧', 'プリセット管理', 'バックアップ', '更新履歴']);
@@ -1748,7 +1748,7 @@ test.describe('貼り付けて追加', () => {
   async function pasteAdd(page: Page) {
     await page.getByRole('button', { name: '買い物の編集' }).click();
     const sheet = page.getByRole('dialog', { name: 'メニュー' });
-    await expect(sheet.locator('.sheet-item')).toHaveText(['貼り付けて追加']);
+    await expect(sheet.locator('.sheet-item')).toHaveText(['貼り付けて追加', '削除済みを表示']);
     await sheet.getByRole('button', { name: '貼り付けて追加' }).click();
   }
 
@@ -2803,5 +2803,236 @@ test.describe('今月に戻る・今日に戻る', () => {
     expect(next).toBe(await page.evaluate(() => { const el = document.createElement('span'); el.style.color = 'var(--s-muted)'; document.body.append(el); const c = getComputedStyle(el).color; el.remove(); return c; }));
     await toToday.click();
     await expect(page.locator('.page .day-head h1')).toHaveText('12月13日');
+  });
+});
+
+/* ---------- リストの削除済みの項目（24時間残して元に戻せる。2026-12-16） ---------- */
+test.describe('リストの削除済み', () => {
+  const C = (id: string, text: string, done = false) => ({ id, text, done });
+  const P = (id: string, text: string, children: ReturnType<typeof C>[] = [], done = false) => ({ id, text, done, children });
+  const T = (h: number, m = 0) => new Date(Date.UTC(2026, 11, 16, h - 9, m));  // 2026-12-16 の日本時間 h 時（24以上は翌日）
+  const seedTab = () => ({
+    id: 'L', type: 'list', title: '買い物',
+    todo: [P('p1', '牛乳', [C('c1', '低脂肪'), C('c2', '小', true)]), P('p2', '卵'), P('p3', 'パン')],
+    done: [P('d1', '米', [C('d1c', '5kg', true)], true), P('d2', '塩', [], true)],
+  });
+  async function seed(page: Page, tab: object = seedTab()) {
+    await open(page);
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await expect.poll(() => savedActive(page)).toBe('daily');
+    const data = await savedData(page);
+    data.tabs.push(tab); data.activeId = 'L';
+    await page.evaluate(async value => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('techo-v1', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+      await new Promise<void>((resolve, reject) => { const tx = db.transaction('app', 'readwrite'); tx.objectStore('app').put(value, 'data'); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); });
+      db.close();
+    }, data);
+    await page.reload();
+    await expect(activeTab(page)).toHaveText(/買い物/);
+  }
+  const savedTab = async (page: Page) => (await savedData(page)).tabs.find((t: { id: string }) => t.id === 'L');
+  const ids = (items: { id: string; children: { id: string; done: boolean }[] }[]) => items.map(p => [p.id, ...p.children.map(c => `${c.id}${c.done ? '✓' : ''}`)].join(' '));
+  const fold = (page: Page, text: string) => page.locator('.row', { has: page.locator('.text', { hasText: new RegExp(`^${text}$`) }) }).locator('.fold');
+  async function remove(page: Page, text: string) {
+    await longPress(page, `:is(.todo-card, .done-card) .text:text-is("${text}")`);
+    await page.getByRole('menuitem', { name: '削除', exact: true }).tap();
+  }
+  const view = (page: Page) => page.getByRole('dialog', { name: '削除済み' });
+  async function openRemoved(page: Page) {
+    await page.getByRole('button', { name: '買い物の編集' }).click();
+    await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: '削除済みを表示' }).click();
+    await expect(view(page)).toBeVisible();
+  }
+  const entries = (page: Page) => view(page).locator('.removed-entry').evaluateAll(els => els.map(e => (e as HTMLElement).innerText.replace(/\s*\n\s*/g, '｜')));
+  const restore = (page: Page, text: string) => view(page).getByRole('button', { name: `${text}を元に戻す` }).click();
+
+  test('長押しの「削除」と「実行済みの項目を削除する」で削除済みになり、一覧にチェックの状態と残り時間が出る。空で消えた項目は出ない。件数に数えない。元に戻すと元の状態の位置へ戻る', async ({ page }) => {
+    await page.clock.setFixedTime(T(10));
+    await seed(page);
+    await expect(activeTab(page).locator('.badge')).toHaveText('4');
+    await remove(page, '卵');
+    await expect(page.locator(':is(.todo-card, .done-card) .text', { hasText: /^卵$/ })).toHaveCount(0);
+    await expect(activeTab(page).locator('.badge')).toHaveText('3');
+    // 子（低脂肪）を削除：折りたたみの件数が減る
+    await expect(fold(page, '牛乳')).toHaveText('2');
+    await fold(page, '牛乳').tap();
+    await remove(page, '低脂肪');
+    await fold(page, '牛乳').tap();
+    await expect(fold(page, '牛乳')).toHaveText('1');
+    await expect(activeTab(page).locator('.badge')).toHaveText('2');
+    // 実行済みをまとめて削除（11時）
+    await page.clock.setFixedTime(T(11));
+    await page.getByRole('button', { name: '実行済み（3件）' }).waitFor();
+    await longPress(page, '.done-head .row-main');
+    await page.getByRole('menuitem', { name: '実行済みの項目を削除する' }).tap();
+    await expect(page.locator('.done-head')).toHaveCount(0);
+    // 文字を空のまま確定して消えた項目は、削除済みにならない
+    await page.getByRole('button', { name: '項目を追加' }).tap();
+    await page.keyboard.type('一時');
+    await page.keyboard.press('Control+A'); await page.keyboard.press('Backspace');
+    await page.locator('.blank').tap();
+    await expect(page.getByRole('textbox', { name: '項目' })).toHaveCount(0);
+    await expect.poll(async () => ((await savedTab(page)).removed ?? []).map((r: { item: { id: string } }) => r.item.id)).toEqual(['d1', 'd2', 'c1', 'p2']);
+    const saved = await savedTab(page);
+    expect(saved.removed[2]).toEqual({ item: { ...C('c1', '低脂肪'), children: [] }, deletedAt: T(10).getTime(), parentId: 'p1' });
+    expect(saved.removed[0]).toEqual({ item: P('d1', '米', [C('d1c', '5kg', true)], true), deletedAt: T(11).getTime(), parentId: null });
+
+    // 4時間後に一覧を開く：削除した日時の新しい順、チェックの状態と残り時間
+    await page.clock.setFixedTime(T(14));
+    await openRemoved(page);
+    expect(await entries(page)).toEqual([
+      '米｜実行済み・あと21時間0分で完全に削除｜元に戻す｜5kg｜実行済み',
+      '塩｜実行済み・あと21時間0分で完全に削除｜元に戻す',
+      '低脂肪｜未完了・あと20時間0分で完全に削除｜元に戻す',
+      '卵｜未完了・あと20時間0分で完全に削除｜元に戻す',
+    ]);
+    // 子（5kg）は字下げして親の下に出し、「元に戻す」はない
+    await page.waitForFunction(() => document.getAnimations().length === 0); // 画面がすべり込む動きが終わってから測る
+    const [parentLeft, childLeft] = await Promise.all([view(page).getByText('米', { exact: true }).boundingBox(), view(page).getByText('5kg', { exact: true }).boundingBox()]);
+    expect(childLeft!.x).toBeGreaterThan(parentLeft!.x + 16);
+    await expect(view(page).getByRole('button', { name: '5kgを元に戻す' })).toHaveCount(0);
+    // 一覧ではチェック・編集はできない
+    await expect(view(page).getByRole('checkbox')).toHaveCount(0);
+    await expect(view(page).getByRole('textbox')).toHaveCount(0);
+
+    await restore(page, '卵');
+    await expect(page.getByRole('status').filter({ hasText: '元に戻しました' })).toBeVisible();
+    await restore(page, '塩');
+    await restore(page, '米');
+    await restore(page, '低脂肪');
+    await expect(view(page).getByText('削除済みの項目はありません')).toBeVisible();
+    await view(page).getByRole('button', { name: '戻る' }).click();
+    await expect(view(page)).toHaveCount(0);
+    await expect.poll(async () => { const t = await savedTab(page); return [ids(t.todo), ids(t.done), t.removed.length]; })
+      .toEqual([['p1 c1 c2✓', 'p3', 'p2'], ['d1 d1c✓', 'd2'], 0]);           // 未完了は一番下、実行済みは一番上（米を後に戻したので米が上）
+    await expect(activeTab(page).locator('.badge')).toHaveText('4');
+    await expect(page.getByRole('button', { name: '実行済み（3件）' })).toBeVisible();
+  });
+
+  test('親を戻すと子も戻る。子だけを戻すと元の親の子の一番下へ。親が削除済みなら親の項目として戻す', async ({ page }) => {
+    await page.clock.setFixedTime(T(10));
+    await seed(page, { ...seedTab(), todo: [P('p1', '牛乳', [C('c1', '低脂肪'), C('c3', '高脂肪'), C('c2', '小', true)]), P('p3', 'パン')] });
+    await fold(page, '牛乳').tap();
+    await remove(page, '低脂肪');
+    await openRemoved(page);
+    await restore(page, '低脂肪');
+    await view(page).getByRole('button', { name: '戻る' }).click();
+    await expect.poll(async () => ids((await savedTab(page)).todo)).toEqual(['p1 c3 c1 c2✓', 'p3']);   // 未完了の子の一番下
+    // 実行済みの子（小）を削除してから親（牛乳）を削除：小は親の項目として、実行済みのまま戻る
+    await remove(page, '小');
+    await remove(page, '牛乳');
+    await openRemoved(page);
+    expect(await entries(page)).toEqual([
+      '牛乳｜未完了・あと24時間0分で完全に削除｜元に戻す｜高脂肪｜未完了｜低脂肪｜未完了',
+      '小｜実行済み・あと24時間0分で完全に削除｜元に戻す',
+    ]);
+    await restore(page, '小');
+    await expect.poll(async () => { const t = await savedTab(page); return [ids(t.todo), ids(t.done)]; }).toEqual([['p3'], ['c2', 'd1 d1c✓', 'd2']]);
+    expect(await entries(page)).toEqual(['牛乳｜未完了・あと24時間0分で完全に削除｜元に戻す｜高脂肪｜未完了｜低脂肪｜未完了']);
+    // 親を戻すと子も一緒に戻る
+    await restore(page, '牛乳');
+    await expect.poll(async () => ids((await savedTab(page)).todo)).toEqual(['p3', 'p1 c3 c1']);
+  });
+
+  test('24時間たった項目は、アプリを開いたとき・削除済みの一覧を開いたときに完全に消える', async ({ page }) => {
+    await page.clock.setFixedTime(T(10));
+    await seed(page);
+    await remove(page, '卵');
+    await page.clock.setFixedTime(T(11));
+    await remove(page, 'パン');
+    await expect.poll(async () => (await savedTab(page)).removed.length).toBe(2);
+    await page.clock.setFixedTime(T(34));           // 卵から24時間
+    await page.reload();
+    await expect(activeTab(page)).toHaveText(/買い物/);
+    await expect.poll(async () => (await savedTab(page)).removed.map((r: { item: { id: string } }) => r.item.id)).toEqual(['p3']);
+    await page.clock.setFixedTime(T(35));           // パンから24時間
+    await openRemoved(page);
+    await expect(view(page).getByText('削除済みの項目はありません')).toBeVisible();
+    await expect.poll(async () => (await savedTab(page)).removed).toEqual([]);
+  });
+
+  test('タブをゴミ箱から戻すと削除済みも戻る。バックアップに含まれ、削除済みのない古いバックアップも読み込める', async ({ page }) => {
+    await page.clock.setFixedTime(T(10));
+    await seed(page);
+    await remove(page, '卵');
+    await expect.poll(async () => (await savedTab(page)).removed.length).toBe(1);
+    await menuItem(page, 'タブの削除');
+    await expect(page.getByRole('tab', { name: /買い物/ })).toHaveCount(0);
+    await menuItem(page, 'ゴミ箱');
+    await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: '元に戻す' }).click();
+    await page.goBack();
+    await expect(page.getByRole('dialog', { name: 'メニュー' })).toHaveCount(0);
+    await page.getByRole('tab', { name: /買い物/ }).click();
+    await openRemoved(page);
+    expect(await entries(page)).toEqual(['卵｜未完了・あと24時間0分で完全に削除｜元に戻す']);
+    await view(page).getByRole('button', { name: '戻る' }).click();
+
+    await menuItem(page, 'バックアップ');
+    const sheet = page.getByRole('dialog', { name: 'メニュー' });
+    const [download] = await Promise.all([page.waitForEvent('download'), sheet.getByRole('button', { name: 'エクスポート' }).click()]);
+    const json = await new Promise<string>((resolve, reject) => {
+      download.createReadStream().then(stream => { let s = ''; stream.setEncoding('utf8'); stream.on('data', c => s += c); stream.on('end', () => resolve(s)); stream.on('error', reject); }, reject);
+    });
+    const saved = JSON.parse(json);
+    const list = saved.data.tabs.find((t: { id: string }) => t.id === 'L');
+    expect(list.removed).toEqual([{ item: P('p2', '卵'), deletedAt: T(10).getTime(), parentId: null }]);
+    const pick = async (data: unknown) => {
+      await menuItem(page, 'バックアップ');
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), sheet.getByRole('button', { name: 'インポート' }).click()]);
+      await chooser.setFiles({ name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) });
+      await page.getByRole('dialog', { name: 'データを置き換えますか？' }).getByRole('button', { name: '置き換える' }).click();
+      await expect(page.getByRole('status').filter({ hasText: 'インポートしました' })).toBeVisible();
+    };
+    // 削除済みの情報がない古いバックアップ
+    const { removed: _removed, ...oldList } = list;
+    await pick({ ...saved, data: { ...saved.data, activeId: 'L', tabs: saved.data.tabs.map((t: { id: string }) => t.id === 'L' ? oldList : t) } });
+    await expect(activeTab(page)).toHaveText(/買い物/);
+    await expect(page.locator(':is(.todo-card, .done-card) .text', { hasText: /^パン$/ })).toBeVisible();
+    await openRemoved(page);
+    await expect(view(page).getByText('削除済みの項目はありません')).toBeVisible();
+    await view(page).getByRole('button', { name: '戻る' }).click();
+    await pick({ ...saved, data: { ...saved.data, activeId: 'L' } });
+    await openRemoved(page);
+    expect(await entries(page)).toEqual(['卵｜未完了・あと24時間0分で完全に削除｜元に戻す']);
+  });
+
+  test('メモタブにはペンボタンも「削除済みを表示」もない', async ({ page }) => {
+    await open(page);
+    await menuItem(page, '新規作成');
+    await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'メモ', exact: true }).click();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.titlebar .icon-btn[aria-label$="の編集"]')).toHaveCount(0);
+    await page.getByRole('button', { name: 'メニュー', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'メニュー' })).toBeVisible();
+    await expect(page.getByText('削除済みを表示')).toHaveCount(0);
+  });
+
+  for (const width of [320, 390, 412]) test(`幅 ${width}px で、削除済みの一覧が崩れず、横スクロールが出ない`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 700 });
+    await page.clock.setFixedTime(T(10));
+    await seed(page, { ...seedTab(), todo: [P('p1', 'とても長い名前の項目をここに書いて折り返しを確かめるためのテキストです', [C('c1', '子の項目もそれなりに長い文字にして折り返しを確かめます')]), P('p2', '卵')] });
+    await remove(page, 'とても長い名前の項目をここに書いて折り返しを確かめるためのテキストです');
+    await page.getByRole('button', { name: '実行済み（3件）' }).waitFor();
+    await longPress(page, '.done-head .row-main');
+    await page.getByRole('menuitem', { name: '実行済みの項目を削除する' }).tap();
+    await openRemoved(page);
+    await expect(view(page).locator('.removed-entry')).toHaveCount(3);
+    await page.waitForFunction(() => document.getAnimations().length === 0);
+    for (const b of await view(page).getByRole('button', { name: /を元に戻す$/ }).all()) {
+      const box = (await b.boundingBox())!;
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+      expect(box.height).toBeGreaterThanOrEqual(32);
+    }
+    // 長い文字は省略せずに折り返し、ボタンと重ならない
+    const [text, button] = await Promise.all([view(page).locator('.removed-entry').last().locator('.removed-text').first().boundingBox(), view(page).getByRole('button', { name: /を元に戻す$/ }).last().boundingBox()]);
+    expect(text!.height).toBeGreaterThan(30);
+    expect(await view(page).locator('.removed-entry').last().locator('.removed-text').first().evaluate(el => el.scrollWidth <= el.clientWidth + 0.5)).toBe(true);
+    expect(button).not.toBeNull();
+    const overlap = await view(page).locator('.removed-row').evaluateAll(rows => rows.every(r => {
+      const t = r.querySelector('.trash-info')!.getBoundingClientRect(), b = r.querySelector('button')!.getBoundingClientRect();
+      return t.right <= b.left + 0.5;
+    }));
+    expect(overlap).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
 });
