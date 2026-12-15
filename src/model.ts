@@ -45,7 +45,9 @@ export const emptyCash = (): Cash => ({ start: null, records: [] });
 // 予定（予定アプリと同じ形。日別画面のメモ欄は使わないので持たない）。
 // 自由入力タイトルと選択タイトル（titles の ID）は別々に持つ。経過時間の値は保存せず、時刻から計算する。
 export type TitleOption = { id: string; name: string; deleted?: true };
-export type Entry = { id: string; time: string; nextDay: boolean; freeTitle: string; titleId: string | null; elapsedTitle: string };
+// 経過時間タイトル（その時刻から次の時刻までの区間のタイトル）も、自由入力（elapsedTitle。以前からの名前のまま）と
+// 選択（elapsedTitleId。elapsedTitles の ID）を別々に持ち、区間の開始側の時刻に結びつける。
+export type Entry = { id: string; time: string; nextDay: boolean; freeTitle: string; titleId: string | null; elapsedTitle: string; elapsedTitleId: string | null };
 export type Day = { title: string; entries: Entry[] };
 // プリセットは時刻の予定だけを持つ（日付タイトル・画像は含めない）。entries には ID を保存しない。
 export type PresetEntry = Omit<Entry, 'id'>;
@@ -59,6 +61,7 @@ export type Data = {
   daily: Daily;
   recurring: Recurring;
   titles: TitleOption[];       // 予定のタイトル候補（並び順・削除済みの印を含む）
+  elapsedTitles: TitleOption[]; // 経過時間タイトルの候補（同上。予定のタイトル候補とは別の一覧）
   days: Record<string, Day>;   // 日付（YYYY-MM-DD）ごとの予定
   presets: Preset[];           // 予定のプリセット
   cash: Cash;                  // 現金管理
@@ -75,11 +78,17 @@ export function tabTitle(tab: Tab): string {
 export function initialData(): Data {
   return {
     version: DATA_VERSION, tabs: INITIAL_ORDER.map(type => ({ id: type, type })), activeId: INITIAL_ACTIVE, trash: [],
-    daily: { items: [], checks: {} }, recurring: { rules: [], checks: {} }, titles: initialTitles(), days: {}, presets: [], cash: emptyCash(),
+    daily: { items: [], checks: {} }, recurring: { rules: [], checks: {} }, titles: initialTitles(), elapsedTitles: initialElapsedTitles(), days: {}, presets: [], cash: emptyCash(),
   };
 }
 /** 予定のタイトル候補の初期値（予定アプリと同じ）。 */
 export const initialTitles = (): TitleOption[] => ['起床', '準備', '作業', '休憩', '食事', '移動', '就寝'].map((name, i) => ({ id: `title-${i}`, name }));
+/** 経過時間タイトルの候補の初期値。最初の3つは自動入力（ELAPSED_RULES）で使うため、決まった ID を付ける。 */
+export const ELAPSED_WALK = 'elapsed-walk', ELAPSED_TRAIN = 'elapsed-train', ELAPSED_SPARE = 'elapsed-spare';
+export const initialElapsedTitles = (): TitleOption[] => [
+  { id: ELAPSED_WALK, name: '徒歩移動' }, { id: ELAPSED_TRAIN, name: '電車移動' }, { id: ELAPSED_SPARE, name: '予備' },
+  { id: 'elapsed-move', name: '移動' }, { id: 'elapsed-car', name: '車移動' }, { id: 'elapsed-wait', name: '待機' }, { id: 'elapsed-prep', name: '準備' },
+];
 
 export function createId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
@@ -128,7 +137,8 @@ function validTitles(x: unknown): x is TitleOption[] {
   return Array.isArray(x) && x.every(o => isObject(o) && isString(o.id) && isString(o.name) && (o.deleted === undefined || o.deleted === true));
 }
 const validEntryFields = (e: Record<string, unknown>) => isString(e.time) && TIME_RE.test(e.time) && typeof e.nextDay === 'boolean' &&
-  isString(e.freeTitle) && (e.titleId === null || isString(e.titleId)) && isString(e.elapsedTitle);
+  isString(e.freeTitle) && (e.titleId === null || isString(e.titleId)) && isString(e.elapsedTitle) &&
+  (e.elapsedTitleId === undefined || e.elapsedTitleId === null || isString(e.elapsedTitleId)); // 経過時間タイトルの選択がない（以前の）形も受け付ける
 function validDays(x: unknown): x is Record<string, Day> {
   return isObject(x) && Object.entries(x).every(([k, d]) => isDateKey(k) && isObject(d) && isString(d.title) && Array.isArray(d.entries) &&
     d.entries.every(e => isObject(e) && isString(e.id) && validEntryFields(e)));
@@ -162,7 +172,7 @@ export function validateData(value: unknown): Data {
     !isString(value.activeId) || !Array.isArray(value.trash) ||
     !value.trash.every(e => isObject(e) && typeof e.deletedAt === 'number' && validUserTab(e.tab)) ||
     (value.daily !== undefined && !validDaily(value.daily)) || (value.recurring !== undefined && !validRecurring(value.recurring)) ||
-    (value.titles !== undefined && !validTitles(value.titles)) || (value.days !== undefined && !validDays(value.days)) ||
+    (value.titles !== undefined && !validTitles(value.titles)) || (value.elapsedTitles !== undefined && !validTitles(value.elapsedTitles)) || (value.days !== undefined && !validDays(value.days)) ||
     (value.presets !== undefined && !validPresets(value.presets)) || (value.cash !== undefined && !validCash(value.cash))) {
     throw new Error('保存データの形式が正しくありません。');
   }
@@ -171,8 +181,13 @@ export function validateData(value: unknown): Data {
   const recurring: Recurring = value.recurring as Recurring | undefined ?? { rules: [], checks: {} };
   // 予定のデータがない（段階3までに保存した）データは、初期のタイトル候補と空の予定で始める。
   const titles = value.titles as TitleOption[] | undefined ?? initialTitles();
-  const days = value.days as Record<string, Day> | undefined ?? {};
-  const presets = value.presets as Preset[] | undefined ?? []; // プリセットがない（段階4までの）データは0件
+  // 経過時間タイトルの候補がない（2026-12-15 までの）データは、初期の候補で始める。
+  const elapsedTitles = value.elapsedTitles as TitleOption[] | undefined ?? initialElapsedTitles();
+  // 経過時間タイトルの選択がない（以前の）時刻は、選択なしにする（以前のタイトルは自由入力のまま）。
+  const withElapsedId = <T extends PresetEntry>(e: T): T => ({ ...e, elapsedTitleId: e.elapsedTitleId ?? null });
+  const days = Object.fromEntries(Object.entries(value.days as Record<string, Day> | undefined ?? {}).map(([k, d]) => [k, { ...d, entries: d.entries.map(withElapsedId) }]));
+  // プリセットがない（段階4までの）データは0件
+  const presets = (value.presets as Preset[] | undefined ?? []).map(p => ({ ...p, entries: p.entries.map(withElapsedId) }));
   // 現金管理がないデータ（古いバックアップなど）は空の現金管理。以前の「始まりの月」は捨てる（残高は変わらない）。
   const cash: Cash = value.cash ? { start: (value.cash as Cash).start, records: (value.cash as Cash).records } : emptyCash();
   const seen = new Set<string>();
@@ -185,7 +200,7 @@ export function validateData(value: unknown): Data {
   for (const { type } of FIXED_TABS) if (!seen.has(type)) tabs.push({ id: type, type });
   const activeId = tabs.some(t => t.id === value.activeId) ? value.activeId : INITIAL_ACTIVE;
   const trash = (value.trash as TrashEntry[]).filter(e => !seen.has(e.tab.id)).map(e => ({ deletedAt: e.deletedAt, tab: normalizeTab(e.tab) }));
-  return { version: DATA_VERSION, tabs, activeId, trash, daily, recurring, titles, days, presets, cash };
+  return { version: DATA_VERSION, tabs, activeId, trash, daily, recurring, titles, elapsedTitles, days, presets, cash };
 }
 
 /* ---------- 操作 ---------- */
@@ -681,7 +696,13 @@ export const absoluteTime = (e: Pick<Entry, 'time' | 'nextDay'>) => minutesOf(e.
 export const sortedEntries = (entries: readonly Entry[]) => [...entries].sort((a, b) => absoluteTime(a) - absoluteTime(b));
 /** 表示するタイトル：自由入力タイトル＋選択タイトル（スペースを入れずにつなげる）。 */
 export const displayTitle = (e: Entry, titles: readonly TitleOption[]) => e.freeTitle + (titles.find(t => t.id === e.titleId)?.name ?? '');
-export const activeTitles = (data: Data) => data.titles.filter(t => !t.deleted);
+/** タイトル候補の一覧の種類：予定タイトル一覧（titles）と経過時間タイトル一覧（elapsedTitles）。どちらも同じ扱い。 */
+export type TitleListKey = 'titles' | 'elapsedTitles';
+export const activeTitles = (data: Data, key: TitleListKey = 'titles') => data[key].filter(t => !t.deleted);
+/** 経過時間タイトルの表示：自由入力＋選択（スペースを入れずにつなげる。時刻のタイトルと同じ）。 */
+export const elapsedDisplay = (e: Entry, elapsedTitles: readonly TitleOption[]) => e.elapsedTitle + (elapsedTitles.find(t => t.id === e.elapsedTitleId)?.name ?? '');
+/** 経過時間タイトルがあるか（自由入力か選択のどちらか）。 */
+export const hasElapsedTitle = (e: Entry) => !!e.elapsedTitle.trim() || e.elapsedTitleId !== null;
 
 /** その日の日付タイトル・時刻を変える。何もない日になったら記録を消す。 */
 export function setDay(data: Data, k: string, patch: Partial<Day>): Data {
@@ -701,7 +722,7 @@ export function upsertEntry(entries: readonly Entry[], titles: readonly TitleOpt
   if (entry.titleId !== null && (!option || option.deleted && existing?.titleId !== option.id)) throw new Error('タイトル候補を選び直してください。');
   if (!entry.freeTitle.trim() && !option) throw new Error('タイトルを入力または選択してください。');
   if (entries.some(e => e.id !== entry.id && absoluteTime(e) === absoluteTime(entry))) throw new Error('同じ時刻が登録されています。');
-  const saved = { ...entry, elapsedTitle: existing?.elapsedTitle ?? '' };
+  const saved = { ...entry, elapsedTitle: existing?.elapsedTitle ?? '', elapsedTitleId: existing?.elapsedTitleId ?? null };
   return existing ? entries.map(e => e.id === saved.id ? saved : e) : [...entries, saved];
 }
 export function saveEntry(data: Data, k: string, draft: Entry): Data {
@@ -709,24 +730,73 @@ export function saveEntry(data: Data, k: string, draft: Entry): Data {
   return setDay(data, k, { entries: upsertEntry(data.days[k]?.entries ?? [], data.titles, draft) });
 }
 export const removeEntry = (data: Data, k: string, id: string) => setDay(data, k, { entries: (data.days[k]?.entries ?? []).filter(e => e.id !== id) });
-export function setElapsedTitle(data: Data, k: string, id: string, elapsedTitle: string): Data {
-  if (/[\r\n]/.test(elapsedTitle)) throw new Error('区間タイトルを1行で入力してください。');
-  return setDay(data, k, { entries: (data.days[k]?.entries ?? []).map(e => e.id === id ? { ...e, elapsedTitle } : e) });
+/**
+ * 時刻の一覧の中の1件の経過時間タイトルを変える（自由入力は前後の空白を除く。両方空ならタイトルなし）。
+ * 選択は経過時間タイトルの候補から。削除済みの候補は、すでに選んでいたものだけそのまま残せる。
+ */
+export function withElapsedTitle(entries: readonly Entry[], elapsedTitles: readonly TitleOption[], id: string, free: string, titleId: string | null): Entry[] {
+  const elapsedTitle = free.trim();
+  if (/[\r\n]/.test(elapsedTitle)) throw new Error('経過時間タイトルを1行で入力してください。');
+  const existing = entries.find(e => e.id === id);
+  if (!existing) throw new Error('時刻が見つかりません。');
+  const option = elapsedTitles.find(t => t.id === titleId);
+  if (titleId !== null && (!option || option.deleted && existing.elapsedTitleId !== titleId)) throw new Error('タイトル候補を選び直してください。');
+  return entries.map(e => e.id === id ? { ...e, elapsedTitle, elapsedTitleId: titleId } : e);
 }
-/** タイトル候補を追加・変更する（同じ名前は登録できない）。 */
-export function saveTitle(data: Data, option: TitleOption): Data {
-  const name = option.name.trim();
+export const setElapsedTitle = (data: Data, k: string, id: string, free: string, titleId: string | null): Data =>
+  setDay(data, k, { entries: withElapsedTitle(data.days[k]?.entries ?? [], data.elapsedTitles, id, free, titleId) });
+
+/* ---------- 経過時間タイトルの自動入力（アプリの決まり。設定画面はない） ---------- */
+/** 時刻の表示されるタイトル全体（前後の空白を除く）に当てはまるか：同じ（equals）か、その文字で終わる（endsWith）。 */
+type TitleMatch = { equals: string } | { endsWith: string };
+export type ElapsedRule = { start: TitleMatch; end: TitleMatch; titleId: string };
+/** 上から順に調べ、最初に当てはまったルールの選択肢を入れる。ルールの追加・変更はここだけで行う。 */
+export const ELAPSED_RULES: readonly ElapsedRule[] = [
+  { start: { equals: '出発' }, end: { equals: '亀崎駅出発' }, titleId: ELAPSED_WALK },
+  { start: { endsWith: '駅出発' }, end: { endsWith: '駅到着' }, titleId: ELAPSED_TRAIN },
+  { start: { endsWith: '到着' }, end: { endsWith: '集合' }, titleId: ELAPSED_SPARE },
+];
+const matches = (title: string, m: TitleMatch) => 'equals' in m ? title === m.equals : title.endsWith(m.endsWith);
+/** 区間の前後の時刻のタイトルから、自動で入れる経過時間タイトルの選択肢を決める（なければ null）。削除した選択肢のルールは使わない。 */
+export function autoElapsedTitleId(start: string, end: string, elapsedTitles: readonly TitleOption[]): string | null {
+  const [s, e] = [start.trim(), end.trim()];
+  for (const rule of ELAPSED_RULES) {
+    if (!matches(s, rule.start) || !matches(e, rule.end)) continue;
+    if (elapsedTitles.some(t => t.id === rule.titleId && !t.deleted)) return rule.titleId;
+  }
+  return null;
+}
+/**
+ * その日の経過時間の行のうち、タイトルが空（自由入力も選択もない）のものに、ルールに当てはまれば選択肢を入れる。
+ * 時刻を追加・変更・削除したときだけ呼ぶ。今日より前の日では何もしない。入っているタイトルは変えない。
+ */
+export function fillElapsedTitles(data: Data, k: string, today: string): Data {
+  const entries = data.days[k]?.entries;
+  if (k < today || !entries) return data;
+  const sorted = sortedEntries(entries), fill = new Map<string, string>();
+  sorted.forEach((entry, i) => {
+    const next = sorted[i + 1];
+    if (!next || hasElapsedTitle(entry)) return;
+    const id = autoElapsedTitleId(displayTitle(entry, data.titles), displayTitle(next, data.titles), data.elapsedTitles);
+    if (id) fill.set(entry.id, id);
+  });
+  return fill.size ? setDay(data, k, { entries: entries.map(e => fill.has(e.id) ? { ...e, elapsedTitle: '', elapsedTitleId: fill.get(e.id)! } : e) }) : data;
+}
+
+/** タイトル候補を追加・変更する（同じ名前は登録できない）。key で予定タイトル一覧と経過時間タイトル一覧を選ぶ。 */
+export function saveTitle(data: Data, option: TitleOption, key: TitleListKey = 'titles'): Data {
+  const name = option.name.trim(), list = data[key];
   if (!name || /[\r\n]/.test(name)) throw new Error('名前を1行で入力してください。');
-  if (data.titles.some(o => !o.deleted && o.id !== option.id && o.name === name)) throw new Error('同じ名前が登録されています。');
-  const old = data.titles.find(o => o.id === option.id);
+  if (list.some(o => !o.deleted && o.id !== option.id && o.name === name)) throw new Error('同じ名前が登録されています。');
+  const old = list.find(o => o.id === option.id);
   if (old?.deleted) throw new Error('削除済みの候補は編集できません。');
-  return { ...data, titles: old ? data.titles.map(o => o.id === option.id ? { ...option, name } : o) : [...data.titles, { ...option, name }] };
+  return { ...data, [key]: old ? list.map(o => o.id === option.id ? { ...option, name } : o) : [...list, { ...option, name }] };
 }
 
 /** タイトル候補を削除する（選択肢から消えるが、既存の予定の表示には名前を残す）。 */
-export const removeTitle = (data: Data, id: string): Data => ({ ...data, titles: data.titles.map(o => o.id === id ? { ...o, deleted: true as const } : o) });
-/** 予定タイトル一覧の並び替え（削除していない候補の新しい並び）。 */
-export const orderTitles = (data: Data, active: TitleOption[]): Data => ({ ...data, titles: [...active, ...data.titles.filter(o => o.deleted)] });
+export const removeTitle = (data: Data, id: string, key: TitleListKey = 'titles'): Data => ({ ...data, [key]: data[key].map(o => o.id === id ? { ...o, deleted: true as const } : o) });
+/** タイトル一覧の並び替え（削除していない候補の新しい並び）。 */
+export const orderTitles = (data: Data, active: TitleOption[], key: TitleListKey = 'titles'): Data => ({ ...data, [key]: [...active, ...data[key].filter(o => o.deleted)] });
 export function moveById<T extends { id: string }>(items: T[], id: string, targetId: string): T[] {
   const from = items.findIndex(i => i.id === id), to = items.findIndex(i => i.id === targetId);
   if (from < 0 || to < 0 || from === to) return items;
@@ -842,13 +912,13 @@ export function longDateLabel(k: string, todayYear?: number): string {
   const { y, m, d } = parseKey(k);
   return `${todayYear === y ? '' : `${y}年`}${m}月${d}日（${DOW[dowOf(y, m, d)]}）`;
 }
-export function buildAiReview(k: string, entries: readonly Entry[], titles: readonly TitleOption[]): string | null {
+export function buildAiReview(k: string, entries: readonly Entry[], titles: readonly TitleOption[], elapsedTitles: readonly TitleOption[]): string | null {
   if (!entries.length) return null;
   const { y } = parseKey(k), next = shiftDay(k, 1);
   const nextLabel = longDateLabel(next, y);
   const lines = timelineRows(entries).map(row => row.kind === 'time'
     ? `${pointTime(row.entry)}${row.entry.nextDay ? `［${nextLabel}］` : ''}　${displayTitle(row.entry, titles)}`
-    : `${row.entry.elapsedTitle}（${formatElapsed(row.minutes)}）`);
+    : `${elapsedDisplay(row.entry, elapsedTitles)}（${formatElapsed(row.minutes)}）`);
   return `${longDateLabel(k)}\n\n${lines.join('\n')}\n\n---\n\n${AI_REVIEW_REQUEST}`;
 }
 

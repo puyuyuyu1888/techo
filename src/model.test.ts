@@ -8,6 +8,7 @@ import {
   allOccurrences, changeRule, commitDailyItem, dailyItemsOn, dailyPendingCount, dateLabel, deleteDailyItem, deleteRule, finishRule,
   isDailyChecked, moveDailyItem, newDailyItem, newRule, nthWeekday, occurrencesOf, recDueCount, ruleText, setDailyCheck, setDailyName,
   setRuleName, toggleOccurrence,
+  autoElapsedTitleId, elapsedDisplay, ELAPSED_RULES, ELAPSED_SPARE, ELAPSED_TRAIN, ELAPSED_WALK, fillElapsedTitles, hasElapsedTitle, initialElapsedTitles, withElapsedTitle,
   calendarDays, currentRow, displayTitle, formatElapsed, initialTitles, removeEntry, saveEntry, saveTitle, setDay, setElapsedTitle, timelineRows,
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup,
@@ -16,7 +17,7 @@ import {
 import { applyLegacySchedule, legacyCounts, parseLegacySchedule } from './legacyScheduleImport';
 
 describe('予定の追加機能', () => {
-  const E = (id: string, time: string, titleId: string | null, extra: Partial<Entry> = {}): Entry => ({ id, time, nextDay: false, freeTitle: '', titleId, elapsedTitle: '', ...extra });
+  const E = (id: string, time: string, titleId: string | null, extra: Partial<Entry> = {}): Entry => ({ id, time, nextDay: false, freeTitle: '', titleId, elapsedTitle: '', elapsedTitleId: null, ...extra });
   const base = () => setDay(initialData(), '2026-12-13', { title: '仕事', entries: [E('a', '09:00', 'title-2'), E('b', '08:00', 'title-0', { elapsedTitle: '準備' })] });
   it('段階4までのデータ（プリセットなし）は0件として読み込む。形の違うプリセットは読まない', () => {
     const { presets: _p, ...old } = initialData();
@@ -34,8 +35,8 @@ describe('予定の追加機能', () => {
   it('プリセット：作成（時刻順・IDなし・日付タイトルなし）、同じ名前は上書き、名前の変更、削除', () => {
     let d = savePreset(base(), '2026-12-13', ' 平日 ', 'p1');
     expect(d.presets).toEqual([{ id: 'p1', name: '平日', entries: [
-      { time: '08:00', nextDay: false, freeTitle: '', titleId: 'title-0', elapsedTitle: '準備' },
-      { time: '09:00', nextDay: false, freeTitle: '', titleId: 'title-2', elapsedTitle: '' },
+      { time: '08:00', nextDay: false, freeTitle: '', titleId: 'title-0', elapsedTitle: '準備', elapsedTitleId: null },
+      { time: '09:00', nextDay: false, freeTitle: '', titleId: 'title-2', elapsedTitle: '', elapsedTitleId: null },
     ] }]);
     expect(() => savePreset(d, '2026-12-14', '空')).toThrow('この日には予定がありません。');
     d = savePreset(setDay(d, '2026-12-14', { entries: [E('c', '07:00', 'title-0')] }), '2026-12-14', '平日', 'p2');
@@ -62,15 +63,18 @@ describe('予定の追加機能', () => {
     const view = presetViewEntries(d.presets[0]);
     expect(view.every(e => e.id)).toBe(true);
     const next = setPresetEntries(d, 'p1', view.slice(0, 1));
-    expect(next.presets[0].entries).toEqual([{ time: '08:00', nextDay: false, freeTitle: '', titleId: 'title-0', elapsedTitle: '準備' }]);
+    expect(next.presets[0].entries).toEqual([{ time: '08:00', nextDay: false, freeTitle: '', titleId: 'title-0', elapsedTitle: '準備', elapsedTitleId: null }]);
     expect(() => setPresetEntries(d, 'p1', [])).toThrow(LAST_PRESET_ENTRY);
   });
   it('AI確認用コピー：日付・時刻・タイトル・経過時間。日付タイトルは含めない。時刻がなければ null', () => {
     const d = setDay(base(), '2026-12-31', { entries: [E('x', '23:00', 'title-6'), E('y', '06:30', null, { nextDay: true, freeTitle: '起きる', elapsedTitle: '睡眠' })] });
-    expect(buildAiReview('2026-12-30', [], d.titles)).toBeNull();
-    const text = buildAiReview('2026-12-31', d.days['2026-12-31'].entries, d.titles)!;
+    expect(buildAiReview('2026-12-30', [], d.titles, d.elapsedTitles)).toBeNull();
+    const text = buildAiReview('2026-12-31', d.days['2026-12-31'].entries, d.titles, d.elapsedTitles)!;
     expect(text.split('\n---\n')[0]).toBe('2026年12月31日（木）\n\n23:00　就寝\n（7時間30分）\n翌06:30［2027年1月1日（金）］　起きる\n');
-    expect(buildAiReview('2026-12-13', d.days['2026-12-13'].entries, d.titles)).not.toContain('仕事');
+    expect(buildAiReview('2026-12-13', d.days['2026-12-13'].entries, d.titles, d.elapsedTitles)).not.toContain('仕事');
+    // 経過時間タイトルは表示されるタイトル（自由入力＋選択）
+    const d2 = setDay(d, '2026-12-31', { entries: [E('x', '23:00', 'title-6', { elapsedTitle: '夜の', elapsedTitleId: ELAPSED_SPARE }), E('y', '23:30', 'title-0')] });
+    expect(buildAiReview('2026-12-31', d2.days['2026-12-31'].entries, d2.titles, d2.elapsedTitles)!.split('\n---\n')[0]).toContain('23:00　就寝\n夜の予備（30分）\n');
     expect(longDateLabel('2025-11-06', 2026)).toBe('2025年11月6日（木）');
     expect(longDateLabel('2026-11-22', 2026)).toBe('11月22日（日）');
   });
@@ -147,7 +151,7 @@ describe('タブの操作', () => {
     expect(dayHasSchedule(data, '2026-12-14')).toBe(false);
     expect(dayHasSchedule({ ...data, days: { '2026-12-14': { title: '  ', entries: [] } } }, '2026-12-14')).toBe(false);
     expect(dayHasSchedule({ ...data, days: { '2026-12-14': { title: '旅行', entries: [] } } }, '2026-12-14')).toBe(true);
-    expect(dayHasSchedule({ ...data, days: { '2026-12-14': { title: '', entries: [{ id: 'e', time: '09:00', nextDay: false, freeTitle: '', titleId: null, elapsedTitle: '' }] } } }, '2026-12-14')).toBe(true);
+    expect(dayHasSchedule({ ...data, days: { '2026-12-14': { title: '', entries: [{ id: 'e', time: '09:00', nextDay: false, freeTitle: '', titleId: null, elapsedTitle: '', elapsedTitleId: null }] } } }, '2026-12-14')).toBe(true);
   });
   it('ないタブは開かない', () => {
     const data = initialData();
@@ -286,7 +290,7 @@ describe('定期タブ', () => {
 });
 
 describe('予定', () => {
-  const entry = (id: string, time: string, freeTitle = '', titleId: string | null = 'title-0', nextDay = false) => ({ id, time, nextDay, freeTitle, titleId, elapsedTitle: '' });
+  const entry = (id: string, time: string, freeTitle = '', titleId: string | null = 'title-0', nextDay = false) => ({ id, time, nextDay, freeTitle, titleId, elapsedTitle: '', elapsedTitleId: null as string | null });
   it('段階3までの（予定のない）データは、初期のタイトル候補と空の予定で読み込む', () => {
     const data = validateData({ version: 1, tabs: [], activeId: 'calendar', trash: [] });
     expect(data.titles.map(t => t.name)).toEqual(['起床', '準備', '作業', '休憩', '食事', '移動', '就寝']);
@@ -316,9 +320,9 @@ describe('予定', () => {
     expect(() => saveEntry(data, '2026-12-13', entry('b', '08:00', 'x'))).toThrow('同じ時刻が登録されています。');
     expect(() => saveEntry(data, '2026-12-13', entry('b', '09:00', ' ', null))).toThrow('タイトルを入力または選択してください。');
     expect(() => saveEntry(data, '2026-12-13', entry('b', '25:00'))).toThrow('時刻を正しく入力してください。');
-    data = setElapsedTitle(saveEntry(data, '2026-12-13', entry('b', '09:00')), '2026-12-13', 'a', '準備');
+    data = setElapsedTitle(saveEntry(data, '2026-12-13', entry('b', '09:00')), '2026-12-13', 'a', '準備', ELAPSED_SPARE);
     data = saveEntry(data, '2026-12-13', entry('a', '10:00')); // 最後の時刻になってもタイトルは残す
-    expect(data.days['2026-12-13'].entries.find(e => e.id === 'a')!.elapsedTitle).toBe('準備');
+    expect(data.days['2026-12-13'].entries.find(e => e.id === 'a')).toMatchObject({ elapsedTitle: '準備', elapsedTitleId: ELAPSED_SPARE });
     data = removeEntry(removeEntry(data, '2026-12-13', 'a'), '2026-12-13', 'b');
     expect(data.days).toEqual({}); // 何もない日は記録を消す
   });
@@ -401,16 +405,18 @@ describe('旧予定アプリからの読み込み（移行用）', () => {
     let d = createUserTab(initialData(), 'memo', 'm1');
     d = { ...d, tabs: d.tabs.map(t => t.id === 'm1' ? { ...t, text: '手帳のメモ' } as typeof t : t) };
     d = commitDailyItem(newDailyItem(d, 'd1', '2030-01-01'), 'd1', '毎日の項目', '', '2030-01-01');
-    return savePreset(setDay(d, '2030-01-01', { title: '手帳の予定', entries: [{ id: 'x', time: '10:00', nextDay: false, freeTitle: '元', titleId: null, elapsedTitle: '' }] }), '2030-01-01', '元の型', 'p0');
+    return savePreset(setDay(d, '2030-01-01', { title: '手帳の予定', entries: [{ id: 'x', time: '10:00', nextDay: false, freeTitle: '元', titleId: null, elapsedTitle: '', elapsedTitleId: null }] }), '2030-01-01', '元の型', 'p0');
   };
 
   it('正しいファイルを読み込める。メモと全体メモ、メモだけの日は読み込まない。ID と並び順はそのまま', () => {
     const s = parseLegacySchedule(file(legacyData()));
     expect(Object.keys(s.days)).toEqual(['2030-01-02', '2030-01-04']);
-    expect(s.days['2030-01-02']).toEqual({ title: 'サンプル', entries: legacyData().days['2030-01-02'].entries });
+    // 経過時間タイトルは自由入力として読み込む（選択はなし）
+    expect(s.days['2030-01-02']).toEqual({ title: 'サンプル', entries: legacyData().days['2030-01-02'].entries.map(e => ({ ...e, elapsedTitleId: null })) });
+    expect(s.days['2030-01-02'].entries.find(e => e.id === 'e1')).toMatchObject({ elapsedTitle: '朝', elapsedTitleId: null });
     expect(JSON.stringify(s)).not.toContain('メモ');
     expect(s.titles).toEqual(legacyData().titles);
-    expect(s.presets).toEqual(legacyData().presets);
+    expect(s.presets).toEqual(legacyData().presets.map(p => ({ ...p, entries: p.entries.map(e => ({ ...e, elapsedTitleId: null })) })));
     expect(legacyCounts(s)).toEqual({ days: 2, entries: 3, titles: 3, deletedTitles: 1, presets: 1 });
     expect(parseLegacySchedule(`﻿${file(legacyData())}`)).toEqual(s);
   });
@@ -567,5 +573,93 @@ describe('貼り付けて追加', () => {
       { id: 'n2', text: '卵', done: false, children: [] },
     ]);
     expect(next.done).toEqual([]);
+  });
+});
+
+describe('経過時間タイトル（自由入力・選択・自動入力）', () => {
+  const E = (id: string, time: string, freeTitle: string, titleId: string | null = null, extra: Partial<Entry> = {}): Entry =>
+    ({ id, time, nextDay: false, freeTitle, titleId, elapsedTitle: '', elapsedTitleId: null, ...extra });
+  const day = (data: Data, k: string) => data.days[k].entries;
+  const elapsedOf = (data: Data, k: string, id: string) => { const e = day(data, k).find(x => x.id === id)!; return { free: e.elapsedTitle, id: e.elapsedTitleId }; };
+
+  it('最初の候補は7つ（自動入力の3つは決まった ID）。予定タイトル一覧とは別の一覧', () => {
+    expect(initialElapsedTitles().map(t => t.name)).toEqual(['徒歩移動', '電車移動', '予備', '移動', '車移動', '待機', '準備']);
+    expect(initialElapsedTitles().slice(0, 3).map(t => t.id)).toEqual([ELAPSED_WALK, ELAPSED_TRAIN, ELAPSED_SPARE]);
+    expect(initialData().elapsedTitles).toEqual(initialElapsedTitles());
+    const d = saveTitle(initialData(), { id: 'n', name: '起床' }, 'elapsedTitles'); // 予定タイトル一覧にある名前でも登録できる
+    expect(d.elapsedTitles.at(-1)).toEqual({ id: 'n', name: '起床' });
+    expect(d.titles).toEqual(initialData().titles);
+    expect(() => saveTitle(d, { id: 'm', name: '予備' }, 'elapsedTitles')).toThrow('同じ名前が登録されています。');
+  });
+  it('今までのデータ：経過時間タイトルの候補がなければ最初の7つを加え、今あるタイトルは自由入力として引き継ぐ（表示は変わらない）', () => {
+    const { elapsedTitles: _e, ...old } = initialData();
+    const oldEntry = { id: 'a', time: '08:00', nextDay: false, freeTitle: '起床', titleId: null, elapsedTitle: '準備' };
+    const d = validateData({ ...old, days: { '2026-12-13': { title: '', entries: [oldEntry, { ...oldEntry, id: 'b', time: '09:00' }] } },
+      presets: [{ id: 'p', name: '型', entries: [{ ...oldEntry, id: undefined }] }] });
+    expect(d.elapsedTitles).toEqual(initialElapsedTitles());
+    expect(day(d, '2026-12-13')[0]).toMatchObject({ elapsedTitle: '準備', elapsedTitleId: null });
+    expect(d.presets[0].entries[0]).toMatchObject({ elapsedTitle: '準備', elapsedTitleId: null });
+    expect(elapsedDisplay(day(d, '2026-12-13')[0], d.elapsedTitles)).toBe('準備');
+    // 古いバックアップ（経過時間のタイトルが1つの文字のもの）も同じ
+    const backup = JSON.stringify({ format: 'techo-backup', schemaVersion: 1, exportedAt: '', data: { ...old, days: { '2026-12-13': { title: '', entries: [oldEntry] } } } });
+    expect(day(parseBackup(backup), '2026-12-13')[0]).toMatchObject({ elapsedTitle: '準備', elapsedTitleId: null });
+    // 新しい形はそのまま保存・読み込みできる
+    const now = setElapsedTitle(d, '2026-12-13', 'a', '朝の', ELAPSED_SPARE);
+    expect(parseBackup(serializeBackup(now))).toEqual(now);
+  });
+  it('入力：自由入力だけ・選択だけ・組み合わせ。表示は自由入力＋選択。両方空ならタイトルなし。削除した候補は名前を残す', () => {
+    let d = setDay(initialData(), '2026-12-13', { entries: [E('a', '08:00', '起床'), E('b', '09:00', '出発')] });
+    d = setElapsedTitle(d, '2026-12-13', 'a', ' 朝の ', null);
+    expect(elapsedOf(d, '2026-12-13', 'a')).toEqual({ free: '朝の', id: null });
+    d = setElapsedTitle(d, '2026-12-13', 'a', '', 'elapsed-prep');
+    expect(elapsedDisplay(day(d, '2026-12-13')[0], d.elapsedTitles)).toBe('準備');
+    d = setElapsedTitle(d, '2026-12-13', 'a', '朝の', 'elapsed-prep');
+    expect(elapsedDisplay(day(d, '2026-12-13')[0], d.elapsedTitles)).toBe('朝の準備');
+    expect(hasElapsedTitle(day(d, '2026-12-13')[0])).toBe(true);
+    d = removeTitle(d, 'elapsed-prep', 'elapsedTitles');
+    expect(elapsedDisplay(day(d, '2026-12-13')[0], d.elapsedTitles)).toBe('朝の準備');
+    expect(() => setElapsedTitle(d, '2026-12-13', 'b', '', 'elapsed-prep')).toThrow('タイトル候補を選び直してください。');
+    expect(() => setElapsedTitle(d, '2026-12-13', 'a', '', 'none')).toThrow('タイトル候補を選び直してください。');
+    d = setElapsedTitle(d, '2026-12-13', 'a', '  ', null);
+    expect(elapsedOf(d, '2026-12-13', 'a')).toEqual({ free: '', id: null });
+    expect(hasElapsedTitle(day(d, '2026-12-13')[0])).toBe(false);
+    expect(withElapsedTitle(day(d, '2026-12-13'), d.elapsedTitles, 'b', '歩き', ELAPSED_WALK).find(e => e.id === 'b')).toMatchObject({ elapsedTitle: '歩き', elapsedTitleId: ELAPSED_WALK });
+  });
+  it('時刻の追加・変更・削除で、経過時間タイトル（自由入力と選択）は開始側の時刻に残る。間に追加したら前半に残り、後半は空欄', () => {
+    let d = setDay(initialData(), '2026-12-13', { entries: [E('a', '08:00', 'A', null, { elapsedTitle: '朝の', elapsedTitleId: ELAPSED_SPARE }), E('b', '10:00', 'B')] });
+    d = saveEntry(d, '2026-12-13', E('c', '09:00', 'C'));
+    expect(elapsedOf(d, '2026-12-13', 'a')).toEqual({ free: '朝の', id: ELAPSED_SPARE });
+    expect(elapsedOf(d, '2026-12-13', 'c')).toEqual({ free: '', id: null });
+    d = saveEntry(d, '2026-12-13', E('a', '07:30', 'A2'));
+    expect(elapsedOf(d, '2026-12-13', 'a')).toEqual({ free: '朝の', id: ELAPSED_SPARE });
+  });
+  it('自動入力のルール（表示されるタイトル全体で判断。上から順に最初に当てはまったもの）', () => {
+    const list = initialElapsedTitles();
+    expect(ELAPSED_RULES).toHaveLength(3);
+    expect(autoElapsedTitleId('出発', '亀崎駅出発', list)).toBe(ELAPSED_WALK);
+    expect(autoElapsedTitleId(' 出発 ', '亀崎駅出発', list)).toBe(ELAPSED_WALK);
+    expect(autoElapsedTitleId('家を出発', '亀崎駅出発', list)).toBeNull();
+    expect(autoElapsedTitleId('亀崎駅出発', '東刈谷駅到着', list)).toBe(ELAPSED_TRAIN);
+    expect(autoElapsedTitleId('亀崎駅出発', '東刈谷到着', list)).toBeNull();
+    expect(autoElapsedTitleId('東刈谷駅到着', '東刈谷集合', list)).toBe(ELAPSED_SPARE);
+    expect(autoElapsedTitleId('東刈谷到着', '会社に集合', list)).toBe(ELAPSED_SPARE);
+    expect(autoElapsedTitleId('到着', '集合する', list)).toBeNull();
+    // 削除した選択肢のルールは使わない。名前を変えても ID で結びつく
+    expect(autoElapsedTitleId('亀崎駅出発', '東刈谷駅到着', list.map(t => t.id === ELAPSED_TRAIN ? { ...t, deleted: true as const } : t))).toBeNull();
+    expect(autoElapsedTitleId('亀崎駅出発', '東刈谷駅到着', list.map(t => t.id === ELAPSED_TRAIN ? { ...t, name: 'JR' } : t))).toBe(ELAPSED_TRAIN);
+  });
+  it('自動入力：タイトルが空の区間だけに入れ、入っているタイトルは変えない。今日より前の日には入れない', () => {
+    let d = saveTitle(initialData(), { id: 'arr', name: '到着' });
+    d = setDay(d, '2026-12-14', { entries: [
+      E('a', '08:00', '出発'), E('b', '08:20', '亀崎駅出発'), E('c', '08:50', '東刈谷駅', 'arr'), E('d', '09:00', '会社', null, {}), E('e', '09:10', '会社集合'),
+    ] });
+    d = setDay(d, '2026-12-14', { entries: d.days['2026-12-14'].entries.map(e => e.id === 'd' ? { ...e, elapsedTitle: '自分で' } : e) });
+    const filled = fillElapsedTitles(d, '2026-12-14', '2026-12-14');
+    expect(['a', 'b', 'c', 'd', 'e'].map(id => elapsedOf(filled, '2026-12-14', id))).toEqual([
+      { free: '', id: ELAPSED_WALK }, { free: '', id: ELAPSED_TRAIN }, { free: '', id: null }, { free: '自分で', id: null }, { free: '', id: null },
+    ]);
+    expect(fillElapsedTitles(d, '2026-12-14', '2026-12-15')).toBe(d);               // 過去の日
+    expect(fillElapsedTitles(filled, '2026-12-14', '2026-12-14')).toBe(filled);     // 変わるものがなければそのまま
+    expect(fillElapsedTitles(d, '2026-12-20', '2026-12-14')).toBe(d);               // 予定のない日
   });
 });

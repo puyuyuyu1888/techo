@@ -77,3 +77,13 @@ export async function savedActive(page: Page) {
     } finally { db.close(); }
   });
 }
+
+/** n 番目の経過時間の行をタップし、入力カードでタイトル（自由入力・選択）を決める。select が '' なら選択を外す。 */
+export async function setElapsed(page: Page, free: string, select?: string, n = 0) {
+  await page.locator('.page .elapsed-row .elapsed-content, .screen .elapsed-row .elapsed-content').nth(n).click();
+  const card = page.getByRole('dialog', { name: '経過時間タイトル' });
+  await card.getByLabel('自由入力タイトル').fill(free);
+  if (select !== undefined) await card.getByRole('combobox', { name: 'タイトル選択' }).selectOption(select ? { label: select } : '');
+  await card.getByRole('button', { name: '決定' }).click();
+  await expect(card).toHaveCount(0);
+}

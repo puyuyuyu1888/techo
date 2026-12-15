@@ -693,8 +693,6 @@ textarea.text {
 .elapsed-content { display: flex; align-items: center; min-width: 0; text-align: left; padding: 8px 0; margin-left: calc(6.5em + 10px); font-size: 14px; font-weight: 400; white-space: nowrap; overflow: hidden; min-height: 48px; }
 .elapsed-content .entry-title { flex: 0 1 auto; }
 .entry-duration { flex: 0 0 auto; }
-.elapsed-content input { width: 0; flex: 1; min-width: 0; min-height: 0; padding: 4px 2px; border: 0; border-bottom: 1px solid var(--s-border); background: transparent; font-size: 16px; }
-.elapsed-content input:focus-visible { outline-offset: -2px; }
 /* ボタン */
 .secondary, .primary, .danger-fill { min-height: 46px; border-radius: 10px; padding: 10px 14px; font-weight: 500; }
 .secondary { border: 1px solid var(--s-border) !important; color: var(--s-text-soft); }
@@ -717,6 +715,7 @@ textarea.text {
 .field-error { font-size: 13px; color: var(--red); margin-top: 12px; line-height: 1.6; }
 .entry-editor fieldset { min-inline-size: 0; border: 0; padding: 0; margin: 0; }
 .editor-input-row { display: grid; grid-template-columns: 88px minmax(0, 1fr) 68px; gap: 6px; align-items: center; }
+.elapsed-input-row { grid-template-columns: minmax(0, 1fr) 68px; } /* 経過時間タイトルの入力カード：時刻の欄がない */
 .entry-editor input:not([type=checkbox]), .entry-editor select { border: 1px solid var(--s-border); border-radius: 8px; background: var(--s-surface-2); width: 100%; padding: 8px 4px; min-height: 46px; }
 .entry-editor input[type=time] { font-size: 14px; min-width: 0; appearance: auto; }
 .entry-editor input[type=time]::-webkit-calendar-picker-indicator { margin: 0; padding: 0; width: 12px; }

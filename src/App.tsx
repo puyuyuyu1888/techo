@@ -9,7 +9,7 @@ import {
   newRule, occKey, occurrencesOf, recDueCount, ruleText, sameSet, setDailyCheck, setDailyName, setRuleName, finishRule, todayKey, toggleOccurrence,
   type Data, type ListChild, type ListTab, type MemoTab, type Tab, type TrashEntry, type UserTab, type UserTabType,
   calendarDays, currentRow, dayLabel, displayTitle, dowOfKey, emptyDay, formatElapsed, hasSchedule, parseKey, pointTime, removeEntry, saveEntry,
-  saveTitle, setDay, setElapsedTitle, shiftDay, timelineRows, type Entry, type TitleOption,
+  saveTitle, setDay, setElapsedTitle, shiftDay, timelineRows, type Entry, type TitleOption, elapsedDisplay, hasElapsedTitle, fillElapsedTitles, withElapsedTitle, type TitleListKey,
   activeTitles, applyPreset, buildAiReview, clearEntries, findPreset, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries,
   removePreset, removeTitle, renamePreset, savePreset, setPresetEntries, upsertEntry, type Preset,
   backupFilename, parseBackup, serializeBackup,
@@ -59,6 +59,7 @@ const ICON = {
   backup: 'M9 3L5 6.99h3V14h2V6.99h3L9 3zm7 14.01V10h-2v7.01h-3L15 21l4-3.99h-3z',
   download: 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z',
   upload: 'M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z',
+  timer: 'M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61l1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42C16.07 4.74 14.12 4 12 4c-4.97 0-9 4.03-9 9s4.02 9 9 9 9-4.03 9-9c0-2.12-.74-4.07-1.97-5.61zM12 20c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z',
   history: 'M13 3c-4.97 0-9 4.03-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42C8.27 19.99 10.51 21 13 21c4.97 0 9-4.03 9-9s-4.03-9-9-9zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z',
 } as const;
 type IconName = keyof typeof ICON;
@@ -925,20 +926,15 @@ function DayTitle({ initial, readOnly, onChange, onFlush }: { initial: string; r
     onChange={e => { setValue(e.target.value); onChange(e.target.value); }} onBlur={onFlush}
     onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur(); }} />;
 }
-/** 経過時間の行。タイトルは初期状態で空欄、タップで入力（自動保存）。経過時間の値は編集させない。 */
-function ElapsedContent({ entry, minutes, preview, onDraft, onFlush }: { entry: Entry; minutes: number; preview: boolean; onDraft: (v: string) => void; onFlush: () => void }) {
-  const [editing, setEditing] = useState(false), [text, setText] = useState(entry.elapsedTitle);
+/** 経過時間の行。タイトル（自由入力＋選択）がなければ「（30分）」だけ。タップで入力カードを開く。経過時間の値は編集させない。 */
+function ElapsedContent({ title, minutes, preview, onEdit }: { title: string; minutes: number; preview: boolean; onEdit: () => void }) {
   const duration = `（${formatElapsed(minutes)}）`;
-  return editing
-    ? <div className="elapsed-content"><input autoFocus aria-label="経過時間タイトル" value={text}
-      onChange={e => { setText(e.target.value); onDraft(e.target.value); }} onBlur={() => { onFlush(); setEditing(false); }}
-      onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur(); }} /><span className="entry-duration">{duration}</span></div>
-    : <button type="button" className="elapsed-content" aria-label={`${text}${duration}を編集`} tabIndex={preview ? -1 : undefined}
-      onClick={preview ? undefined : () => setEditing(true)}><span className="entry-title">{text}</span><span className="entry-duration">{duration}</span></button>;
+  return <button type="button" className="elapsed-content" aria-label={`${title}${duration}を編集`} tabIndex={preview ? -1 : undefined}
+    onClick={preview ? undefined : onEdit}><span className="entry-title">{title}</span><span className="entry-duration">{duration}</span></button>;
 }
 /** 時刻・経過時間の一覧。今日の画面では、現在時刻にあたる行に「▶」を付ける。 */
-function Timeline({ entries, titles, active, preview, onEdit, onElapsedDraft, onFlush }: {
-  entries: Entry[]; titles: TitleOption[]; active?: string; preview: boolean; onEdit: (id: string) => void; onElapsedDraft: (id: string, v: string) => void; onFlush: () => void;
+function Timeline({ entries, titles, elapsedTitles, active, preview, onEdit, onEditElapsed }: {
+  entries: Entry[]; titles: TitleOption[]; elapsedTitles: TitleOption[]; active?: string; preview: boolean; onEdit: (id: string) => void; onEditElapsed: (id: string) => void;
 }) {
   return <div className="timeline">{timelineRows(entries).map(row => {
     const key = `${row.kind}:${row.entry.id}`, title = displayTitle(row.entry, titles);
@@ -947,7 +943,7 @@ function Timeline({ entries, titles, active, preview, onEdit, onElapsedDraft, on
       {row.kind === 'time'
         ? <div className="entry-content"><button type="button" className="entry-time" aria-label={`${pointTime(row.entry)}を修正`} tabIndex={preview ? -1 : undefined}
           onClick={preview ? undefined : () => onEdit(row.entry.id)}>{pointTime(row.entry)}</button><span className="entry-title">{title}</span></div>
-        : <ElapsedContent entry={row.entry} minutes={row.minutes} preview={preview} onDraft={v => onElapsedDraft(row.entry.id, v)} onFlush={onFlush} />}
+        : <ElapsedContent title={elapsedDisplay(row.entry, elapsedTitles)} minutes={row.minutes} preview={preview} onEdit={() => onEditElapsed(row.entry.id)} />}
     </div>;
   })}</div>;
 }
@@ -957,10 +953,10 @@ function Timeline({ entries, titles, active, preview, onEdit, onElapsedDraft, on
  * 「今日の予定」タブ（from が 'today'）では、← を出さず、左右スワイプはタブの移動（この画面では受け取らない）にする。
  * ヘッダーの右端：今日以外の日を表示しているときは「今日」、「今日の予定」タブでは「翌日 ›」も出す。
  */
-function DayView({ data, date, today, from, preview, db, imageVersion, weather, update, flush, onBack, onMove, onToday, onAddTime, onEditTime, onImageCount }: {
+function DayView({ data, date, today, from, preview, db, imageVersion, weather, update, flush, onBack, onMove, onToday, onAddTime, onEditTime, onEditElapsed, onImageCount }: {
   data: Data; date: string; today: string; from: SchedTab | 'today'; preview: boolean; db: AppDatabase | null; imageVersion: number; weather: Weather | null;
   update: (fn: (d: Data) => Data, immediate?: boolean) => void; flush: () => void;
-  onBack: () => void; onMove: (delta: number) => void; onToday: () => void; onAddTime: () => void; onEditTime: (id: string) => void; onImageCount?: (n: number) => void;
+  onBack: () => void; onMove: (delta: number) => void; onToday: () => void; onAddTime: () => void; onEditTime: (id: string) => void; onEditElapsed: (id: string) => void; onImageCount?: (n: number) => void;
 }) {
   const daySwipe = !preview && from !== 'today';
   const ref = useRef<HTMLElement>(null), slide = useRef<'' | 'next' | 'prev'>('');
@@ -1023,8 +1019,7 @@ function DayView({ data, date, today, from, preview, db, imageVersion, weather, 
       <button type="button" className="icon-button add-time" aria-label="時刻を追加" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : onAddTime}>＋</button>
     </div>
     <div className="schedule-area">
-      <Timeline key={date} entries={day.entries} titles={data.titles} active={active} preview={preview} onEdit={onEditTime} onFlush={flush}
-        onElapsedDraft={(id, v) => { if (!/[\r\n]/.test(v)) update(x => setElapsedTitle(x, date, id, v), false); }} />
+      <Timeline key={date} entries={day.entries} titles={data.titles} elapsedTitles={data.elapsedTitles} active={active} preview={preview} onEdit={onEditTime} onEditElapsed={onEditElapsed} />
       {!preview && db && <DayImages key={`images:${date}`} db={db} date={date} version={imageVersion} onCount={date === today ? onImageCount : undefined} />}
     </div>
   </section>;
@@ -1141,7 +1136,7 @@ function EntryEditor({ state, data, onSave, onCancel, onDelete, onAddImages, del
   return <Modal className="time-modal" title={confirmDelete ? '時刻を削除' : state.mode === 'new' ? '新規時刻入力' : '時刻の修正'} busy={saving || imageBusy} onClose={onCancel} footer={footer}>
     {confirmDelete ? <>
       <p className="confirm-text">この時刻を削除しますか？</p>
-      {state.entry.elapsedTitle && <p className="confirm-text">経過時間タイトル「{state.entry.elapsedTitle}」も削除されます。</p>}
+      {hasElapsedTitle(state.entry) && <p className="confirm-text">経過時間タイトル「{elapsedDisplay(state.entry, data.elapsedTitles)}」も削除されます。</p>}
       {error && <p className="field-error" role="alert">{error}</p>}
       <div className="confirm-actions">
         <button type="button" className="secondary" disabled={saving} onClick={() => { setConfirmDelete(false); setError(''); }}>キャンセル</button>
@@ -1164,6 +1159,38 @@ function EntryEditor({ state, data, onSave, onCancel, onDelete, onAddImages, del
         {state.mode === 'edit' && <button className="danger text-button" type="button" onClick={() => { if (deleteBlocked) { setError(deleteBlocked); return; } setError(''); setConfirmDelete(true); }}>削除</button>}
       </fieldset>
     </form>}
+  </Modal>;
+}
+
+/** 経過時間タイトルの入力（時刻の入力カードと同じ形：自由入力と選択。両方空で決定するとタイトルを消す）。保存に成功してから閉じる。 */
+type ElapsedEditorState = { target: 'day' | 'preset'; date: string; entry: Entry };
+function ElapsedEditor({ state, data, onSave, onCancel }: {
+  state: ElapsedEditorState; data: Data; onSave: (free: string, titleId: string | null, created: TitleOption[]) => Promise<void>; onCancel: () => void;
+}) {
+  const [free, setFree] = useState(state.entry.elapsedTitle), [titleId, setTitleId] = useState(state.entry.elapsedTitleId);
+  const [created, setCreated] = useState<TitleOption[]>([]), [adding, setAdding] = useState(false);
+  const { error, saving, run } = useSubmit();
+  const createTitle = (name: string): string => {
+    const option = { id: createId(), name: name.trim() };
+    saveTitle({ ...data, elapsedTitles: [...data.elapsedTitles, ...created] }, option, 'elapsedTitles'); // 同じ名前などを確かめる
+    setCreated(old => [...old, option]);
+    return option.id;
+  };
+  return <Modal className="time-modal" title="経過時間タイトル" busy={saving} onClose={onCancel}>
+    <form className="entry-editor" aria-label="経過時間タイトルの編集" noValidate onSubmit={e => { e.preventDefault(); void run(() => onSave(free, titleId, created)); }}>
+      <fieldset disabled={saving}>
+        <div className="editor-input-row elapsed-input-row">
+          <input aria-label="自由入力タイトル" value={free} onChange={e => setFree(e.target.value)} />
+          <OptionSelect label="タイトル選択" options={[...data.elapsedTitles, ...created]} value={titleId ?? ''} emptyLabel="選択"
+            onChange={id => setTitleId(id || null)} onCreate={createTitle} onAddingChange={setAdding} />
+        </div>
+        <div className="editor-control-row">
+          <button className="primary" type="submit" disabled={adding}>決定</button>
+          <button className="secondary" type="button" onClick={onCancel}>キャンセル</button>
+        </div>
+        {error && <p className="field-error" role="alert">{error}</p>}
+      </fieldset>
+    </form>
   </Modal>;
 }
 
@@ -1222,21 +1249,21 @@ function SortableList<T extends { id: string }>({ items, onChange, render, label
   </div>;
 }
 
-/** 予定タイトル一覧：タイトル候補の追加・名前の変更・削除・ドラッグでの並べ替え。 */
-function TitleManager({ data, update, onBack }: { data: Data; update: (fn: (d: Data) => Data) => void; onBack: () => void }) {
+/** 予定タイトル一覧・経過時間タイトル一覧（kind で選ぶ。同じ画面）：タイトル候補の追加・名前の変更・削除・ドラッグでの並べ替え。 */
+function TitleManager({ data, kind, update, onBack }: { data: Data; kind: TitleListKey; update: (fn: (d: Data) => Data) => void; onBack: () => void }) {
   const [edit, setEdit] = useState<TitleOption | null>(null), [name, setName] = useState(''), [deleting, setDeleting] = useState<TitleOption | null>(null), [error, setError] = useState('');
-  return <Screen title="予定タイトル一覧" onBack={onBack}>
+  return <Screen title={kind === 'titles' ? '予定タイトル一覧' : '経過時間タイトル一覧'} onBack={onBack}>
     <div className="screen-body sch manager">
-      <SortableList items={activeTitles(data)} onChange={items => update(d => orderTitles(d, items))} label={t => t.name} render={option => <>
+      <SortableList items={activeTitles(data, kind)} onChange={items => update(d => orderTitles(d, items, kind))} label={t => t.name} render={option => <>
         <button type="button" className="option-row" onClick={() => { setEdit(option); setName(option.name); setError(''); }}>{option.name}</button>
         <button type="button" className="icon-button danger" aria-label={`${option.name}を削除`} onClick={() => setDeleting(option)}><Icon name="trash" /></button>
       </>} />
       <button type="button" className="add-option secondary" onClick={() => { setEdit({ id: createId(), name: '' }); setName(''); setError(''); }}>＋ 追加</button>
     </div>
-    {edit && <Modal title={data.titles.some(t => t.id === edit.id) ? '名前を編集' : '新規追加'} onClose={() => setEdit(null)}>
+    {edit && <Modal title={data[kind].some(t => t.id === edit.id) ? '名前を編集' : '新規追加'} onClose={() => setEdit(null)}>
       <form className="option-editor" noValidate onSubmit={e => {
         e.preventDefault();
-        try { const next = saveTitle(data, { ...edit, name }); update(() => next); setEdit(null); } catch (err) { setError((err as Error).message); }
+        try { const next = saveTitle(data, { ...edit, name }, kind); update(() => next); setEdit(null); } catch (err) { setError((err as Error).message); }
       }}>
         <label>名前<input autoFocus required value={name} onChange={e => setName(e.target.value)} /></label>
         {error && <p className="field-error" role="alert">{error}</p>}
@@ -1246,7 +1273,7 @@ function TitleManager({ data, update, onBack }: { data: Data; update: (fn: (d: D
     {deleting && <Modal title="候補を削除" onClose={() => setDeleting(null)}>
       <p className="confirm-text">「{deleting.name}」を削除しますか？</p>
       <div className="confirm-actions"><button type="button" className="secondary" onClick={() => setDeleting(null)}>キャンセル</button>
-        <button type="button" className="danger-fill" onClick={() => { update(d => removeTitle(d, deleting.id)); setDeleting(null); }}>削除</button></div>
+        <button type="button" className="danger-fill" onClick={() => { update(d => removeTitle(d, deleting.id, kind)); setDeleting(null); }}>削除</button></div>
     </Modal>}
   </Screen>;
 }
@@ -1414,7 +1441,7 @@ function PasteConfirm({ items, onAdd, onCancel }: { items: PastedItem[]; onAdd: 
 /** この日の予定を全削除（確認画面）。保存に成功してから閉じる。 */
 function ClearDayConfirm({ date, entries, today, onConfirm, onCancel }: { date: string; entries: Entry[]; today: string; onConfirm: () => Promise<void>; onCancel: () => void }) {
   const { error, saving, run } = useSubmit();
-  const titled = entries.filter(e => e.elapsedTitle.trim()).length;
+  const titled = entries.filter(hasElapsedTitle).length; // 経過時間タイトル：自由入力か選択のどちらかがあるもの
   return <Modal className="time-modal" title="予定を全削除" busy={saving} onClose={onCancel}>
     <p className="confirm-text">{longDateLabel(date, parseKey(today).y)}の時刻{entries.length}件{titled ? `と、経過時間タイトル${titled}件` : ''}を削除します。日付タイトルは残ります。</p>
     {error && <p className="field-error" role="alert">{error}</p>}
@@ -1486,13 +1513,13 @@ function PresetManager({ data, onOpen, onAction, onBack }: { data: Data; onOpen:
   </Screen>;
 }
 /** プリセット編集画面：日別画面と同じ部品で時刻を編集する（日付タイトル・画像・「▶」はない）。 */
-function PresetEditView({ name, entries, titles, onBack, onAdd, onEdit, onElapsedDraft, onFlush }: {
-  name: string; entries: Entry[]; titles: TitleOption[]; onBack: () => void; onAdd: () => void; onEdit: (id: string) => void; onElapsedDraft: (id: string, v: string) => void; onFlush: () => void;
+function PresetEditView({ name, entries, titles, elapsedTitles, onBack, onAdd, onEdit, onEditElapsed }: {
+  name: string; entries: Entry[]; titles: TitleOption[]; elapsedTitles: TitleOption[]; onBack: () => void; onAdd: () => void; onEdit: (id: string) => void; onEditElapsed: (id: string) => void;
 }) {
   return <Screen title={name} onBack={onBack}>
     <div className="screen-body sch preset-detail">
       <div className="day-meta preset-meta"><span className="preset-meta-space" /><button type="button" className="icon-button add-time" aria-label="時刻を追加" onClick={onAdd}>＋</button></div>
-      <div className="schedule-area"><Timeline entries={entries} titles={titles} preview={false} onEdit={onEdit} onFlush={onFlush} onElapsedDraft={onElapsedDraft} /></div>
+      <div className="schedule-area"><Timeline entries={entries} titles={titles} elapsedTitles={elapsedTitles} preview={false} onEdit={onEdit} onEditElapsed={onEditElapsed} /></div>
     </div>
   </Screen>;
 }
@@ -1592,6 +1619,11 @@ const CHANGELOG: readonly ChangelogDay[] = [
     '「今日の予定」で、「翌日 ›」を押して翌日以降の予定も見られるようにしました',
     '日別画面に、今日の表示にすぐ戻れる「今日」ボタンを付けました',
     '天気の表示を、日付のすぐ横に移しました',
+  ] },
+  { date: '2026.12.16', items: [
+    '経過時間のタイトルを、時刻のタイトルと同じように、自由に入力したり選択肢から選んだりできるようにしました',
+    'メニューに「経過時間タイトル一覧」を追加し、経過時間のタイトルの選択肢を追加・変更・並べ替えできるようにしました',
+    '駅の出発・到着などの組み合わせで、経過時間のタイトルが自動で入るようにしました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -1834,6 +1866,7 @@ type ViewContext = {
   /** 「今日の予定」タブの表示日を delta 日進める（0 なら今日に戻す）。 */
   moveTodayTab: (delta: number) => void;
   openEntry: (date: string, id: string | null) => void;
+  openElapsed: (date: string, id: string) => void;
   setTodayImages: (has: boolean) => void;
   weather: Weather | null;
   db: AppDatabase | null;
@@ -1861,12 +1894,12 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
     // 今日の日別画面（カレンダー・予定一覧から開く日別画面と同じデータ）。「翌日 ›」で翌日以降も表示できる（隣のタブとして見せるときは今日）
     const day = preview ? ctx.today : ctx.todayTabDay;
     body = <DayView data={ctx.data} date={day} today={ctx.today} from="today" preview={preview} db={ctx.db} imageVersion={ctx.imageVersion} weather={ctx.weather} update={ctx.updateData} flush={ctx.flush}
-      onBack={() => {}} onMove={delta => ctx.moveTodayTab(delta)} onToday={() => ctx.moveTodayTab(0)} onAddTime={() => ctx.openEntry(day, null)} onEditTime={id => ctx.openEntry(day, id)} onImageCount={n => ctx.setTodayImages(n > 0)} />;
+      onBack={() => {}} onMove={delta => ctx.moveTodayTab(delta)} onToday={() => ctx.moveTodayTab(0)} onAddTime={() => ctx.openEntry(day, null)} onEditTime={id => ctx.openEntry(day, id)} onEditElapsed={id => ctx.openElapsed(day, id)} onImageCount={n => ctx.setTodayImages(n > 0)} />;
   } else if (tab.type === 'calendar' || tab.type === 'agenda') {
     const from = tab.type, day = ctx.dayOpen[from];
     body = day
       ? <DayView data={ctx.data} date={day} today={ctx.today} from={from} preview={preview} db={ctx.db} imageVersion={ctx.imageVersion} weather={ctx.weather} update={ctx.updateData} flush={ctx.flush}
-        onBack={requestBack} onMove={delta => ctx.moveDay(from, delta)} onToday={() => ctx.openDay(from, ctx.today)} onAddTime={() => ctx.openEntry(day, null)} onEditTime={id => ctx.openEntry(day, id)} onImageCount={n => ctx.setTodayImages(n > 0)} />
+        onBack={requestBack} onMove={delta => ctx.moveDay(from, delta)} onToday={() => ctx.openDay(from, ctx.today)} onAddTime={() => ctx.openEntry(day, null)} onEditTime={id => ctx.openEntry(day, id)} onEditElapsed={id => ctx.openElapsed(day, id)} onImageCount={n => ctx.setTodayImages(n > 0)} />
       : from === 'calendar'
         // 隣のタブとして見せるときは、切り替えたときと同じ今月を表示する
         ? <CalendarView data={ctx.data} today={ctx.today} month={preview ? monthOf(ctx.today) : ctx.calMonth} preview={preview} onMonth={ctx.setCalMonth} onOpen={k => ctx.openDay(from, k)} />
@@ -2030,9 +2063,10 @@ export default function App() {
   const [calMonth, setCalMonth] = useState<Month>(() => monthOf(todayKey()));
   const agendaPos = useRef<ListPosition | null>(null);
   const [entryEditor, setEntryEditor] = useState<EntryEditorState | null>(null);
+  const [elapsedEditor, setElapsedEditor] = useState<ElapsedEditorState | null>(null);
   // 予定の追加機能：画像の読み直し用の番号、予定タイトル一覧・プリセット管理・プリセット編集画面、各確認画面、短いお知らせ
   const [imageVersion, setImageVersion] = useState(0);
-  const [titlesOpen, setTitlesOpen] = useState(false), [presetsOpen, setPresetsOpen] = useState(false);
+  const [titlesOpen, setTitlesOpen] = useState<TitleListKey | null>(null), [presetsOpen, setPresetsOpen] = useState(false);
   // プリセット編集画面：開いている間だけ時刻に ID を付けて、日別画面と同じ部品で編集する
   const [presetView, setPresetView] = useState<{ id: string; entries: Entry[] } | null>(null);
   const presetViewRef = useRef(presetView);
@@ -2357,7 +2391,7 @@ export default function App() {
     if (from !== 'calendar' && from !== 'agenda') return;
     const date = dayOpenRef.current[from];
     if (from === 'calendar' && date) setCalMonth(monthOf(date));
-    setEntryEditor(null); setPresetDialog(null); setClearing(null);
+    setEntryEditor(null); setElapsedEditor(null); setPresetDialog(null); setClearing(null);
     setDayOpen(cur => ({ ...cur, [from]: null }));
     window.scrollTo(0, 0);
   };
@@ -2387,9 +2421,14 @@ export default function App() {
     moveTodayTab: delta => { setTodayShown(delta === 0 ? null : shiftDay(todayTabDay, delta)); window.scrollTo(0, 0); },
     setTodayImages,
     weather,
+    openElapsed: (date, id) => {
+      flush();
+      const entry = dataRef.current?.days[date]?.entries.find(e => e.id === id);
+      if (entry) setElapsedEditor({ target: 'day', date, entry: { ...entry } });
+    },
     openEntry: (date, id) => {
       flush();
-      const entry = id ? dataRef.current?.days[date]?.entries.find(e => e.id === id) : { id: createId(), time: '', nextDay: false, freeTitle: '', titleId: null, elapsedTitle: '' };
+      const entry = id ? dataRef.current?.days[date]?.entries.find(e => e.id === id) : { id: createId(), time: '', nextDay: false, freeTitle: '', titleId: null, elapsedTitle: '', elapsedTitleId: null };
       if (entry) setEntryEditor({ date, mode: id ? 'edit' : 'new', entry: { ...entry } });
     },
     db: db.current,
@@ -2440,10 +2479,10 @@ export default function App() {
   const showTrash = () => { update(purgeTrash(dataRef.current!)); setMenuView('trash'); };
 
   // 全画面の画面を開いている間は、タブ（⋮ 以外）とメニューの一部の項目を押せない
-  const screenOpen = dailyEditor || recEditor || titlesOpen || presetsOpen || !!presetView || changelogOpen || cashPastOpen;
+  const screenOpen = dailyEditor || recEditor || !!titlesOpen || presetsOpen || !!presetView || changelogOpen || cashPastOpen;
   const dayScreen = !!activeDay && !screenOpen; // 日別画面を表示しているとき（AI確認用コピー・全削除・プリセットの作成と読み込み）
   const currentPreset = presetView ? data?.presets.find(p => p.id === presetView.id) : undefined;
-  const openTitles = () => { closeMenu(); setTitlesOpen(true); };
+  const openTitles = (kind: TitleListKey) => { closeMenu(); setTitlesOpen(kind); };
   // 「プリセット管理」：日別画面では作成・読み込み・編集を選ぶ画面を出し、それ以外ではプリセット管理画面へ移る
   const openPresets = () => { closeMenu(); if (dayScreen) setPresetDialog('choose'); else setPresetsOpen(true); };
   /** 貼り付けて追加：クリップボードの文字を読み取る（読めなければ貼り付け用の入力欄を出す）。外部とは通信しない。 */
@@ -2472,7 +2511,7 @@ export default function App() {
   const copyForAi = async () => {
     const date = activeDay, d = dataRef.current;
     if (!date || !d) return;
-    const text = buildAiReview(date, d.days[date]?.entries ?? [], d.titles);
+    const text = buildAiReview(date, d.days[date]?.entries ?? [], d.titles, d.elapsedTitles);
     closeMenu();
     if (text === null) { setToast('予定がありません'); return; }
     if (await copyReviewText(text, document.body)) setToast('コピーしました'); else setManualCopy(text);
@@ -2515,7 +2554,7 @@ export default function App() {
     dataRef.current = restored;
     setData(restored); setStorageError('');
     // 開いている画面をすべて閉じて、最初から表示する
-    setImporting(null); setLegacy(null); setEntryEditor(null); setPresetEditor(null); setPresetView(null); setPresetsOpen(false); setTitlesOpen(false);
+    setImporting(null); setLegacy(null); setEntryEditor(null); setPresetEditor(null); setPresetView(null); setPresetsOpen(false); setTitlesOpen(null); setElapsedEditor(null);
     setDailyEditor(false); setRecEditor(false); setRuleDetail(null); setChangelogOpen(false); setPresetDialog(null); setClearing(null);
     setDayOpen({ calendar: null, agenda: null }); setCalMonth(monthOf(todayKey())); agendaPos.current = null;
     setTitleEdit(null); setDoneOpen(new Set()); setOpenParents(new Set()); setRecScroll(n => n + 1); setImageVersion(v => v + 1);
@@ -2558,7 +2597,8 @@ export default function App() {
         <SheetItem icon="reorder" label="タブの並び替え" disabled={screenOpen} onClick={() => setMenuView('reorder')} />
         <SheetItem icon="close" label="タブの削除" disabled={screenOpen || !activeTab || !isUserTab(activeTab)} onClick={deleteActive} />
         <SheetItem icon="trash" label="ゴミ箱" disabled={screenOpen} onClick={showTrash} />
-        <SheetItem icon="label" label="予定タイトル一覧" disabled={screenOpen} onClick={openTitles} />
+        <SheetItem icon="label" label="予定タイトル一覧" disabled={screenOpen} onClick={() => openTitles('titles')} />
+        <SheetItem icon="timer" label="経過時間タイトル一覧" disabled={screenOpen} onClick={() => openTitles('elapsedTitles')} />
         <SheetItem icon="preset" label="プリセット管理" disabled={screenOpen} onClick={openPresets} />
         <SheetItem icon="backup" label="バックアップ" disabled={screenOpen} onClick={() => setMenuView('backup')} />
         {dayScreen && <SheetItem icon="copy" label="AI確認用コピー" onClick={() => void copyForAi()} />}
@@ -2594,20 +2634,14 @@ export default function App() {
     {data && dailyEditor && <DailyEditor data={data} today={today} update={updateWith} latest={() => dataRef.current!} openPopup={setPopup} onBack={() => setDailyEditor(false)} />}
     {data && recEditor && <RecEditor data={data} update={updateWith} openPopup={setPopup} onOpen={openRuleDetail} onNew={newRuleDetail} onBack={closeRecEditor} />}
     {data && ruleDetail && <RuleDetail key={ruleDetail.id} data={data} today={today} ruleId={ruleDetail.id} isNew={ruleDetail.isNew} update={updateWith} onBack={closeRuleDetail} />}
-    {data && titlesOpen && <TitleManager data={data} update={updateWith} onBack={() => setTitlesOpen(false)} />}
+    {data && titlesOpen && <TitleManager key={titlesOpen} data={data} kind={titlesOpen} update={updateWith} onBack={() => setTitlesOpen(null)} />}
     {data && presetsOpen && <PresetManager data={data} onAction={setPresetAction} onBack={() => setPresetsOpen(false)}
       onOpen={preset => { flush(); setPresetView({ id: preset.id, entries: presetViewEntries(preset) }); }} />}
-    {data && presetView && <PresetEditView name={currentPreset?.name ?? ''} entries={presetView.entries} titles={data.titles} onFlush={flush}
-      onBack={() => { flush(); setPresetView(null); setPresetEditor(null); }}
-      onAdd={() => { flush(); setPresetEditor({ date: '', mode: 'new', entry: { id: createId(), time: '', nextDay: false, freeTitle: '', titleId: null, elapsedTitle: '' } }); }}
+    {data && presetView && <PresetEditView name={currentPreset?.name ?? ''} entries={presetView.entries} titles={data.titles} elapsedTitles={data.elapsedTitles}
+      onBack={() => { flush(); setPresetView(null); setPresetEditor(null); setElapsedEditor(null); }}
+      onAdd={() => { flush(); setPresetEditor({ date: '', mode: 'new', entry: { id: createId(), time: '', nextDay: false, freeTitle: '', titleId: null, elapsedTitle: '', elapsedTitleId: null } }); }}
       onEdit={id => { flush(); const entry = presetView.entries.find(e => e.id === id); if (entry) setPresetEditor({ date: '', mode: 'edit', entry: { ...entry } }); }}
-      onElapsedDraft={(id, v) => {
-        const view = presetViewRef.current;
-        if (!view || /[\r\n]/.test(v)) return;
-        const next = { ...view, entries: view.entries.map(e => e.id === id ? { ...e, elapsedTitle: v } : e) };
-        presetViewRef.current = next; setPresetView(next);
-        updateWith(d => setPresetEntries(d, next.id, next.entries), false);
-      }} />}
+      onEditElapsed={id => { flush(); const entry = presetView.entries.find(e => e.id === id); if (entry) setElapsedEditor({ target: 'preset', date: '', entry: { ...entry } }); }} />}
     {data && presetEditor && presetView && <EntryEditor key={presetEditor.entry.id} state={presetEditor} data={data} onCancel={() => setPresetEditor(null)}
       deleteBlocked={presetView.entries.length <= 1 ? LAST_PRESET_ENTRY : undefined}
       onSave={async (entry, created) => {
@@ -2682,13 +2716,29 @@ export default function App() {
       onSave={async (entry, created) => {
         let next = dataRef.current!;
         for (const option of created) next = saveTitle(next, option);
-        await commitNow(saveEntry(next, entryEditor.date, entry));
+        // 時刻を追加・変更したら、タイトルが空の経過時間に自動で入れる（今日より前の日は除く）
+        await commitNow(fillElapsedTitles(saveEntry(next, entryEditor.date, entry), entryEditor.date, todayKey()));
         setEntryEditor(null);
       }}
       onDelete={async () => {
         if (entryEditor.mode !== 'edit') return;
-        await commitNow(removeEntry(dataRef.current!, entryEditor.date, entryEditor.entry.id));
+        await commitNow(fillElapsedTitles(removeEntry(dataRef.current!, entryEditor.date, entryEditor.entry.id), entryEditor.date, todayKey()));
         setEntryEditor(null);
+      }} />}
+    {data && elapsedEditor && <ElapsedEditor key={elapsedEditor.entry.id} state={elapsedEditor} data={data} onCancel={() => setElapsedEditor(null)}
+      onSave={async (free, titleId, created) => {
+        let next = dataRef.current!;
+        for (const option of created) next = saveTitle(next, option, 'elapsedTitles');
+        const { target, date, entry } = elapsedEditor;
+        if (target === 'day') await commitNow(setElapsedTitle(next, date, entry.id, free, titleId));
+        else {
+          const view = presetViewRef.current;
+          if (!view) throw new Error('プリセットが見つかりません。');
+          const entries = withElapsedTitle(view.entries, next.elapsedTitles, entry.id, free, titleId);
+          await commitNow(setPresetEntries(next, view.id, entries));
+          setPresetView(old => old && { ...old, entries });
+        }
+        setElapsedEditor(null);
       }} />}
     <MenuSheet open={menu} onClose={closeMenu}>{sheet}</MenuSheet>
     {popup && <PopupMenu popup={popup} onClose={() => { popup.onClose?.(); setPopup(null); }} />}

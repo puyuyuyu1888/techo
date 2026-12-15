@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { activeTab, forecast, fulfillForecast, longPress, menuItem, open, savedActive, savedData, swipe, tabNames, test, WEATHER_API } from './helpers';
+import { activeTab, forecast, fulfillForecast, longPress, menuItem, open, savedActive, savedData, setElapsed, swipe, tabNames, test, WEATHER_API } from './helpers';
 import { WEATHER_URL } from '../src/weather';
 
 test.describe('タブ列と起動', () => {
@@ -438,9 +438,7 @@ test.describe('予定（カレンダー・予定一覧・日別画面）', () =>
     await expect(elapsed).toHaveText('（3時間）');
     await expect(page.locator('.elapsed-row').getByLabel('現在の予定')).toHaveText('▶');
     await expect(page.locator('.current-icon')).toHaveCount(1);
-    await elapsed.click();
-    await page.keyboard.type('準備');
-    await page.keyboard.press('Enter');
+    await setElapsed(page, '準備');
     await expect(elapsed).toHaveText('準備（3時間）');
     // 同じ時刻は登録できない
     card = await add('08:00', '二度寝');
@@ -560,9 +558,7 @@ test.describe('予定の追加機能（予定タイトル一覧・プリセッ�
     await page.getByLabel('日付タイトル').fill('仕事');
     await addTime(page, '08:00', '起床');
     await addTime(page, '09:00', '作業');
-    await page.locator('.elapsed-row .elapsed-content').click();
-    await page.keyboard.type('準備');
-    await page.keyboard.press('Enter');
+    await setElapsed(page, '', '準備'); // 経過時間タイトルの選択
     await menuItem(page, 'プリセット管理');
     let choose = page.getByRole('dialog', { name: 'プリセット管理' });
     await choose.getByRole('button', { name: 'プリセット作成' }).click();
@@ -650,9 +646,7 @@ test.describe('予定の追加機能（予定タイトル一覧・プリセッ�
     await page.getByRole('button', { name: '01:00を修正' }).click();
     await page.getByRole('dialog', { name: '時刻の修正' }).getByRole('checkbox', { name: '翌日' }).check();
     await page.getByRole('dialog', { name: '時刻の修正' }).getByRole('button', { name: '決定' }).click();
-    await page.locator('.elapsed-row .elapsed-content').click();
-    await page.keyboard.type('活動');
-    await page.keyboard.press('Enter');
+    await setElapsed(page, '活動');
     await menuItem(page, 'AI確認用コピー');
     await expect(page.getByRole('status').filter({ hasText: 'コピーしました' })).toBeVisible();
     const text = (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n');
@@ -734,25 +728,25 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
   test('メニューの項目と並び順。画面に関係する項目は、その画面のときだけ出す', async ({ page }) => {
     await open(page);
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
-    expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', 'プリセット管理', 'バックアップ', '更新履歴']);
+    expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', '経過時間タイトル一覧', 'プリセット管理', 'バックアップ', '更新履歴']);
     await page.goBack();
     await page.getByRole('button', { name: '2026-12-13 今日' }).click();
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
-    expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', 'プリセット管理', 'バックアップ', 'AI確認用コピー', 'この日の予定を全削除', '更新履歴']);
+    expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', '経過時間タイトル一覧', 'プリセット管理', 'バックアップ', 'AI確認用コピー', 'この日の予定を全削除', '更新履歴']);
     // 更新履歴：全画面の画面。開いている間は「更新履歴」以外の全体の項目は押せない
     await sheet(page).getByRole('button', { name: '更新履歴' }).click();
     const history = page.getByRole('dialog', { name: '更新履歴' });
     // 統合前の2つのアプリの履歴（古い順）と、最後に統合の記録。開いたときは一番下（最新）が見える
-    await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15']);
-    await expect(history.locator('.changelog-day li')).toHaveCount(69);
+    await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15', '2026.12.16']);
+    await expect(history.locator('.changelog-day li')).toHaveCount(72);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
     await expect(history.locator('.changelog-day li').nth(54)).toHaveText('通信を減らすため、アプリを開いたときの更新の確認をやめ、更新は「最新版に更新」を押したときだけにしました');
-    await expect(history.locator('.changelog-day li').last()).toHaveText('天気の表示を、日付のすぐ横に移しました');
+    await expect(history.locator('.changelog-day li').last()).toHaveText('駅の出発・到着などの組み合わせで、経過時間のタイトルが自動で入るようにしました');
     await expect(history.locator('.changelog-day li').last()).toBeInViewport();
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
-    expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', 'プリセット管理', 'バックアップ', '更新履歴']);
+    expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', '経過時間タイトル一覧', 'プリセット管理', 'バックアップ', '更新履歴']);
     for (const name of ['新規作成', '予定タイトル一覧', 'バックアップ', '更新履歴']) await expect(sheet(page).getByRole('button', { name, exact: true })).toBeDisabled();
     await page.goBack();
     await page.goBack();
@@ -2400,4 +2394,343 @@ test.describe('天気予報', () => {
       await check();
     });
   }
+});
+
+/* ---------- 経過時間タイトル（自由入力・選択・自動入力。2026-12-16） ---------- */
+test.describe('経過時間タイトル', () => {
+  test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(new Date('2026-12-13T10:00:00+09:00')); });
+  const sheet = (page: Page) => page.getByRole('dialog', { name: 'メニュー' });
+  const rows = (page: Page) => page.locator('.page .elapsed-row .elapsed-content');
+  const card = (page: Page) => page.getByRole('dialog', { name: '経過時間タイトル' });
+  const openDay = async (page: Page, date = '2026-12-13') => { await page.getByRole('tab', { name: 'カレンダー' }).click(); await page.getByRole('button', { name: new RegExp(`^${date}`) }).click(); };
+  /** 時刻を追加する（自由入力と選択。select は選択肢の名前）。 */
+  const add = async (page: Page, time: string, free: string, select?: string) => {
+    await page.getByRole('button', { name: '時刻を追加' }).click();
+    const c = page.getByRole('dialog', { name: '新規時刻入力' });
+    await c.getByLabel('時刻', { exact: true }).fill(time);
+    if (free) await c.getByLabel('自由入力タイトル').fill(free);
+    if (select) await c.getByRole('combobox', { name: 'タイトル選択' }).selectOption({ label: select });
+    await c.getByRole('button', { name: '決定' }).click();
+    await expect(c).toHaveCount(0);
+  };
+  const editTime = async (page: Page, time: string, values: { time?: string; free?: string }) => {
+    await page.getByRole('button', { name: `${time}を修正` }).click();
+    const c = page.getByRole('dialog', { name: '時刻の修正' });
+    if (values.time) await c.getByLabel('時刻', { exact: true }).fill(values.time);
+    if (values.free !== undefined) await c.getByLabel('自由入力タイトル').fill(values.free);
+    await c.getByRole('button', { name: '決定' }).click();
+    await expect(c).toHaveCount(0);
+  };
+  /** 予定タイトル一覧に「到着」を足す（「東刈谷駅」＋「到着」の組み合わせのため）。 */
+  const addArrival = async (page: Page) => {
+    await menuItem(page, '予定タイトル一覧');
+    const screen = page.getByRole('dialog', { name: '予定タイトル一覧' });
+    await screen.getByRole('button', { name: '＋ 追加' }).click();
+    const m = page.getByRole('dialog', { name: '新規追加' });
+    await m.getByLabel('名前').fill('到着');
+    await m.getByRole('button', { name: '保存' }).click();
+    await page.goBack();
+    await expect(screen).toHaveCount(0);
+  };
+  const putData = (page: Page, value: unknown) => page.evaluate(async value => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('techo-v1', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+    await new Promise<void>((resolve, reject) => { const tx = db.transaction('app', 'readwrite'); tx.objectStore('app').put(value, 'data'); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); });
+    db.close();
+  }, value);
+
+  test('入力カード：自由入力だけ・選択だけ・組み合わせ。「タイトル（30分）」と表示し、両方空で決定すると消える。キャンセル・Esc・カードの外では変えない', async ({ page }) => {
+    await open(page);
+    await openDay(page);
+    await add(page, '08:00', '', '起床');
+    await add(page, '08:30', '', '作業');
+    await expect(rows(page)).toHaveText('（30分）');
+    await rows(page).click();
+    // 1行目：自由入力と選択、2行目：決定とキャンセル。選択肢は経過時間タイトル一覧（予定タイトル一覧とは別）
+    await expect(card(page).getByRole('combobox', { name: 'タイトル選択' }).locator('option')).toHaveText(['選択', '徒歩移動', '電車移動', '予備', '移動', '車移動', '待機', '準備', '＋ 新しいタイトルを追加']);
+    await expect(card(page).locator('.editor-control-row button')).toHaveText(['決定', 'キャンセル']);
+    await card(page).getByRole('button', { name: 'キャンセル' }).click();
+    await setElapsed(page, '朝の');
+    await expect(rows(page)).toHaveText('朝の（30分）');
+    await setElapsed(page, '', '移動');
+    await expect(rows(page)).toHaveText('移動（30分）');
+    await setElapsed(page, '電車で', '待機');
+    await expect(rows(page)).toHaveText('電車で待機（30分）');
+    await expect.poll(async () => (await savedData(page)).days['2026-12-13'].entries.find((e: { time: string }) => e.time === '08:00'))
+      .toMatchObject({ elapsedTitle: '電車で', elapsedTitleId: 'elapsed-wait' });
+    // 保存しないで閉じる：キャンセル・Esc・カードの外
+    for (const close of ['cancel', 'esc', 'outside'] as const) {
+      await rows(page).click();
+      await card(page).getByLabel('自由入力タイトル').fill('変更');
+      await card(page).getByRole('combobox', { name: 'タイトル選択' }).selectOption({ label: '予備' });
+      if (close === 'cancel') await card(page).getByRole('button', { name: 'キャンセル' }).click();
+      else if (close === 'esc') await page.keyboard.press('Escape');
+      else await page.mouse.click(5, 5);
+      await expect(card(page)).toHaveCount(0);
+      await expect(rows(page)).toHaveText('電車で待機（30分）');
+    }
+    // 戻る操作でも閉じる
+    await rows(page).click();
+    await page.goBack();
+    await expect(card(page)).toHaveCount(0);
+    await expect(page.locator('.page .day-detail')).toBeVisible();
+    // 新しい選択肢を追加して選ぶ（経過時間タイトル一覧に入る）
+    await rows(page).click();
+    await card(page).getByLabel('自由入力タイトル').fill('');
+    await card(page).getByRole('combobox', { name: 'タイトル選択' }).selectOption({ label: '＋ 新しいタイトルを追加' });
+    await card(page).getByLabel('新しいタイトル選択名').fill('乗り換え');
+    await card(page).getByRole('button', { name: '追加', exact: true }).click();
+    await card(page).getByRole('button', { name: '決定' }).click();
+    await expect(rows(page)).toHaveText('乗り換え（30分）');
+    const saved = await savedData(page);
+    expect(saved.elapsedTitles.map((t: { name: string }) => t.name)).toContain('乗り換え');
+    expect(saved.titles.map((t: { name: string }) => t.name)).not.toContain('乗り換え');
+    // 両方空で決定すると消える
+    await setElapsed(page, '', '');
+    await expect(rows(page)).toHaveText('（30分）');
+    await expect.poll(async () => (await savedData(page)).days['2026-12-13'].entries.find((e: { time: string }) => e.time === '08:00'))
+      .toMatchObject({ elapsedTitle: '', elapsedTitleId: null });
+    // 時刻を消すときの確認と、全削除の件数（自由入力か選択のどちらかがあるもの）
+    await setElapsed(page, '', '準備');
+    await page.getByRole('button', { name: '08:00を修正' }).click();
+    await page.getByRole('dialog', { name: '時刻の修正' }).getByRole('button', { name: '削除' }).click();
+    await expect(page.getByRole('dialog', { name: '時刻を削除' })).toContainText('経過時間タイトル「準備」も削除されます。');
+    await page.getByRole('dialog', { name: '時刻を削除' }).getByRole('button', { name: 'キャンセル' }).click();
+    await page.goBack();
+    await add(page, '09:00', '', '休憩');
+    await setElapsed(page, '休み', undefined, 1);
+    await add(page, '09:30', '', '食事');
+    await menuItem(page, 'この日の予定を全削除');
+    await expect(page.getByRole('dialog', { name: '予定を全削除' }).locator('.confirm-text')).toHaveText('12月13日（日）の時刻4件と、経過時間タイトル2件を削除します。日付タイトルは残ります。');
+  });
+
+  test('経過時間タイトル一覧：最初の7つ。追加・名前の変更・削除・並べ替え。同じ名前は登録できない。削除しても使っている予定には名前を残す', async ({ page }) => {
+    await open(page);
+    await openDay(page);
+    await add(page, '08:00', '', '起床');
+    await add(page, '08:30', '', '作業');
+    await setElapsed(page, '', '車移動');
+    await menuItem(page, '経過時間タイトル一覧');
+    const screen = page.getByRole('dialog', { name: '経過時間タイトル一覧' });
+    await expect(screen.locator('.option-row')).toHaveText(['徒歩移動', '電車移動', '予備', '移動', '車移動', '待機', '準備']);
+    // 追加・同じ名前
+    await screen.getByRole('button', { name: '＋ 追加' }).click();
+    let m = page.getByRole('dialog', { name: '新規追加' });
+    await m.getByLabel('名前').fill('予備');
+    await m.getByRole('button', { name: '保存' }).click();
+    await expect(m.getByRole('alert')).toHaveText('同じ名前が登録されています。');
+    await m.getByLabel('名前').fill('散歩');
+    await m.getByRole('button', { name: '保存' }).click();
+    await expect(screen.locator('.option-row')).toHaveText(['徒歩移動', '電車移動', '予備', '移動', '車移動', '待機', '準備', '散歩']);
+    // 名前の変更
+    await screen.getByRole('button', { name: '待機', exact: true }).click();
+    m = page.getByRole('dialog', { name: '名前を編集' });
+    await m.getByLabel('名前').fill('待ち');
+    await m.getByRole('button', { name: '保存' }).click();
+    // 並べ替え（つまみ）
+    await screen.getByRole('button', { name: '散歩を並べ替え' }).press('ArrowUp');
+    await expect(screen.locator('.option-row')).toHaveText(['徒歩移動', '電車移動', '予備', '移動', '車移動', '待ち', '散歩', '準備']);
+    // 削除
+    await screen.getByRole('button', { name: '車移動を削除', exact: true }).click();
+    await page.getByRole('dialog', { name: '候補を削除' }).getByRole('button', { name: '削除' }).click();
+    await expect(screen.locator('.option-row')).toHaveText(['徒歩移動', '電車移動', '予備', '移動', '待ち', '散歩', '準備']);
+    await page.goBack();
+    await expect(rows(page)).toHaveText('車移動（30分）'); // 使っている予定には名前を残す
+    await rows(page).click();
+    await expect(card(page).getByRole('combobox', { name: 'タイトル選択' }).locator('option')).toHaveText(['選択', '徒歩移動', '電車移動', '予備', '移動', '車移動', '待ち', '散歩', '準備', '＋ 新しいタイトルを追加']); // 選んでいる削除済みの候補は、元の位置に出す（予定タイトルと同じ）
+    await page.keyboard.press('Escape');
+    // 予定タイトル一覧は変わらない
+    const saved = await savedData(page);
+    expect(saved.titles.map((t: { name: string }) => t.name)).toEqual(['起床', '準備', '作業', '休憩', '食事', '移動', '就寝']);
+    expect(saved.elapsedTitles.find((t: { name: string }) => t.name === '車移動').deleted).toBe(true);
+  });
+
+  test('自動入力：出発→亀崎駅出発は徒歩移動、〇〇駅出発→〇〇駅到着は電車移動（組み合わせのタイトルでも）、〇〇到着→〇〇集合は予備。駅がなければ入らない。自分で入れたタイトルは変えない', async ({ page }) => {
+    await open(page);
+    await addArrival(page);
+    await openDay(page);
+    await add(page, '08:00', '出発');
+    await add(page, '08:20', '亀崎駅出発');
+    await expect(rows(page)).toHaveText(['徒歩移動（20分）']);
+    await add(page, '08:50', '東刈谷駅', '到着');                // 自由入力＋選択で「東刈谷駅到着」
+    await expect(rows(page)).toHaveText(['徒歩移動（20分）', '電車移動（30分）']);
+    await add(page, '09:00', '会社集合');
+    await expect(rows(page)).toHaveText(['徒歩移動（20分）', '電車移動（30分）', '予備（10分）']);
+    const saved = await savedData(page);
+    expect(saved.days['2026-12-13'].entries.map((e: { elapsedTitle: string; elapsedTitleId: string | null }) => [e.elapsedTitle, e.elapsedTitleId]))
+      .toEqual([['', 'elapsed-walk'], ['', 'elapsed-train'], ['', 'elapsed-spare'], ['', null]]);
+    // 一度入ったタイトルは、前後のタイトルが変わってもそのまま。自分で変えたものも変えない
+    await editTime(page, '08:20', { free: '家' });
+    await expect(rows(page)).toHaveText(['徒歩移動（20分）', '電車移動（30分）', '予備（10分）']);
+    await setElapsed(page, '自分で', '', 1);
+    await editTime(page, '08:20', { free: '亀崎駅出発' });
+    await expect(rows(page)).toHaveText(['徒歩移動（20分）', '自分で（30分）', '予備（10分）']);
+    // 取り消すと空のまま（次に時刻を変えたときにまた入る）
+    await setElapsed(page, '', '', 1);
+    await expect(rows(page).nth(1)).toHaveText('（30分）');
+    await editTime(page, '09:00', { time: '09:05' });
+    await expect(rows(page).nth(1)).toHaveText('電車移動（30分）');
+    // 駅がない「東刈谷到着」には入らない。間に時刻を足すと、前半に残り、後半は空欄（ルールに当たれば入る）
+    await openDay(page, '2026-12-14');
+    await add(page, '10:00', '亀崎駅出発');
+    await add(page, '10:30', '東刈谷到着');
+    await expect(rows(page)).toHaveText(['（30分）']);
+    await editTime(page, '10:30', { free: '刈谷駅到着' });
+    await expect(rows(page)).toHaveText(['電車移動（30分）']);
+    await add(page, '10:10', '大府駅到着');
+    await expect(rows(page)).toHaveText(['電車移動（10分）', '（20分）']);
+    // 時刻を削除したときも調べる
+    await openDay(page, '2026-12-15');
+    await add(page, '07:00', '出発');
+    await add(page, '07:05', 'コンビニ');
+    await add(page, '07:20', '亀崎駅出発');
+    await expect(rows(page)).toHaveText(['（5分）', '（15分）']);
+    await page.getByRole('button', { name: '07:05を修正' }).click();
+    await page.getByRole('dialog', { name: '時刻の修正' }).getByRole('button', { name: '削除' }).click();
+    await page.getByRole('dialog', { name: '時刻を削除' }).getByRole('button', { name: '削除' }).click();
+    await expect(rows(page)).toHaveText(['徒歩移動（20分）']);
+  });
+
+  test('自動入力しないとき：今日より前の日、プリセットの読み込み・編集画面、バックアップのインポート、予定アプリからの読み込み', async ({ page }) => {
+    await open(page);
+    // 今日より前の日
+    await openDay(page, '2026-12-12');
+    await add(page, '08:00', '出発');
+    await add(page, '08:20', '亀崎駅出発');
+    await expect(rows(page)).toHaveText(['（20分）']);
+    await editTime(page, '08:20', { time: '08:25' });
+    await expect(rows(page)).toHaveText(['（25分）']);
+    // プリセット（タイトルが空のまま保存し、今日に読み込んでも入らない）。編集画面で時刻を足しても入らない
+    await menuItem(page, 'プリセット管理');
+    await page.getByRole('dialog', { name: 'プリセット管理' }).getByRole('button', { name: 'プリセット作成' }).click();
+    const create = page.getByRole('dialog', { name: 'プリセット作成' });
+    await create.getByLabel('プリセット名').fill('通勤');
+    await create.getByRole('button', { name: '保存' }).click();
+    await expect(create).toHaveCount(0);
+    await openDay(page, '2026-12-13');
+    await menuItem(page, 'プリセット管理');
+    await page.getByRole('dialog', { name: 'プリセット管理' }).getByRole('button', { name: 'プリセット読み込み' }).click();
+    await page.getByRole('dialog', { name: 'プリセット読み込み' }).getByRole('button', { name: '通勤を読み込む' }).click();
+    await expect(page.locator('.page .entry-content')).toHaveText(['08:00出発', '08:25亀崎駅出発']);
+    await expect(rows(page)).toHaveText(['（25分）']);
+    await menuItem(page, 'プリセット管理');
+    await page.getByRole('dialog', { name: 'プリセット管理' }).getByRole('button', { name: 'プリセットの編集' }).click();
+    await page.getByRole('dialog', { name: 'プリセット管理' }).getByRole('button', { name: '通勤を編集' }).click();
+    const edit = page.getByRole('dialog', { name: '通勤' });
+    await edit.getByRole('button', { name: '時刻を追加' }).click();
+    const c = page.getByRole('dialog', { name: '新規時刻入力' });
+    await c.getByLabel('時刻', { exact: true }).fill('09:00');
+    await c.getByLabel('自由入力タイトル').fill('刈谷駅到着');
+    await c.getByRole('button', { name: '決定' }).click();
+    await expect(edit.locator('.elapsed-row .elapsed-content')).toHaveText(['（25分）', '（35分）']);
+    // プリセット編集画面でも、経過時間タイトルを自由入力と選択で付けられる（保存される）
+    await edit.locator('.elapsed-row .elapsed-content').nth(1).click();
+    await card(page).getByLabel('自由入力タイトル').fill('各停で');
+    await card(page).getByRole('combobox', { name: 'タイトル選択' }).selectOption({ label: '電車移動' });
+    await card(page).getByRole('button', { name: '決定' }).click();
+    await expect(edit.locator('.elapsed-row .elapsed-content')).toHaveText(['（25分）', '各停で電車移動（35分）']);
+    await expect.poll(async () => (await savedData(page)).presets[0].entries.map((e: { elapsedTitle: string; elapsedTitleId: string | null }) => [e.elapsedTitle, e.elapsedTitleId]))
+      .toEqual([['', null], ['各停で', 'elapsed-train'], ['', null]]);
+    await page.goBack(); await page.goBack();
+    // 古い形のバックアップ（経過時間のタイトルが1つの文字）：自由入力として読み込み、自動入力はしない
+    const data = await savedData(page);
+    const { elapsedTitles: _e, ...old } = data;
+    old.days = { '2026-12-13': { title: '', entries: [
+      { id: 'o1', time: '08:00', nextDay: false, freeTitle: '出発', titleId: null, elapsedTitle: '' },
+      { id: 'o2', time: '08:20', nextDay: false, freeTitle: '亀崎駅出発', titleId: null, elapsedTitle: '歩き' },
+      { id: 'o3', time: '09:00', nextDay: false, freeTitle: '刈谷駅到着', titleId: null, elapsedTitle: '' },
+    ] } };
+    old.presets = [{ id: 'op', name: '古い型', entries: [{ time: '08:00', nextDay: false, freeTitle: '起床', titleId: null, elapsedTitle: '支度' }, { time: '09:00', nextDay: false, freeTitle: '出発', titleId: null, elapsedTitle: '' }] }];
+    await menuItem(page, 'バックアップ');
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), sheet(page).getByRole('button', { name: 'インポート' }).click()]);
+    await chooser.setFiles({ name: 'old.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ format: 'techo-backup', schemaVersion: 1, exportedAt: '', data: old })) });
+    await page.getByRole('dialog', { name: 'データを置き換えますか？' }).getByRole('button', { name: '置き換える' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'インポートしました' })).toBeVisible();
+    await openDay(page);
+    await expect(rows(page)).toHaveText(['（20分）', '歩き（40分）']);
+    await expect.poll(async () => (await savedData(page)).elapsedTitles?.length).toBe(7); // 経過時間タイトル一覧は最初の7つ
+    const imported = await savedData(page);
+    expect(imported.days['2026-12-13'].entries.map((e: { elapsedTitle: string; elapsedTitleId: string | null }) => [e.elapsedTitle, e.elapsedTitleId])).toEqual([['', null], ['歩き', null], ['', null]]);
+    expect(imported.presets[0].entries.map((e: { elapsedTitle: string; elapsedTitleId: string | null }) => [e.elapsedTitle, e.elapsedTitleId])).toEqual([['支度', null], ['', null]]);
+    // 予定アプリからの読み込み：経過時間のタイトルは自由入力、自動入力はしない
+    const legacy = { format: 'hibi-timeline-backup', schemaVersion: 1, exportedAt: '2026-12-12T00:00:00.000Z', data: { version: 2, titles: [], days: {
+      '2026-12-13': { title: '', memo: '', entries: [
+        { id: 'l1', time: '08:00', nextDay: false, freeTitle: '出発', titleId: null, elapsedTitle: '' },
+        { id: 'l2', time: '08:20', nextDay: false, freeTitle: '亀崎駅出発', titleId: null, elapsedTitle: '速足' },
+        { id: 'l3', time: '09:00', nextDay: false, freeTitle: '刈谷駅到着', titleId: null, elapsedTitle: '' },
+      ] } } } };
+    await menuItem(page, 'バックアップ');
+    const [chooser2] = await Promise.all([page.waitForEvent('filechooser'), sheet(page).getByRole('button', { name: '予定アプリから読み込む（移行用）' }).click()]);
+    await chooser2.setFiles({ name: 'schedule.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(legacy)) });
+    await page.getByRole('dialog', { name: 'データを置き換えますか？' }).getByRole('button', { name: '置き換える' }).click();
+    await expect(page.getByRole('status').filter({ hasText: '予定アプリのデータを読み込みました' })).toBeVisible();
+    await openDay(page);
+    await expect(rows(page)).toHaveText(['（20分）', '速足（40分）']);
+  });
+
+  test('自動入力の選択肢の名前を変えると変えた名前で入り、削除するとそのルールでは入らない', async ({ page }) => {
+    await open(page);
+    await menuItem(page, '経過時間タイトル一覧');
+    const screen = page.getByRole('dialog', { name: '経過時間タイトル一覧' });
+    await screen.getByRole('button', { name: '電車移動', exact: true }).click();
+    const m = page.getByRole('dialog', { name: '名前を編集' });
+    await m.getByLabel('名前').fill('JR');
+    await m.getByRole('button', { name: '保存' }).click();
+    await screen.getByRole('button', { name: '徒歩移動を削除' }).click();
+    await page.getByRole('dialog', { name: '候補を削除' }).getByRole('button', { name: '削除' }).click();
+    await page.goBack();
+    await openDay(page);
+    await add(page, '08:00', '出発');
+    await add(page, '08:20', '亀崎駅出発');
+    await add(page, '08:50', '刈谷駅到着');
+    await expect(rows(page)).toHaveText(['（20分）', 'JR（30分）']);
+  });
+
+  test('今までのデータ：経過時間のタイトルは自由入力として引き継ぎ、表示は変わらない。経過時間タイトル一覧に最初の7つが加わる', async ({ page }) => {
+    await open(page);
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await expect.poll(() => savedActive(page)).toBe('daily');
+    const { elapsedTitles: _e, ...old } = await savedData(page);
+    old.days = { '2026-12-13': { title: '', entries: [
+      { id: 'a', time: '08:00', nextDay: false, freeTitle: '出発', titleId: null, elapsedTitle: '準備' },
+      { id: 'b', time: '09:00', nextDay: false, freeTitle: '亀崎駅出発', titleId: null, elapsedTitle: '' },
+    ] } };
+    await putData(page, old);
+    await page.reload();
+    await openDay(page);
+    await expect(rows(page)).toHaveText(['準備（1時間）']);
+    await rows(page).click();
+    await expect(card(page).getByLabel('自由入力タイトル')).toHaveValue('準備');
+    await expect(card(page).getByRole('combobox', { name: 'タイトル選択' })).toHaveValue('');
+    await page.keyboard.press('Escape');
+    await page.getByLabel('日付タイトル').fill('引き継ぎ');
+    await page.locator('.page .day-head').click();
+    await expect.poll(async () => (await savedData(page)).elapsedTitles?.map((t: { name: string }) => t.name)).toEqual(['徒歩移動', '電車移動', '予備', '移動', '車移動', '待機', '準備']);
+    expect((await savedData(page)).days['2026-12-13'].entries[0]).toMatchObject({ elapsedTitle: '準備', elapsedTitleId: null });
+  });
+
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：入力カードと経過時間の行が崩れない`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 700 });
+    await open(page);
+    await openDay(page);
+    await add(page, '08:00', '出発');
+    await add(page, '08:20', '亀崎駅出発');
+    await add(page, '23:30', '就寝');
+    await setElapsed(page, 'とても長い経過時間のタイトルとても長い経過時間のタイトル', '電車移動', 1);
+    await page.waitForFunction(() => document.getAnimations().length === 0);
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth &&
+      [...document.querySelectorAll('.page .elapsed-row, .page .elapsed-row *, dialog[open] *')].every(e => { const r = e.getBoundingClientRect(); return r.width === 0 || (r.left >= -0.5 && r.right <= window.innerWidth + 0.5); }));
+    expect(await fits()).toBe(true);
+    await expect(rows(page)).toHaveText(['徒歩移動（20分）', /^とても長い.*（15時間10分）$/]);
+    await expect(rows(page).nth(1).locator('.entry-duration')).toBeInViewport(); // 時間の部分は見える
+    await rows(page).nth(1).click();
+    await expect(card(page)).toBeVisible();
+    await page.waitForFunction(() => document.getAnimations().length === 0);
+    expect(await fits()).toBe(true);
+    const [free, select] = await Promise.all([card(page).getByLabel('自由入力タイトル').boundingBox(), card(page).getByRole('combobox', { name: 'タイトル選択' }).boundingBox()]);
+    expect(free!.x + free!.width).toBeLessThanOrEqual(select!.x);  // 1行目に横並び
+    expect(Math.abs(free!.y - select!.y)).toBeLessThan(2);
+    await card(page).getByRole('combobox', { name: 'タイトル選択' }).selectOption({ label: '＋ 新しいタイトルを追加' });
+    await expect(card(page).getByLabel('新しいタイトル選択名')).toBeVisible();
+    expect(await fits()).toBe(true);
+  });
 });

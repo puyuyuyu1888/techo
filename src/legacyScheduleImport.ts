@@ -36,7 +36,7 @@ function entryFields(x: unknown, titleIds: Set<string>, times: Set<number>): Pre
   const [h, m] = x.time.split(':').map(Number), total = h * 60 + m + (x.nextDay ? 1440 : 0);
   if (times.has(total)) broken();
   times.add(total);
-  return { time: x.time, nextDay: x.nextDay, freeTitle: x.freeTitle, titleId: x.titleId as string | null, elapsedTitle: x.elapsedTitle };
+  return { time: x.time, nextDay: x.nextDay, freeTitle: x.freeTitle, titleId: x.titleId as string | null, elapsedTitle: x.elapsedTitle, elapsedTitleId: null }; // 経過時間タイトルは自由入力として読み込む
 }
 
 /** 旧予定アプリのバックアップの JSON を読む。読めない・形が違うときは、理由を書いた例外を投げる（データは変えない）。 */
