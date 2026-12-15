@@ -839,7 +839,7 @@ function CalendarView({ data, today, month, preview, onMonth, onOpen }: {
     <div className="month-navigation">
       <div><span className="year-label">{month.y}</span><h2>{month.m}<span>月</span></h2></div>
       <div className="month-controls">{!isThisMonth && <button type="button" className="today-button" tabIndex={preview ? -1 : undefined}
-        onClick={preview ? undefined : () => { slide.current = ''; onMonth(thisMonth); }}>今月</button>}</div>
+        onClick={preview ? undefined : () => { slide.current = ''; onMonth(thisMonth); }}>今月に戻る</button>}</div>
     </div>
     <div className="weekday-grid">{WEEK_HEAD.map((w, i) => <span key={w} className={`weekday-${i}`}>{w}</span>)}</div>
     <div className="calendar-clip"><div ref={grid} className="calendar-grid">{calendarDays(month.y, month.m).map(k => {
@@ -855,14 +855,16 @@ function CalendarView({ data, today, month, preview, onMonth, onOpen }: {
 /** 予定一覧：今日を初期位置に、前後の日付を縦にスクロール（表示範囲は前後90日で、スクロールに合わせて入れ替える）。 */
 type ListPosition = { date: string; offset: number };
 const LIST_RADIUS = 90, LIST_ROWS = LIST_RADIUS * 2 + 1, LIST_EDGE = 30;
+const LIST_TODAY_ROW = 4; // 今日の位置から表示するときは、今日を上から4段目にする（一番上は3日前）
 function AgendaView({ data, today, position, preview, onOpen }: {
   data: Data; today: string; position?: { current: ListPosition | null }; preview: boolean; onOpen: (k: string) => void;
 }) {
   const own = useRef<ListPosition | null>(null), pos = position ?? own;
   const list = useRef<HTMLDivElement>(null);
-  const initial = useRef(pos.current ?? { date: today, offset: 0 });
+  // 元の位置がなければ（今日の位置から表示するとき）、3日前の行を一番上にする。表示範囲は今まで通り今日の前後90日から始める
+  const initial = useRef(pos.current ?? { date: shiftDay(today, 1 - LIST_TODAY_ROW), offset: 0 });
   const pending = useRef<ListPosition | null>(initial.current);
-  const [start, setStart] = useState(() => shiftDay(initial.current.date, -LIST_RADIUS));
+  const [start, setStart] = useState(() => shiftDay(pos.current ? initial.current.date : today, -LIST_RADIUS));
   const dates = Array.from({ length: LIST_ROWS }, (_, i) => shiftDay(start, i));
   const measure = () => {
     const el = list.current!, rows = el.querySelectorAll<HTMLElement>('.ten-day-row');
@@ -1008,8 +1010,8 @@ function DayView({ data, date, today, from, preview, db, imageVersion, weather, 
       </div>
       <DayWeather date={date} today={today} weather={weather} />
       {(date !== today || from === 'today') && <div className="day-jumps">
-        {date !== today && <button type="button" className="day-jump" tabIndex={preview ? -1 : undefined}
-          onClick={preview ? undefined : () => { blurActive(); slide.current = date > today ? 'prev' : 'next'; onToday(); }}><span>今日</span></button>}
+        {date !== today && <button type="button" className="day-jump day-jump-today" tabIndex={preview ? -1 : undefined}
+          onClick={preview ? undefined : () => { blurActive(); slide.current = date > today ? 'prev' : 'next'; onToday(); }}><span>今日に戻る</span></button>}
         {from === 'today' && <button type="button" className="day-jump" aria-label="翌日" tabIndex={preview ? -1 : undefined}
           onClick={preview ? undefined : () => { blurActive(); slide.current = 'next'; onMove(1); }}><span>翌日 ›</span></button>}
       </div>}
@@ -1624,6 +1626,8 @@ const CHANGELOG: readonly ChangelogDay[] = [
     '経過時間のタイトルを、時刻のタイトルと同じように、自由に入力したり選択肢から選んだりできるようにしました',
     'メニューに「経過時間タイトル一覧」を追加し、経過時間のタイトルの選択肢を追加・変更・並べ替えできるようにしました',
     '駅の出発・到着などの組み合わせで、経過時間のタイトルが自動で入るようにしました',
+    '予定一覧を開いたとき、3日前から表示するようにしました（今日は上から4段目）',
+    'ボタンの名前を「今月に戻る」「今日に戻る」に変え、「今日に戻る」の色を「今月に戻る」にそろえました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {

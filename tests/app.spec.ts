@@ -361,7 +361,7 @@ test.describe('予定（カレンダー・予定一覧・日別画面）', () =>
   test('カレンダー：上スワイプで翌月、下スワイプで前月。スワイプでは日付を開かない。今月ボタン', async ({ page }) => {
     await open(page);
     await expect(month(page)).toHaveText('12月');
-    await expect(page.getByRole('button', { name: '今月' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '今月に戻る' })).toHaveCount(0);
     await swipe(page, 0, -200);
     await expect(month(page)).toHaveText('1月');
     await expect(page.locator('.year-label')).toHaveText('2027');
@@ -373,9 +373,9 @@ test.describe('予定（カレンダー・予定一覧・日別画面）', () =>
     await expect(page.locator('.calendar-day')).toHaveCount(42);
     await swipe(page, 0, 30); // 動きが足りない
     await expect(month(page)).toHaveText('11月');
-    await page.getByRole('button', { name: '今月' }).click();
+    await page.getByRole('button', { name: '今月に戻る' }).click();
     await expect(month(page)).toHaveText('12月');
-    await expect(page.getByRole('button', { name: '今月' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '今月に戻る' })).toHaveCount(0);
     await swipe(page, -200); // 左右スワイプは今までどおりタブの切り替え
     await expect(activeTab(page)).toHaveText('毎日');
   });
@@ -471,12 +471,34 @@ test.describe('予定（カレンダー・予定一覧・日別画面）', () =>
     await expect(page.getByRole('button', { name: '2026-12-13 今日 予定あり' })).toBeVisible();
   });
 
-  test('予定一覧：今日の行を強調。タップで日別画面、戻ると元の位置。日付タイトルを表示する', async ({ page }) => {
+  test('予定一覧：今日の行を強調し、一番上が3日前・上から4段目が今日の位置から表示する（タブの切り替え・起動）。タップで日別画面、戻ると元の位置。日付タイトルを表示する', async ({ page }) => {
     await open(page);
     await page.getByRole('tab', { name: '予定一覧' }).click();
     const today = page.locator('.ten-day-row.is-today');
     await expect(today).toHaveText('12月13日（日）');
     await expect(today).toBeInViewport();
+    /** 一覧の上端から見えている行の日付（上から順に4つ）。 */
+    const topRows = () => page.locator('.date-scroll').evaluate(el => {
+      const top = el.getBoundingClientRect().top;
+      return [...el.querySelectorAll<HTMLElement>('.ten-day-row')].filter(r => r.getBoundingClientRect().bottom > top + 1).slice(0, 4).map(r => [r.dataset.date, Math.round(r.getBoundingClientRect().top - top)]);
+    });
+    const expectTodayFourth = async () => {
+      const rows = await topRows();
+      expect(rows.map(r => r[0])).toEqual(['2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13']);
+      expect(Math.abs(rows[0][1] as number)).toBeLessThanOrEqual(1);   // 3日前の行が一番上にぴったり
+    };
+    await expectTodayFourth();
+    // ほかのタブから戻ったときも同じ位置から
+    await page.locator('.date-scroll').evaluate(el => { el.scrollTop += 900; });
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await page.getByRole('tab', { name: '予定一覧' }).click();
+    await expectTodayFourth();
+    // 起動したとき（前回のタブが予定一覧）
+    await expect.poll(() => savedActive(page)).toBe('agenda');
+    await page.reload();
+    await expect(today).toBeVisible();
+    await expectTodayFourth();
+    const todayTop = await today.evaluate(el => el.getBoundingClientRect().top);
     // 画面の位置でタップする（locator の click は一覧を少しスクロールしてから押すため）
     const box = (await page.locator('.ten-day-row[data-date="2026-12-15"] button').boundingBox())!;
     await page.mouse.click(box.x + 40, box.y + box.height / 2);
@@ -485,7 +507,7 @@ test.describe('予定（カレンダー・予定一覧・日別画面）', () =>
     await page.getByLabel('日付タイトル').fill('旅行');
     await page.getByRole('button', { name: '予定一覧に戻る' }).click();
     await expect(page.locator('.ten-day-row[data-date="2026-12-15"]')).toHaveText('12月15日（火）旅行');
-    expect(await today.evaluate(el => el.getBoundingClientRect().top)).toBeCloseTo(box.y - 130 - 8, -1); // タップしたときと同じ位置（今日が一番上）
+    expect(Math.abs(await today.evaluate(el => el.getBoundingClientRect().top) - todayTop)).toBeLessThanOrEqual(1); // タップしたときと同じ位置（4段目に合わせ直さない）
     await expect.poll(async () => (await savedData(page))?.days['2026-12-15']?.title).toBe('旅行');
     await page.getByRole('tab', { name: 'カレンダー' }).click();
     await expect(page.getByRole('button', { name: '2026-12-15 予定あり' })).toBeVisible();
@@ -738,12 +760,12 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     const history = page.getByRole('dialog', { name: '更新履歴' });
     // 統合前の2つのアプリの履歴（古い順）と、最後に統合の記録。開いたときは一番下（最新）が見える
     await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15', '2026.12.16']);
-    await expect(history.locator('.changelog-day li')).toHaveCount(72);
+    await expect(history.locator('.changelog-day li')).toHaveCount(74);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
     await expect(history.locator('.changelog-day li').nth(54)).toHaveText('通信を減らすため、アプリを開いたときの更新の確認をやめ、更新は「最新版に更新」を押したときだけにしました');
-    await expect(history.locator('.changelog-day li').last()).toHaveText('駅の出発・到着などの組み合わせで、経過時間のタイトルが自動で入るようにしました');
+    await expect(history.locator('.changelog-day li').last()).toHaveText('ボタンの名前を「今月に戻る」「今日に戻る」に変え、「今日に戻る」の色を「今月に戻る」にそろえました');
     await expect(history.locator('.changelog-day li').last()).toBeInViewport();
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
     expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', '経過時間タイトル一覧', 'プリセット管理', 'バックアップ', '更新履歴']);
@@ -2017,7 +2039,7 @@ test.describe('今日の予定', () => {
   });
 
   const nextDay = (page: Page) => page.locator('.page').getByRole('button', { name: '翌日', exact: true });
-  const toToday = (page: Page) => page.locator('.page').getByRole('button', { name: '今日', exact: true });
+  const toToday = (page: Page) => page.locator('.page').getByRole('button', { name: '今日に戻る', exact: true });
   const weekday = (page: Page) => page.locator('.page .date-weekday');
   /** 要素の左右の位置。 */
   const box = (page: Page, selector: string) => page.locator(selector).evaluate(el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right }; });
@@ -2375,6 +2397,9 @@ test.describe('天気予報', () => {
           [...el.children].every(e => { const r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect().right <= el.getBoundingClientRect().right + 0.5; }));
         expect(fits).toBe(true);
         for (const b of await page.locator('.page .day-jump').all()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44); // 押しやすい大きさ
+        // 1行に収まる（すべての部品の上下の中央がそろう）
+        const middles = await page.locator('.page .day-head > *').evaluateAll(els => els.map(e => { const r = e.getBoundingClientRect(); return (r.top + r.bottom) / 2; }));
+        expect(Math.max(...middles) - Math.min(...middles)).toBeLessThanOrEqual(2);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       };
       await openDay(page, '2026-12-17');
@@ -2732,5 +2757,51 @@ test.describe('経過時間タイトル', () => {
     await card(page).getByRole('combobox', { name: 'タイトル選択' }).selectOption({ label: '＋ 新しいタイトルを追加' });
     await expect(card(page).getByLabel('新しいタイトル選択名')).toBeVisible();
     expect(await fits()).toBe(true);
+  });
+});
+
+/* ---------- 「今月に戻る」「今日に戻る」のボタン（2026-12-16） ---------- */
+test.describe('今月に戻る・今日に戻る', () => {
+  test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(new Date('2026-12-13T10:00:00+09:00')); });
+  const colors = (page: Page, selector: string) => page.locator(selector).evaluate(el => {
+    const box = el.matches('.day-jump') ? el.firstElementChild! : el;
+    return { color: getComputedStyle(el).color, border: getComputedStyle(box).borderTopColor };
+  });
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：「今月に戻る」は今月以外のときだけ出て、年・月と重ならない。「今日に戻る」は「今月に戻る」と同じ文字と枠の色（両方の日別画面）`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 700 });
+    await open(page);
+    const back = page.getByRole('button', { name: '今月に戻る' });
+    await expect(back).toHaveCount(0);
+    await swipe(page, 0, -200);
+    await expect(page.locator('.month-navigation h2')).toHaveText('1月');
+    await expect(back).toBeVisible();
+    await page.waitForFunction(() => document.getAnimations().length === 0);
+    const [label, button] = await Promise.all([page.locator('.month-navigation > div').first().boundingBox(), back.boundingBox()]);
+    expect(label!.x + label!.width).toBeLessThanOrEqual(button!.x);
+    expect(button!.x + button!.width).toBeLessThanOrEqual(width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await expect(back).toHaveText('今月に戻る');
+    const month = await colors(page, '.today-button');
+    expect(month.color).toBe(await page.evaluate(() => { const el = document.createElement('span'); el.style.color = 'var(--s-text)'; document.querySelector('.sch')!.append(el); const c = getComputedStyle(el).color; el.remove(); return c; }));
+    // 日別画面（カレンダーから開いた画面）
+    await page.getByRole('button', { name: /^2027-01-05/ }).click();
+    const toToday = page.locator('.page').getByRole('button', { name: '今日に戻る', exact: true });
+    await expect(toToday).toHaveText('今日に戻る');
+    expect(await colors(page, '.page .day-jump-today')).toEqual(month);
+    // 「翌日 ›」の色は変えない（控えめな灰色）
+    await page.getByRole('button', { name: 'カレンダーに戻る' }).click();
+    await page.getByRole('button', { name: '今月に戻る' }).click();
+    await expect(back).toHaveCount(0);
+    await page.getByRole('button', { name: /^2026-12-13/ }).click();
+    await page.locator('.page').getByLabel('日付タイトル').fill('予定');
+    await page.locator('.page .day-head').click();
+    await page.getByRole('tab', { name: '今日の予定' }).click();
+    await page.locator('.page').getByRole('button', { name: '翌日', exact: true }).click();
+    await expect(toToday).toBeVisible();
+    expect(await colors(page, '.page .day-jump-today')).toEqual(month);
+    const next = await page.locator('.page').getByRole('button', { name: '翌日', exact: true }).evaluate(el => getComputedStyle(el).color);
+    expect(next).toBe(await page.evaluate(() => { const el = document.createElement('span'); el.style.color = 'var(--s-muted)'; document.body.append(el); const c = getComputedStyle(el).color; el.remove(); return c; }));
+    await toToday.click();
+    await expect(page.locator('.page .day-head h1')).toHaveText('12月13日');
   });
 });

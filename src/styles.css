@@ -639,7 +639,8 @@ textarea.text {
 .month-navigation h2 { font-size: 42px; line-height: 1.2; font-weight: 500; letter-spacing: -.04em; margin-top: 3px; }
 .month-navigation h2 span { font-size: 16px; letter-spacing: 0; margin-left: 7px; }
 .month-controls { display: flex; align-items: center; gap: 3px; }
-.today-button { padding: 0 14px; border: 1px solid var(--s-line) !important; border-radius: 24px; font-size: 12px !important; }
+/* 「今月に戻る」。日別画面の「今日に戻る」も同じ文字と枠の色にする */
+.today-button { padding: 0 14px; border: 1px solid var(--s-line) !important; border-radius: 24px; font-size: 12px !important; color: var(--s-text); white-space: nowrap; }
 .weekday-grid, .calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .weekday-grid { padding-bottom: 13px; border-bottom: 1px solid var(--s-line); }
 .weekday-grid > span { text-align: center; font-size: 12px; color: var(--s-muted); padding: 8px 0; }
@@ -677,6 +678,7 @@ textarea.text {
 .day-jumps { display: flex; align-items: center; gap: 2px; margin-left: auto; margin-right: -6px; }
 .sch .day-jump { flex: none; padding: 0 3px; border: 0; background: transparent; color: var(--s-muted); font-size: 12px; white-space: nowrap; }
 .day-jump > span { display: block; padding: 4px 9px; border: 1px solid var(--s-line); border-radius: 14px; line-height: 1.4; }
+.sch .day-jump-today { color: var(--s-text); } /* 「今日に戻る」：カレンダーの「今月に戻る」と同じ色（枠は同じ --s-line） */
 .date-weekday { display: block; margin-top: 4px; font-size: 12px; color: var(--s-muted); letter-spacing: .04em; }
 .day-meta { display: flex; align-items: center; gap: 8px; padding: 25px 0 23px; border-bottom: 1px solid var(--s-line); }
 .day-title { flex: 1; min-width: 0; width: 0; border: 0; background: transparent; border-radius: 0; font-size: 22px !important; font-weight: 550; padding: 0; line-height: 1.5; }
@@ -785,6 +787,8 @@ textarea.text {
   .day-head { gap: 8px; }
   .day-weather .weather-pop { font-size: 14px; }
   .day-jump > span { padding: 4px 7px; }
+  .sch .day-jump-today { padding: 0 2px; font-size: 11px; } /* 「今日に戻る」だけ少し小さく（「翌日 ›」は変えない） */
+  .day-jump-today > span { padding: 4px 6px; }
   .calendar { padding-left: 8px; padding-right: 8px; }
   .calendar-day { height: 62px; }
   .modal > section { padding: 14px; }
