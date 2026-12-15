@@ -1553,6 +1553,9 @@ const CHANGELOG: readonly ChangelogDay[] = [
     '最新版に更新したときや、更新がなかったときに、結果を画面の下に表示するようにしました',
     '今日の予定があるときだけ表示される「今日の予定」タブを追加しました',
   ] },
+  { date: '2026.12.15', items: [
+    'アプリのアイコンを、白い背景のデザインに変えました',
+  ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
   const body = useRef<HTMLDivElement>(null);
