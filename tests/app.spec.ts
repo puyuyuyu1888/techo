@@ -743,12 +743,12 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     const history = page.getByRole('dialog', { name: '更新履歴' });
     // 統合前の2つのアプリの履歴（古い順）と、最後に統合の記録。開いたときは一番下（最新）が見える
     await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15']);
-    await expect(history.locator('.changelog-day li')).toHaveCount(64);
+    await expect(history.locator('.changelog-day li')).toHaveCount(65);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
     await expect(history.locator('.changelog-day li').nth(54)).toHaveText('通信を減らすため、アプリを開いたときの更新の確認をやめ、更新は「最新版に更新」を押したときだけにしました');
-    await expect(history.locator('.changelog-day li').last()).toHaveText('アプリのアイコンを、白い背景のデザインに変えました');
+    await expect(history.locator('.changelog-day li').last()).toHaveText('アプリの色を紫にそろえ、赤い色も1色にまとめました');
     await expect(history.locator('.changelog-day li').last()).toBeInViewport();
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
     expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', 'プリセット管理', 'バックアップ', '更新履歴']);
@@ -1454,7 +1454,7 @@ test.describe('現金管理', () => {
     await expect(now(page)).toHaveText('8,046円');
 
     // 色：金額はほかの文字と同じ白。「出金」「入金」だけカレンダーの日曜・土曜の色
-    expect(await color(page, '.cash-kind.out')).toBe(await cssVar(page, '--s-sunday'));
+    expect(await color(page, '.cash-kind.out')).toBe(await cssVar(page, '--red'));
     expect(await color(page, '.cash-kind.in')).toBe(await cssVar(page, '--s-saturday'));
     expect(await color(page, '.cash-row .cash-yen')).toBe(await color(page, '.cash-memo'));
     expect(await color(page, '.cash-row .cash-yen')).toBe(await cssVar(page, '--text'));
@@ -1483,8 +1483,8 @@ test.describe('現金管理', () => {
     await expect(startCard).toHaveCount(0);
     await expect(page.locator('.page .cash-opening')).toHaveText('12月の月初の残高−1,000円');
     await expect(now(page)).toHaveText('−3,500円');
-    expect(await color(page, '.cash-last-value')).toBe(await cssVar(page, '--s-sunday'));
-    expect(await color(page, '.cash-opening .cash-yen')).toBe(await cssVar(page, '--s-sunday'));
+    expect(await color(page, '.cash-last-value')).toBe(await cssVar(page, '--red'));
+    expect(await color(page, '.cash-opening .cash-yen')).toBe(await cssVar(page, '--red'));
     const cash = await savedCash(page);
     expect(cash.start).toBe(-1000);
     expect(cash.records.map((r: { kind: string; amount: number; memo: string; date: string }) => [r.date, r.kind, r.amount, r.memo]))

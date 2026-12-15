@@ -1555,6 +1555,7 @@ const CHANGELOG: readonly ChangelogDay[] = [
   ] },
   { date: '2026.12.15', items: [
     'アプリのアイコンを、白い背景のデザインに変えました',
+    'アプリの色を紫にそろえ、赤い色も1色にまとめました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {

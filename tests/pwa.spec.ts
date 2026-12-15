@@ -97,7 +97,7 @@ test('新しい版を公開しても、ボタンを押すまで今の版のま�
   await expect.poll(() => meta(page), { timeout: 15_000 }).toBe(NEW_VERSION);
   expect(hits).toContain('/version.json');
   await expect(toast(page)).toHaveText(`最新版に更新しました（版 ${short(NEW_VERSION)}）`);
-  expect(await bg(page)).toBe(await cssVar(page, '--s-green'));
+  expect(await bg(page)).toBe(await cssVar(page, '--accent'));
   expect(await page.evaluate(() => localStorage.getItem('techo-v1:updating'))).toBeNull(); // 目印は消える
   await toast(page).click();
   await expect(toast(page)).toHaveCount(0);
@@ -164,7 +164,7 @@ test('メニューの一番下に版と「最新版に更新」。新しい版�
   await menu.getByRole('button', { name: '最新版に更新' }).click();
   await expect(toast(page)).toHaveText('すでに最新版です');
   await expect(menu).toHaveCount(0);
-  expect(await bg(page)).toBe(await cssVar(page, '--s-green'));
+  expect(await bg(page)).toBe(await cssVar(page, '--accent'));
   const shown = Date.now();
   await expect(toast(page)).toHaveCount(0, { timeout: 5000 });
   expect(Date.now() - shown).toBeGreaterThan(2500);       // 3秒ほど出ている
@@ -221,7 +221,7 @@ test('ボタンを押さずに版が変わったときは「新しい版にな�
   await page.evaluate(() => localStorage.setItem('techo-v1:app-version', '2000.01.01 00:00:00.000'));
   await page.reload();
   await expect(toast(page)).toHaveText(`新しい版になりました（版 ${short(version)}）`);
-  expect(await bg(page)).toBe(await cssVar(page, '--s-green'));
+  expect(await bg(page)).toBe(await cssVar(page, '--accent'));
   expect(await page.evaluate(() => localStorage.getItem('techo-v1:app-version'))).toBe(version);
   await page.reload();
   await expect(page.getByRole('tablist')).toBeVisible();
