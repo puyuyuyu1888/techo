@@ -943,8 +943,9 @@ function Timeline({ entries, titles, elapsedTitles, active, preview, onEdit, onE
     return <div key={key} className={`timeline-row ${row.kind}-row`}>
       <span className="current-slot" aria-label={active === key ? '現在の予定' : undefined}>{active === key && <span className="current-icon">▶</span>}</span>
       {row.kind === 'time'
-        ? <div className="entry-content"><button type="button" className="entry-time" aria-label={`${pointTime(row.entry)}を修正`} tabIndex={preview ? -1 : undefined}
-          onClick={preview ? undefined : () => onEdit(row.entry.id)}>{pointTime(row.entry)}</button><span className="entry-title">{title}</span></div>
+        // 時刻の数字からタイトル・行の右端までの全体を1つのボタンにする（「▶」の列は含めない）
+        ? <button type="button" className="entry-content" aria-label={`${pointTime(row.entry)}${title ? ` ${title}` : ''}を修正`} tabIndex={preview ? -1 : undefined}
+          onClick={preview ? undefined : () => onEdit(row.entry.id)}><span className="entry-time">{pointTime(row.entry)}</span><span className="entry-title">{title}</span></button>
         : <ElapsedContent title={elapsedDisplay(row.entry, elapsedTitles)} minutes={row.minutes} preview={preview} onEdit={() => onEditElapsed(row.entry.id)} />}
     </div>;
   })}</div>;
@@ -1635,6 +1636,7 @@ const CHANGELOG: readonly ChangelogDay[] = [
     '各タブの編集ボタンをメニューにまとめました',
     'メモとリストを、メニューからすぐに作れるようにしました',
     '現金管理に、財布の中身と残高が合っているかを記録する「残高チェック」を付けました',
+    '日付の画面で、時刻の行のどこを押しても修正できるようにしました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {

@@ -693,14 +693,15 @@ textarea.text {
 .timeline-row { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: center; min-width: 0; border-bottom: 1px solid var(--s-line); min-height: 56px; }
 .current-slot { width: 22px; display: flex; justify-content: flex-start; }
 .current-icon { font-size: 10px; color: var(--accent-text); }
-.entry-content { min-width: 0; display: grid; grid-template-columns: 6.5em minmax(0, 1fr); align-items: center; column-gap: 10px; padding: 6px 0; min-height: 56px; font-size: 14px; }
-.entry-time { text-align: left; padding: 0; font-variant-numeric: tabular-nums; color: var(--s-time); white-space: nowrap; font-weight: 600; }
+.sch .entry-content { width: 100%; min-width: 0; text-align: left; display: grid; grid-template-columns: 6.5em minmax(0, 1fr); align-items: center; column-gap: 10px; padding: 6px 0; min-height: 56px; font-size: 14px; }
+.entry-time { font-variant-numeric: tabular-nums; color: var(--s-time); white-space: nowrap; font-weight: 600; }
 .entry-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.5; }
 .entry-content .entry-title { font-weight: 600; }
 .elapsed-row { min-height: 48px; }
 .elapsed-content { display: flex; align-items: center; min-width: 0; text-align: left; padding: 8px 0; margin-left: calc(6.5em + 10px); font-size: 14px; font-weight: 400; white-space: nowrap; overflow: hidden; min-height: 48px; }
 .elapsed-content .entry-title { flex: 0 1 auto; }
 .entry-duration { flex: 0 0 auto; }
+.entry-content:active, .elapsed-content:active { background: rgba(255, 255, 255, .05); } /* 押したとき（時刻・経過時間の行で同じ） */
 /* ボタン */
 .secondary, .primary, .danger-fill { min-height: 46px; border-radius: 10px; padding: 10px 14px; font-weight: 500; }
 .secondary { border: 1px solid var(--s-border) !important; color: var(--s-text-soft); }
