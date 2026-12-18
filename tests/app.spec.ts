@@ -97,7 +97,7 @@ test.describe('メニューと戻る操作', () => {
     await expect(menu).toHaveCount(0);
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
     await expect(menu).toBeVisible();
-    await page.mouse.click(10, 60); // シートの外側
+    await page.mouse.click(10, 60); // カードの外側
     await expect(menu).toHaveCount(0);
     // 何も開いていないとき
     await page.goBack();
@@ -122,8 +122,7 @@ test.describe('メニューと戻る操作', () => {
 test.describe('メモタブ', () => {
   test('新規作成でメモを末尾に作り、タイトルを全選択して入力できる。本文は自動保存する', async ({ page }) => {
     await open(page);
-    await menuItem(page, '新規作成');
-    await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'メモ', exact: true }).click();
+    await menuItem(page, '新規メモを作成');
     const title = page.getByRole('textbox', { name: 'タイトル' });
     await expect(title).toBeFocused();
     expect(await title.evaluate((ta: HTMLTextAreaElement) => ta.value.slice(ta.selectionStart, ta.selectionEnd))).toBe('新しいメモ');
@@ -140,8 +139,7 @@ test.describe('メモタブ', () => {
 
   test('タイトルをタップすると変更でき、空にすると初期タイトルに戻る', async ({ page }) => {
     await open(page);
-    await menuItem(page, '新規作成');
-    await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'メモ', exact: true }).click();
+    await menuItem(page, '新規メモを作成');
     await page.keyboard.press('Enter');
     await page.getByRole('heading', { level: 1, name: '新しいメモ' }).tap();
     await page.getByRole('textbox', { name: 'タイトル' }).fill('');
@@ -153,8 +151,7 @@ test.describe('メモタブ', () => {
 test.describe('リストタブ', () => {
   async function newList(page: Page) {
     await open(page);
-    await menuItem(page, '新規作成');
-    await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'リスト', exact: true }).click();
+    await menuItem(page, '新規リストを作成');
     await page.keyboard.press('Enter');
   }
   const texts = (page: Page) => page.locator('.todo-card .row .text').allInnerTexts();
@@ -259,9 +256,9 @@ test.describe('毎日タブ', () => {
   test('編集画面で項目を追加し、メイン画面の行を押してオン・オフ。件数バッジと履歴', async ({ page }) => {
     await open(page);
     await page.getByRole('tab', { name: '毎日' }).click();
-    await expect(page.getByText('右上の編集ボタンから項目を追加')).toBeVisible();
+    await expect(page.getByText('⋮ の「毎日の編集」から項目を追加')).toBeVisible();
     await expect(page.locator('.daily-today')).toHaveText('12/13(日)');
-    await page.getByRole('button', { name: '毎日の編集' }).tap();
+    await menuItem(page, '毎日の編集');
     const screen = page.getByRole('dialog', { name: '毎日の編集' });
     await expect(screen).toBeVisible();
     expect(await page.locator('.tabs').evaluate(el => getComputedStyle(el).pointerEvents)).toBe('none'); // タブは押せない
@@ -272,9 +269,9 @@ test.describe('毎日タブ', () => {
     await page.keyboard.press('Enter');
     await page.keyboard.press('Enter'); // 空のまま改行：確定して削除
     expect(await screen.locator('.daily-item .text').allInnerTexts()).toEqual(['体操', '日記']);
-    // 全画面の画面では、新規作成などは押せない。最新版に更新の行は押せる
+    // 全画面の画面では、項目を出さず、カードの一番下だけを出す
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: '新規作成' })).toBeDisabled();
+    await expect(page.getByRole('dialog', { name: 'メニュー' }).getByRole('button')).toHaveText(['更新履歴', '最新版に更新']);
     await page.goBack();
     await page.goBack(); // 編集画面を閉じる
     await expect(screen).toHaveCount(0);
@@ -282,7 +279,7 @@ test.describe('毎日タブ', () => {
     await page.getByRole('switch', { name: '体操' }).tap();
     await expect(page.getByRole('switch', { name: '体操' })).toHaveAttribute('aria-checked', 'true');
     await expect(activeTab(page).locator('.badge')).toHaveText('1');
-    await page.getByRole('button', { name: '毎日の編集' }).tap();
+    await menuItem(page, '毎日の編集');
     await screen.getByRole('tab', { name: '履歴' }).tap();
     await expect(screen.locator('.daily-day').first()).toContainText('12/13(日)1/2');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -294,7 +291,7 @@ test.describe('毎日タブ', () => {
   test('項目の長押しで削除。今日追加した項目は完全に消える', async ({ page }) => {
     await open(page);
     await page.getByRole('tab', { name: '毎日' }).click();
-    await page.getByRole('button', { name: '毎日の編集' }).tap();
+    await menuItem(page, '毎日の編集');
     const screen = page.getByRole('dialog', { name: '毎日の編集' });
     await screen.getByRole('button', { name: '項目を追加' }).tap();
     await page.keyboard.type('体操');
@@ -312,8 +309,8 @@ test.describe('定期タブ', () => {
   test('詳細画面で登録し、メイン画面の ○ でチェック。件数は今日以前の未チェックの数', async ({ page }) => {
     await open(page);
     await page.getByRole('tab', { name: '定期' }).click();
-    await expect(page.getByText('タイトル右の編集ボタンから、定期的な予定を登録できます')).toBeVisible();
-    await page.getByRole('button', { name: '定期の編集' }).tap();
+    await expect(page.getByText('⋮ の「定期の編集」から、定期的な予定を登録できます')).toBeVisible();
+    await menuItem(page, '定期の編集');
     await page.getByRole('dialog', { name: '定期の編集' }).getByRole('button', { name: '予定を追加' }).tap();
     const detail = page.getByRole('dialog', { name: '予定の登録' });
     await expect(detail.getByRole('textbox', { name: '項目名' })).toBeFocused();
@@ -337,7 +334,7 @@ test.describe('定期タブ', () => {
   test('名前を入れずに戻ると登録しない。長押しで削除', async ({ page }) => {
     await open(page);
     await page.getByRole('tab', { name: '定期' }).click();
-    await page.getByRole('button', { name: '定期の編集' }).tap();
+    await menuItem(page, '定期の編集');
     const editor = page.getByRole('dialog', { name: '定期の編集' });
     await editor.getByRole('button', { name: '予定を追加' }).tap();
     await page.goBack();
@@ -349,7 +346,7 @@ test.describe('定期タブ', () => {
     await page.getByRole('menuitem', { name: '削除' }).tap();
     await expect(editor.getByText('右下の＋ボタンで、定期的な予定を登録します')).toBeVisible();
     await page.goBack();
-    await expect(page.getByText('タイトル右の編集ボタンから、定期的な予定を登録できます')).toBeVisible();
+    await expect(page.getByText('⋮ の「定期の編集」から、定期的な予定を登録できます')).toBeVisible();
   });
 });
 
@@ -533,10 +530,9 @@ test.describe('予定の追加機能（予定タイトル一覧・プリセッ�
     const screen = page.getByRole('dialog', { name: '予定タイトル一覧' });
     await expect(screen.locator('.option-row')).toHaveText(['起床', '準備', '作業', '休憩', '食事', '移動', '就寝']);
     await expect(page.locator('.screen-open')).toHaveCount(1);
-    // メニュー：全画面の画面では、関係のない項目は押せない
+    // メニュー：全画面の画面では、関係のない項目は出さない
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
-    await expect(sheet(page).getByRole('button', { name: '予定タイトル一覧' })).toBeDisabled();
-    await expect(sheet(page).getByRole('button', { name: '新規作成' })).toBeDisabled();
+    await expect(sheet(page).getByRole('button')).toHaveText(['更新履歴', '最新版に更新']);
     await page.goBack();
     await screen.getByRole('button', { name: '＋ 追加' }).click();
     let card = page.getByRole('dialog', { name: '新規追加' });
@@ -750,26 +746,25 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
   test('メニューの項目と並び順。画面に関係する項目は、その画面のときだけ出す', async ({ page }) => {
     await open(page);
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
-    expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', '経過時間タイトル一覧', 'プリセット管理', 'バックアップ', '更新履歴']);
+    expect(await items(page)).toEqual(['予定タイトル一覧', '経過時間タイトル一覧', 'プリセット管理', '新規メモを作成', '新規リストを作成', 'タブの並び替え', 'ゴミ箱', 'バックアップ']);
     await page.goBack();
     await page.getByRole('button', { name: '2026-12-13 今日' }).click();
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
-    expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', '経過時間タイトル一覧', 'プリセット管理', 'バックアップ', 'AI確認用コピー', 'この日の予定を全削除', '更新履歴']);
-    // 更新履歴：全画面の画面。開いている間は「更新履歴」以外の全体の項目は押せない
+    expect(await items(page)).toEqual(['予定タイトル一覧', '経過時間タイトル一覧', 'プリセット管理', 'AI確認用コピー', 'この日の予定を全削除', '新規メモを作成', '新規リストを作成', 'タブの並び替え', 'ゴミ箱', 'バックアップ']);
+    // 更新履歴：全画面の画面
     await sheet(page).getByRole('button', { name: '更新履歴' }).click();
     const history = page.getByRole('dialog', { name: '更新履歴' });
     // 統合前の2つのアプリの履歴（古い順）と、最後に統合の記録。開いたときは一番下（最新）が見える
-    await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15', '2026.12.16']);
-    await expect(history.locator('.changelog-day li')).toHaveCount(75);
+    await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15', '2026.12.16', '2026.12.19']);
+    await expect(history.locator('.changelog-day li')).toHaveCount(78);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
     await expect(history.locator('.changelog-day li').nth(54)).toHaveText('通信を減らすため、アプリを開いたときの更新の確認をやめ、更新は「最新版に更新」を押したときだけにしました');
-    await expect(history.locator('.changelog-day li').last()).toHaveText('リストで削除した項目を、24時間は「削除済みを表示」から見たり元に戻したりできるようにしました');
+    await expect(history.locator('.changelog-day li').last()).toHaveText('メモとリストを、メニューからすぐに作れるようにしました');
     await expect(history.locator('.changelog-day li').last()).toBeInViewport();
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
-    expect(await items(page)).toEqual(['新規作成', 'タブの並び替え', 'タブの削除', 'ゴミ箱', '予定タイトル一覧', '経過時間タイトル一覧', 'プリセット管理', 'バックアップ', '更新履歴']);
-    for (const name of ['新規作成', '予定タイトル一覧', 'バックアップ', '更新履歴']) await expect(sheet(page).getByRole('button', { name, exact: true })).toBeDisabled();
+    await expect(sheet(page).getByRole('button')).toHaveText(['最新版に更新']); // 更新履歴を開いている間は「更新履歴」も出さない
     await page.goBack();
     await page.goBack();
     await expect(history).toHaveCount(0);
@@ -778,8 +773,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
 
   test('バックアップ：エクスポートしたファイルをインポートすると同じ状態に戻る。読めないファイルは断る', async ({ page }) => {
     await open(page);
-    await menuItem(page, '新規作成');
-    await sheet(page).getByRole('button', { name: 'メモ', exact: true }).click();
+    await menuItem(page, '新規メモを作成');
     await page.keyboard.type('日記');
     await page.keyboard.press('Enter');
     await page.locator('.memo-text').fill('今日のこと');
@@ -804,7 +798,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     expect(saved.data.tabs.map((t: { title?: string }) => t.title)).toContain('日記');
     // データを変えてから、インポートで元に戻す
     await page.getByRole('tab', { name: '日記' }).click();
-    await menuItem(page, 'タブの削除');
+    await menuItem(page, 'このタブを削除');
     await page.getByRole('tab', { name: 'カレンダー' }).click();
     await page.getByLabel('日付タイトル').fill('変更');
     const pick = async (buffer: Buffer) => {
@@ -841,13 +835,13 @@ test.describe('タブの削除・ゴミ箱・並び替え', () => {
   test('固定タブは削除できない。ユーザータブは削除するとゴミ箱へ入り、元に戻すと末尾に戻る', async ({ page }) => {
     await open(page);
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'タブの削除' })).toBeDisabled();
+    await expect(page.getByRole('dialog', { name: 'メニュー' })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'このタブを削除' })).toHaveCount(0);
     await page.goBack();
-    await menuItem(page, '新規作成');
-    await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'リスト', exact: true }).click();
+    await menuItem(page, '新規リストを作成');
     await page.keyboard.type('買い物');
     await page.keyboard.press('Enter');
-    await menuItem(page, 'タブの削除');
+    await menuItem(page, 'このタブを削除');
     expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理']);
     await expect(activeTab(page)).toHaveText('現金管理');
     await menuItem(page, 'ゴミ箱');
@@ -889,8 +883,7 @@ test.describe('画面幅', () => {
       await page.setViewportSize({ width, height: 760 });
       await open(page);
       for (const type of ['メモ', 'リスト']) {
-        await menuItem(page, '新規作成');
-        await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: type, exact: true }).click();
+        await menuItem(page, `新規${type}を作成`);
         await page.keyboard.type('とても長いタイトルのタブとても長いタイトルのタブ');
         await page.keyboard.press('Enter');
       }
@@ -903,7 +896,7 @@ test.describe('画面幅', () => {
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       }
       // 定期の詳細画面（ボタンがいちばん多い画面）
-      await page.getByRole('button', { name: '定期の編集' }).tap();
+      await menuItem(page, '定期の編集');
       await page.getByRole('button', { name: '予定を追加' }).tap();
       const detail = page.getByRole('dialog', { name: '予定の登録' });
       await expect(detail).toBeVisible();
@@ -976,8 +969,7 @@ test('外部への通信をせず、コンソールにエラーが出ない', as
   await open(page);
   await page.getByRole('tab', { name: '毎日' }).click();
   await swipe(page, -200);
-  await menuItem(page, '新規作成');
-  await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'リスト', exact: true }).click();
+  await menuItem(page, '新規リストを作成');
   await page.keyboard.press('Enter');
   await page.getByRole('button', { name: '項目を追加' }).tap();
   await page.keyboard.type('卵');
@@ -987,13 +979,13 @@ test('外部への通信をせず、コンソールにエラーが出ない', as
   await menuItem(page, 'ゴミ箱');
   await page.goBack();
   await page.getByRole('tab', { name: '毎日' }).click();
-  await page.getByRole('button', { name: '毎日の編集' }).tap();
+  await menuItem(page, '毎日の編集');
   await page.getByRole('button', { name: '項目を追加' }).tap();
   await page.keyboard.type('体操');
   await page.getByRole('tab', { name: '履歴' }).tap();
   await page.goBack();
   await page.getByRole('tab', { name: '定期' }).click();
-  await page.getByRole('button', { name: '定期の編集' }).tap();
+  await menuItem(page, '定期の編集');
   await page.getByRole('button', { name: '予定を追加' }).tap();
   await page.keyboard.type('槽洗浄');
   await page.goBack();
@@ -1418,7 +1410,7 @@ test.describe('現金管理', () => {
     await expect(now(page)).toHaveText('7,500円');
 
     // 最初の残高を変えると計算し直す。マイナスの残高は日曜の色
-    await page.getByRole('button', { name: '現金管理の編集' }).click();
+    await menuItem(page, '最初の残高を変更');
     const startCard = page.getByRole('dialog', { name: '最初の残高' });
     await expect(startCard.getByRole('textbox', { name: '最初の残高' })).toHaveValue('10000');
     await startCard.getByRole('textbox', { name: '最初の残高' }).fill('-1000');
@@ -1668,10 +1660,7 @@ test.describe('貼り付けて追加', () => {
   const savedTab = async (page: Page) => (await savedData(page)).tabs.find((t: { id: string }) => t.id === 'L');
   const confirmCard = (page: Page) => page.getByRole('dialog', { name: '貼り付けて追加' });
   async function pasteAdd(page: Page) {
-    await page.getByRole('button', { name: '買い物の編集' }).click();
-    const sheet = page.getByRole('dialog', { name: 'メニュー' });
-    await expect(sheet.locator('.sheet-item')).toHaveText(['貼り付けて追加', '削除済みを表示']);
-    await sheet.getByRole('button', { name: '貼り付けて追加' }).click();
+    await menuItem(page, '貼り付けて追加');
   }
 
   test('例を貼り付けると、記号と前後の空白を取った7項目が、未完了の一番下に未完了で追加される', async ({ page, context }) => {
@@ -1739,32 +1728,31 @@ test.describe('貼り付けて追加', () => {
     expect(await texts(page)).toEqual(['既存', '牛乳', 'パン']);
   });
 
-  test('メモタブには編集ボタンが出ない。リストのタイトルは今までどおりタップで変えられる', async ({ page }) => {
+  test('リスト・メモのタイトルの右にボタンはない。リストのタイトルは今までどおりタップで変えられる', async ({ page }) => {
     await seed(page);
+    await expect(page.locator('.titlebar button')).toHaveCount(0);
     await page.locator('.titlebar h1').click();
     await expect(page.getByRole('textbox', { name: 'タイトル' })).toBeFocused();
     await page.keyboard.press('Enter');
-    await menuItem(page, '新規作成');
-    await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'メモ', exact: true }).click();
+    await menuItem(page, '新規メモを作成');
     await page.keyboard.press('Enter');
     await expect(page.locator('.titlebar h1')).toHaveText('新しいメモ');
     await expect(page.locator('.titlebar button')).toHaveCount(0);
   });
 
-  for (const width of [320, 390, 412]) test(`幅 ${width}px：編集ボタン・選択肢・確認画面・入力欄が崩れない`, async ({ page, context }) => {
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：メニュー・確認画面・入力欄が崩れない`, async ({ page, context }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await page.setViewportSize({ width, height: 700 });
     await seed(page, 'とても長いリストのタイトルとても長いリストのタイトル');
     const inside = (selector: string) => page.evaluate(s => document.documentElement.scrollWidth <= window.innerWidth &&
       [...document.querySelectorAll(s)].every(e => e.getBoundingClientRect().right <= window.innerWidth + 0.5 && e.getBoundingClientRect().left >= -0.5), selector);
-    const btn = page.getByRole('button', { name: /の編集$/ });
-    await expect(btn).toBeVisible();
+    const btn = page.getByRole('button', { name: 'メニュー', exact: true });
     expect(await inside('.titlebar, .titlebar *')).toBe(true);
     await copy(page, EXAMPLE + '- Averyveryverylongwordwithoutanyspacesatallforthewidthtest\n  - とても長い子項目の文字列とても長い子項目の文字列とても長い子項目の文字列\n');
     await btn.click();
-    await expect(page.locator('.sheet.show')).toHaveCount(1);
+    await expect(page.locator('.menu-layer.show')).toHaveCount(1);
     await page.waitForTimeout(300);
-    expect(await inside('.sheet-panel *')).toBe(true);
+    expect(await inside('.menu-card, .menu-card *')).toBe(true);
     await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: '貼り付けて追加' }).click();
     await expect(confirmCard(page).locator('.confirm-text')).toHaveText('9件を追加します（うち子項目1件）');
     await page.waitForTimeout(300);
@@ -2747,8 +2735,7 @@ test.describe('リストの削除済み', () => {
   }
   const view = (page: Page) => page.getByRole('dialog', { name: '削除済み' });
   async function openRemoved(page: Page) {
-    await page.getByRole('button', { name: '買い物の編集' }).click();
-    await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: '削除済みを表示' }).click();
+    await menuItem(page, '削除済みを表示');
     await expect(view(page)).toBeVisible();
   }
   const entries = (page: Page) => view(page).locator('.removed-entry').evaluateAll(els => els.map(e => (e as HTMLElement).innerText.replace(/\s*\n\s*/g, '｜')));
@@ -2864,7 +2851,7 @@ test.describe('リストの削除済み', () => {
     await seed(page);
     await remove(page, '卵');
     await expect.poll(async () => (await savedTab(page)).removed.length).toBe(1);
-    await menuItem(page, 'タブの削除');
+    await menuItem(page, 'このタブを削除');
     await expect(page.getByRole('tab', { name: /買い物/ })).toHaveCount(0);
     await menuItem(page, 'ゴミ箱');
     await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: '元に戻す' }).click();
@@ -2904,12 +2891,10 @@ test.describe('リストの削除済み', () => {
     expect(await entries(page)).toEqual(['卵｜未完了・あと24時間0分で完全に削除｜元に戻す']);
   });
 
-  test('メモタブにはペンボタンも「削除済みを表示」もない', async ({ page }) => {
+  test('メモタブのメニューに「削除済みを表示」はない', async ({ page }) => {
     await open(page);
-    await menuItem(page, '新規作成');
-    await page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'メモ', exact: true }).click();
+    await menuItem(page, '新規メモを作成');
     await page.keyboard.press('Enter');
-    await expect(page.locator('.titlebar .icon-btn[aria-label$="の編集"]')).toHaveCount(0);
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
     await expect(page.getByRole('dialog', { name: 'メニュー' })).toBeVisible();
     await expect(page.getByText('削除済みを表示')).toHaveCount(0);
@@ -2942,5 +2927,191 @@ test.describe('リストの削除済み', () => {
     }));
     expect(overlap).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+});
+
+/* ---------- メニューのカード（⋮ のすぐ下。2026-12-19） ---------- */
+test.describe('メニューのカード', () => {
+  test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(new Date('2026-12-13T10:00:00+09:00')); });
+  const menuButton = (page: Page) => page.getByRole('button', { name: 'メニュー', exact: true });
+  const card = (page: Page) => page.getByRole('dialog', { name: 'メニュー' });
+  const COMMON = ['新規メモを作成', '新規リストを作成', 'タブの並び替え', 'ゴミ箱', 'バックアップ'];
+  const SCHED = ['予定タイトル一覧', '経過時間タイトル一覧', 'プリセット管理'];
+  const FOOTER = ['更新履歴', '最新版に更新'];
+  const settle = (page: Page) => page.waitForFunction(() => !!document.querySelector('.menu-layer.show') && document.getAnimations().length === 0);
+  const openCard = async (page: Page) => { await menuButton(page).click(); await settle(page); };
+  const closeCard = async (page: Page) => { await page.goBack(); await expect(card(page)).toHaveCount(0); };
+  /** カードの項目（境界線は「—」）。灰色で押せない項目がないことも確かめる。 */
+  const parts = async (page: Page) => {
+    await expect(card(page).locator('button:disabled')).toHaveCount(0);
+    return card(page).locator('.sheet-item, .menu-line, .update-button').evaluateAll(els => els.map(e => e.tagName === 'HR' ? '—' : e.textContent));
+  };
+  const check = async (page: Page, own: string[], danger: string[] = []) => {
+    await openCard(page);
+    expect(await parts(page)).toEqual([...own, '—', ...COMMON, ...FOOTER]);
+    await expect(card(page).locator('.sheet-item.danger')).toHaveText(danger);
+    await closeCard(page);
+  };
+
+  test('⋮ のすぐ下に右端をそろえて出る。外のタップ・戻る操作で閉じる', async ({ page }) => {
+    await open(page);
+    await openCard(page);
+    const button = (await menuButton(page).boundingBox())!, box = (await card(page).boundingBox())!, width = page.viewportSize()!.width;
+    expect(box.y).toBeGreaterThanOrEqual(button.y + button.height - 1);
+    expect(box.y - (button.y + button.height)).toBeLessThanOrEqual(12);
+    expect(width - (box.x + box.width)).toBeLessThanOrEqual(12);
+    expect(box.width).toBeLessThanOrEqual(300);
+    await page.mouse.click(20, box.y + 200);
+    await expect(card(page)).toHaveCount(0);
+    await openCard(page);
+    await closeCard(page);
+    await expect(activeTab(page)).toHaveText('カレンダー');
+    // 動きを減らす設定では動かさない
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await menuButton(page).click();
+    expect(await page.locator('.menu-card').evaluate(el => getComputedStyle(el).transitionDuration)).toBe('0s');
+  });
+
+  test('タブ・画面ごとの項目が一番上に出て、境界線の下にアプリ全体の項目が出る。使えない項目は出さない', async ({ page }) => {
+    await open(page);
+    await check(page, SCHED);
+    await page.getByRole('tab', { name: '予定一覧' }).click();
+    await check(page, SCHED);
+    await page.locator('.ten-day-row.is-today button').click();
+    const day = [...SCHED, 'AI確認用コピー', 'この日の予定を全削除'];
+    await check(page, day, ['この日の予定を全削除']);
+    await page.getByLabel('日付タイトル').fill('旅行');
+    await page.locator('.page .day-head').click();
+    await page.getByRole('tab', { name: '今日の予定' }).click();
+    await check(page, day, ['この日の予定を全削除']);
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await check(page, ['毎日の編集']);
+    await page.getByRole('tab', { name: '定期' }).click();
+    await check(page, ['定期の編集']);
+    await page.getByRole('tab', { name: '現金管理' }).click();
+    await check(page, ['最初の残高を変更']);
+    await expect(page.locator('.titlebar button')).toHaveCount(0); // ペンのボタンはない
+    await menuItem(page, '新規メモを作成');
+    await expect(page.getByRole('textbox', { name: 'タイトル' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.titlebar h1')).toHaveText('新しいメモ');
+    await expect(page.locator('.memo-text')).toBeVisible();
+    await check(page, ['このタブを削除'], ['このタブを削除']);
+    await menuItem(page, '新規リストを作成');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.titlebar h1')).toHaveText('新しいリスト');
+    await check(page, ['貼り付けて追加', '削除済みを表示', 'このタブを削除'], ['このタブを削除']);
+    await menuItem(page, 'このタブを削除');
+    expect(await tabNames(page)).not.toContain('新しいリスト');
+  });
+
+  test('全画面の画面では、その画面の項目とカードの一番下だけを出す（境界線も出さない）', async ({ page }) => {
+    await open(page);
+    const only = async (expected: string[]) => { await openCard(page); expect(await parts(page)).toEqual(expected); await closeCard(page); };
+    for (const [tab, item, title] of [['毎日', '毎日の編集', '毎日の編集'], ['定期', '定期の編集', '定期の編集'], ['カレンダー', '予定タイトル一覧', '予定タイトル一覧'], ['カレンダー', '経過時間タイトル一覧', '経過時間タイトル一覧'], ['カレンダー', 'プリセット管理', 'プリセット管理']]) {
+      await page.getByRole('tab', { name: tab }).click();
+      await menuItem(page, item);
+      await expect(page.getByRole('dialog', { name: title })).toBeVisible();
+      await only(FOOTER);
+      await page.goBack();
+      await expect(page.getByRole('dialog', { name: title })).toHaveCount(0);
+    }
+    await menuItem(page, '新規リストを作成');
+    await page.keyboard.press('Enter');
+    await menuItem(page, '削除済みを表示');
+    await expect(page.getByRole('dialog', { name: '削除済み' })).toBeVisible();
+    await only(FOOTER);
+    await page.goBack();
+    // プリセット編集画面
+    await page.getByRole('tab', { name: 'カレンダー' }).click();
+    await page.getByRole('button', { name: '2026-12-13 今日' }).click();
+    await page.getByRole('button', { name: '時刻を追加' }).click();
+    await page.getByLabel('時刻', { exact: true }).fill('08:00');
+    await page.getByRole('combobox', { name: 'タイトル選択' }).selectOption({ label: '起床' });
+    await page.getByRole('button', { name: '決定' }).click();
+    await menuItem(page, 'プリセット管理');
+    await page.getByRole('dialog', { name: 'プリセット管理' }).getByRole('button', { name: 'プリセット作成' }).click();
+    await page.getByLabel('プリセット名').fill('朝');
+    await page.getByRole('dialog', { name: 'プリセット作成' }).getByRole('button', { name: '保存' }).click();
+    await menuItem(page, 'プリセット管理');
+    await page.getByRole('dialog', { name: 'プリセット管理' }).getByRole('button', { name: 'プリセットの編集' }).click();
+    await page.locator('.preset-manage-row .option-row').click();
+    await only(['名前の変更', 'このプリセットを削除', ...FOOTER]);
+  });
+
+  test('「更新履歴」は「最新版に更新」の左に同じ形で並び、押すとメニューが閉じて更新履歴が開く', async ({ page }) => {
+    await open(page);
+    await openCard(page);
+    const history = card(page).getByRole('button', { name: '更新履歴' }), update = card(page).getByRole('button', { name: '最新版に更新' });
+    const [a, b, version, credit] = await Promise.all([history, update, card(page).locator('.update-version'), card(page).locator('.weather-credit')].map(async l => (await l.boundingBox())!));
+    expect(a.x + a.width).toBeLessThanOrEqual(b.x);
+    expect([a.y, a.height]).toEqual([b.y, b.height]);
+    expect(Math.abs(a.width - b.width)).toBeLessThanOrEqual(1);
+    expect(version.y).toBeGreaterThanOrEqual(a.y + a.height);
+    expect(credit.y).toBeGreaterThanOrEqual(version.y + version.height);
+    await history.click();
+    await expect(card(page)).toHaveCount(0);
+    await expect(page.getByRole('dialog', { name: '更新履歴' })).toBeVisible();
+  });
+
+  test('「タブの並び替え」「ゴミ箱」「バックアップ」はカードの中で切り替わり、‹ でメニューに戻る', async ({ page }) => {
+    await open(page);
+    await openCard(page);
+    const box = (await card(page).boundingBox())!;
+    for (const [name, content] of [['タブの並び替え', '.reorder-row'], ['ゴミ箱', '.sheet-empty'], ['バックアップ', '.sheet-note']]) {
+      await card(page).getByRole('button', { name }).click();
+      await expect(card(page).locator('.sheet-title')).toHaveText(name);
+      await expect(card(page).locator(content).first()).toBeVisible();
+      const now = (await card(page).boundingBox())!;
+      expect([now.x, now.y, now.width]).toEqual([box.x, box.y, box.width]);
+      await card(page).getByRole('button', { name: 'メニューに戻る' }).click();
+      await expect(card(page).getByRole('button', { name: '新規メモを作成' })).toBeVisible();
+    }
+    await closeCard(page);
+  });
+
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：はみ出さず崩れない。高さが足りないときは項目だけがスクロールし、一番下は常に見える。スクロールしながら並び替えできる`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 700 });
+    await open(page);
+    await page.getByRole('button', { name: '2026-12-13 今日' }).click();
+    const inside = () => card(page).evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return document.documentElement.scrollWidth <= innerWidth && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight &&
+        [...el.querySelectorAll<HTMLElement>('*')].every(e => { const b = e.getBoundingClientRect(); return b.left >= r.left - 0.5 && b.right <= r.right + 0.5; }) &&
+        [...el.querySelectorAll<HTMLElement>('button, .sheet-scroll')].every(e => e.scrollWidth <= e.clientWidth);
+    });
+    await openCard(page);
+    expect((await card(page).boundingBox())!.width).toBeCloseTo(Math.min(width * 0.8, 300), 0);
+    expect(await inside()).toBe(true);
+    await closeCard(page);
+    // 高さが足りないとき
+    await page.setViewportSize({ width, height: 400 });
+    await openCard(page);
+    const scroll = card(page).locator('.sheet-scroll');
+    expect(await scroll.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+    const footer = card(page).locator('.update-footer'), before = await footer.boundingBox();
+    await expect(footer).toBeInViewport({ ratio: 1 });
+    await scroll.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await expect(card(page).getByRole('button', { name: 'バックアップ' })).toBeInViewport({ ratio: 1 });
+    expect(await footer.boundingBox()).toEqual(before);
+    await expect(footer).toBeInViewport({ ratio: 1 });
+    expect(await inside()).toBe(true);
+    // 並び替え：一番上のタブを下の端まで動かすと、スクロールして一番下まで動かせる
+    await card(page).getByRole('button', { name: 'タブの並び替え' }).click();
+    await page.setViewportSize({ width, height: 320 });
+    expect(await scroll.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+    const names = await card(page).locator('.reorder-row .name').allInnerTexts();
+    const handle = (await card(page).locator('.handle').first().boundingBox())!, area = (await scroll.boundingBox())!;
+    const x = handle.x + handle.width / 2;
+    await page.mouse.move(x, handle.y + handle.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x, area.y + area.height - 4, { steps: 8 });
+    await expect.poll(() => scroll.evaluate(el => el.scrollTop + el.clientHeight >= el.scrollHeight - 1)).toBe(true);
+    await page.mouse.up();
+    await expect(card(page).locator('.reorder-row .name')).toHaveText([...names.slice(1), names[0]]);
+    expect(await inside()).toBe(true);
+    await card(page).getByRole('button', { name: 'メニューに戻る' }).click();
+    await card(page).getByRole('button', { name: 'バックアップ' }).click();
+    expect(await inside()).toBe(true);
   });
 });

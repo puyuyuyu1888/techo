@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react';
 import { flushSync } from 'react-dom';
 import {
   addItem, canIndent, clearDone, commitItem, createId, createUserTab, deleteItem, deleteTab, doneCount, findItem, indentItem, insertAfter,
@@ -48,6 +48,7 @@ const ICON = {
   today: 'M19 4h-1V2h-2v2H8V2H6v2H5c-1.11 0-1.99.9-1.99 2L3 20a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V10h14v10zM9 14H7v-2h2v2zm4 0h-2v-2h2v2zm4 0h-2v-2h2v2z',
   cash: 'M21 18v1c0 1.1-.9 2-2 2H5c-1.11 0-2-.9-2-2V5c0-1.1.89-2 2-2h14c1.1 0 2 .9 2 2v1h-9c-1.11 0-2 .9-2 2v8c0 1.1.89 2 2 2h9zm-9-2h10V8H12v8zm4-2.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z',
   edit: 'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z',
+  chevronLeft: 'M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z',
   back: 'M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z',
   right: 'M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z',
   label: 'M17.63 5.84C17.27 5.33 16.67 5 16 5L5 5.01C3.9 5.01 3 5.9 3 7v10c0 1.1.9 1.99 2 1.99L16 19c.67 0 1.27-.33 1.63-.84L22 12l-4.37-6.16z',
@@ -536,7 +537,7 @@ function DailyView({ data, today, preview, update }: { data: Data; today: string
     {items.length
       ? <div className="card">{items.map(it => <DailyRow key={it.id} name={it.name} on={isDailyChecked(data, today, it.id)}
         onToggle={preview ? undefined : () => update(d => setDailyCheck(d, today, it.id, !isDailyChecked(d, today, it.id)))} />)}</div>
-      : <div className="rec-empty">右上の編集ボタンから項目を追加</div>}
+      : <div className="rec-empty">⋮ の「毎日の編集」から項目を追加</div>}
   </>;
 }
 
@@ -556,7 +557,7 @@ function RecurringView({ data, today, preview, update, scrollKey }: { data: Data
     else window.scrollTo(0, Math.max(0, label.getBoundingClientRect().top + window.scrollY - tabbarBottom() - 4));
   }, [scrollKey]);
   if (!occ.length) {
-    return <div className="rec-empty">{data.recurring.rules.some(r => r.name) ? '今年の予定はありません' : 'タイトル右の編集ボタンから、定期的な予定を登録できます'}</div>;
+    return <div className="rec-empty">{data.recurring.rules.some(r => r.name) ? '今年の予定はありません' : '⋮ の「定期の編集」から、定期的な予定を登録できます'}</div>;
   }
   const days: { date: string; list: typeof occ }[] = [];
   for (const o of occ) {
@@ -1629,6 +1630,11 @@ const CHANGELOG: readonly ChangelogDay[] = [
     'ボタンの名前を「今月に戻る」「今日に戻る」に変え、「今日に戻る」の色を「今月に戻る」にそろえました',
     'リストで削除した項目を、24時間は「削除済みを表示」から見たり元に戻したりできるようにしました',
   ] },
+  { date: '2026.12.19', items: [
+    'メニューを ⋮ の下に出るカードに変え、開いているタブに合わせた項目を上に出すようにしました',
+    '各タブの編集ボタンをメニューにまとめました',
+    'メモとリストを、メニューからすぐに作れるようにしました',
+  ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
   const body = useRef<HTMLDivElement>(null);
@@ -1750,7 +1756,7 @@ function CashEditor({ state, cash, today, onSave, onDelete, onCancel }: {
     </form>}
   </Modal>;
 }
-/** 最初の残高の変更（タイトル右の編集ボタン）。 */
+/** 最初の残高の変更（⋮ メニューの「最初の残高を変更」）。 */
 function CashStartEditor({ cash, today, onSave, onCancel }: { cash: Cash; today: string; onSave: (start: number) => Promise<void>; onCancel: () => void }) {
   const [text, setText] = useState(cash.start === null ? '' : String(cash.start)), { error, saving, run } = useSubmit();
   const value = parseYen(text, true);
@@ -1841,8 +1847,6 @@ type ViewContext = {
   data: Data;
   today: string;
   update: (fn: (d: Data) => Data) => void;
-  openEditor: (type: 'daily' | 'recurring' | 'cash') => void;
-  openListMenu: () => void;
   cashScroll: number;
   saveCashStart: (start: number) => Promise<void>;
   openCash: (record: CashRecord | null) => void;
@@ -1909,27 +1913,13 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
         ? <CalendarView data={ctx.data} today={ctx.today} month={preview ? monthOf(ctx.today) : ctx.calMonth} preview={preview} onMonth={ctx.setCalMonth} onOpen={k => ctx.openDay(from, k)} />
         : <AgendaView data={ctx.data} today={ctx.today} position={preview ? undefined : ctx.agendaPos} preview={preview} onOpen={k => ctx.openDay(from, k)} />;
   }
-  const editable = tab.type === 'daily' || tab.type === 'recurring' || tab.type === 'cash';
   return <>
     {showTitle && <header className="titlebar">
       {editingTitle
         ? <EditBox className="title-edit" value={tabTitle(tab)} label="タイトル" enterKeyHint="done" selectAll={ctx.titleEdit!.selectAll}
           onEnter={ta => ta.blur()} onDone={text => ctx.finishTitle(tab.id, text)} />
-        : editable
-          // 毎日・定期・現金管理のタイトルは変えられない。右に編集ボタンを置く
-          ? <div className="title-row">
-            <h1 className="title fixed">{tabTitle(tab)}</h1>
-            <button type="button" className="icon-btn" aria-label={`${tabTitle(tab)}の編集`} tabIndex={preview ? -1 : undefined}
-              onClick={preview ? undefined : () => ctx.openEditor(tab.type as 'daily' | 'recurring' | 'cash')}><Icon name="edit" /></button>
-          </div>
-          : tab.type === 'list'
-          // リストはタイトルをタップして変えられる。右の編集ボタンで選択肢（貼り付けて追加など）を出す
-          ? <div className="title-row">
-            <h1 className="title" data-keep onClick={preview ? undefined : () => ctx.editTitle(tab.id)}>{tabTitle(tab)}</h1>
-            <button type="button" className="icon-btn" aria-label={`${tabTitle(tab)}の編集`} tabIndex={preview ? -1 : undefined}
-              onClick={preview ? undefined : ctx.openListMenu}><Icon name="edit" /></button>
-          </div>
-          : <h1 className={`title${isUserTab(tab) ? '' : ' fixed'}`} data-keep={isUserTab(tab) || undefined}
+        // リスト・メモのタイトルはタップして変えられる。毎日・定期・現金管理のタイトルは変えられない
+        : <h1 className={`title${isUserTab(tab) ? '' : ' fixed'}`} data-keep={isUserTab(tab) || undefined}
             onClick={!preview && isUserTab(tab) ? () => ctx.editTitle(tab.id) : undefined}>{tabTitle(tab)}</h1>}
     </header>}
     <main className={`content content-${tab.type}`} aria-label={preview ? undefined : tabTitle(tab)} aria-hidden={preview || undefined}
@@ -1939,29 +1929,28 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
   </>;
 }
 
-/* ---------- メニュー（画面の下から出るシート） ---------- */
-type MenuView = 'main' | 'new' | 'reorder' | 'trash' | 'backup' | 'list';
-function MenuSheet({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
-  const [shown, setShown] = useState(false), [mounted, setMounted] = useState(open);
+/* ---------- メニュー（⋮ のすぐ下に出るカード） ---------- */
+type MenuView = 'main' | 'reorder' | 'trash' | 'backup';
+const MENU_FADE_MS = 150;
+function MenuCard({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
+  const [shown, setShown] = useState(false), [mounted, setMounted] = useState(open), [top, setTop] = useState(0);
   useBackLayer(open, onClose);
+  useLayoutEffect(() => { if (open) setTop(tabbarBottom()); }, [open]);
   useEffect(() => {
     if (open) { setMounted(true); const id = requestAnimationFrame(() => requestAnimationFrame(() => setShown(true))); return () => cancelAnimationFrame(id); }
     setShown(false);
-    const timer = window.setTimeout(() => setMounted(false), 230);
+    const timer = window.setTimeout(() => setMounted(false), MENU_FADE_MS + 10);
     return () => clearTimeout(timer);
   }, [open]);
   if (!mounted) return null;
-  return <div className={`sheet${shown ? ' show' : ''}${open ? '' : ' closing'}`}>
+  return <div className={`menu-layer${shown ? ' show' : ''}${open ? '' : ' closing'}`}>
     <div className="scrim" onClick={requestBack} />
-    <div className="sheet-panel" role="dialog" aria-modal="true" aria-label="メニュー">
-      <div className="grabber" />
-      {children}
-    </div>
+    <div className="menu-card" role="dialog" aria-modal="true" aria-label="メニュー" style={{ '--menu-top': `${top}px` } as CSSProperties}>{children}</div>
   </div>;
 }
 
-function SheetItem({ icon, label, onClick, disabled = false, danger = false }: { icon: IconName; label: string; onClick: () => void; disabled?: boolean; danger?: boolean }) {
-  return <button type="button" className={`sheet-item${danger ? ' danger' : ''}`} onClick={onClick} disabled={disabled}><Icon name={icon} /><span>{label}</span></button>;
+function MenuItem({ icon, label, onClick, danger = false }: { icon: IconName; label: string; onClick: () => void; danger?: boolean }) {
+  return <button type="button" className={`sheet-item${danger ? ' danger' : ''}`} onClick={onClick}><Icon name={icon} /><span>{label}</span></button>;
 }
 
 const tabIcon = (tab: Tab): IconName => tab.type;
@@ -2397,8 +2386,9 @@ export default function App() {
   }, [switchTab]);
 
   /* ---------- タブの中身の操作 ---------- */
+  /** 毎日・定期の編集画面、最初の残高の変更を開く（⋮ メニューから）。 */
   const openEditor = (type: 'daily' | 'recurring' | 'cash') => {
-    blurActive();
+    closeMenu();
     if (type === 'cash') { setCashStartOpen(true); return; } // 現金管理は、最初の残高を変えるカードを出す
     window.scrollTo(0, 0);
     if (type === 'daily') setDailyEditor(true); else setRecEditor(true);
@@ -2458,8 +2448,6 @@ export default function App() {
     },
     db: db.current,
     imageVersion,
-    openEditor,
-    openListMenu: () => { blurActive(); void saver.flush().catch(() => {}); setMenuView('list'); setMenu(true); },
     recScroll,
     cashScroll,
     saveCashStart: async start => { await commitNow(setCashStart(dataRef.current!, start)); setCashScroll(n => n + 1); },
@@ -2503,7 +2491,7 @@ export default function App() {
   };
   const showTrash = () => { update(purgeTrash(dataRef.current!)); setMenuView('trash'); };
 
-  // 全画面の画面を開いている間は、タブ（⋮ 以外）とメニューの一部の項目を押せない
+  // 全画面の画面を開いている間は、タブ（⋮ 以外）を押せず、メニューにアプリ全体の項目を出さない
   const screenOpen = dailyEditor || recEditor || !!titlesOpen || presetsOpen || !!presetView || changelogOpen || cashPastOpen || !!removedOpen;
   const dayScreen = !!activeDay && !screenOpen; // 日別画面を表示しているとき（AI確認用コピー・全削除・プリセットの作成と読み込み）
   const currentPreset = presetView ? data?.presets.find(p => p.id === presetView.id) : undefined;
@@ -2587,51 +2575,70 @@ export default function App() {
     window.scrollTo(0, 0);
     setToast(message);
   };
-  const footer = version && 'serviceWorker' in navigator
-    ? <UpdateFooter version={version} active={menu} onSave={() => saver.flush()} onResult={(text, tone) => { closeMenu(); setToast(text, tone); }} /> : undefined;
-  let sheet: ReactNode = null;
-  if (data) {
-    if (menuView === 'new') {
-      sheet = <><div className="sheet-title">新規作成</div><div className="sheet-scroll">
-        <SheetItem icon="memo" label="メモ" onClick={() => createTab('memo')} />
-        <SheetItem icon="list" label="リスト" onClick={() => createTab('list')} />
-      </div></>;
-    } else if (menuView === 'reorder') {
-      sheet = <><div className="sheet-title">タブの並び替え</div><ReorderView tabs={data.tabs} onMove={(a, b) => update(moveTab(dataRef.current!, a, b))} /></>;
-    } else if (menuView === 'trash') {
-      sheet = <><div className="sheet-title">ゴミ箱</div><TrashView trash={data.trash} onRestore={id => update(restoreTab(dataRef.current!, id))} /></>;
-    } else if (menuView === 'list' && activeTab?.type === 'list') {
-      // リストの編集ボタンの選択肢
-      sheet = <><div className="sheet-title">{tabTitle(activeTab)}</div><div className="sheet-scroll">
-        <SheetItem icon="paste" label="貼り付けて追加" onClick={() => void startPaste(activeTab.id)} />
-        <SheetItem icon="trash" label="削除済みを表示" onClick={() => { closeMenu(); update(purgeTrash(dataRef.current!)); setRemovedOpen(activeTab.id); }} />
-      </div></>;
-    } else if (menuView === 'backup') {
-      sheet = <><div className="sheet-title">バックアップ</div><div className="sheet-scroll">
-        <p className="sheet-note">手帳のデータを1つのファイルに書き出し、そのファイルから元に戻せます。画像は含まれません。</p>
-        <SheetItem icon="download" label="エクスポート" onClick={() => void exportData()} />
-        <SheetItem icon="upload" label="インポート" onClick={() => startImport()} />
-      </div></>;
-    } else {
-      sheet = <><div className="sheet-scroll">
-        {currentPreset && !changelogOpen && <>
-          <SheetItem icon="edit" label="名前の変更" onClick={() => { closeMenu(); setPresetAction({ kind: 'rename', preset: currentPreset }); }} />
-          <SheetItem icon="trash" label="このプリセットを削除" danger onClick={() => { closeMenu(); setPresetAction({ kind: 'remove', preset: currentPreset }); }} />
-        </>}
-        <SheetItem icon="add" label="新規作成" disabled={screenOpen} onClick={() => setMenuView('new')} />
-        <SheetItem icon="reorder" label="タブの並び替え" disabled={screenOpen} onClick={() => setMenuView('reorder')} />
-        <SheetItem icon="close" label="タブの削除" disabled={screenOpen || !activeTab || !isUserTab(activeTab)} onClick={deleteActive} />
-        <SheetItem icon="trash" label="ゴミ箱" disabled={screenOpen} onClick={showTrash} />
-        <SheetItem icon="label" label="予定タイトル一覧" disabled={screenOpen} onClick={() => openTitles('titles')} />
-        <SheetItem icon="timer" label="経過時間タイトル一覧" disabled={screenOpen} onClick={() => openTitles('elapsedTitles')} />
-        <SheetItem icon="preset" label="プリセット管理" disabled={screenOpen} onClick={openPresets} />
-        <SheetItem icon="backup" label="バックアップ" disabled={screenOpen} onClick={() => setMenuView('backup')} />
-        {dayScreen && <SheetItem icon="copy" label="AI確認用コピー" onClick={() => void copyForAi()} />}
-        {dayScreen && <SheetItem icon="sweep" label="この日の予定を全削除" danger onClick={startClear} />}
-        <SheetItem icon="history" label="更新履歴" disabled={changelogOpen} onClick={() => { closeMenu(); setChangelogOpen(true); }} />
-      </div>{footer}</>;
+  // カードの一番下（常に見える）。更新履歴を開いている間は「更新履歴」を出さない
+  const footer = <UpdateFooter version={version} active={menu} onSave={() => saver.flush()} onResult={(text, tone) => { closeMenu(); setToast(text, tone); }}
+    onHistory={changelogOpen ? undefined : () => { closeMenu(); setChangelogOpen(true); }} />;
+  /** 開いているタブ・画面の項目（使えない項目は出さない。赤い項目は一番下）。 */
+  const ownItems = (): ReactNode => {
+    if (currentPreset && !changelogOpen) return <>
+      <MenuItem icon="edit" label="名前の変更" onClick={() => { closeMenu(); setPresetAction({ kind: 'rename', preset: currentPreset }); }} />
+      <MenuItem icon="trash" label="このプリセットを削除" danger onClick={() => { closeMenu(); setPresetAction({ kind: 'remove', preset: currentPreset }); }} />
+    </>;
+    if (screenOpen || !activeTab) return null;
+    const removeTab = <MenuItem icon="close" label="このタブを削除" danger onClick={deleteActive} />;
+    switch (activeTab.type) {
+      case 'calendar': case 'agenda': case 'today': return <>
+        <MenuItem icon="label" label="予定タイトル一覧" onClick={() => openTitles('titles')} />
+        <MenuItem icon="timer" label="経過時間タイトル一覧" onClick={() => openTitles('elapsedTitles')} />
+        <MenuItem icon="preset" label="プリセット管理" onClick={openPresets} />
+        {dayScreen && <MenuItem icon="copy" label="AI確認用コピー" onClick={() => void copyForAi()} />}
+        {dayScreen && <MenuItem icon="sweep" label="この日の予定を全削除" danger onClick={startClear} />}
+      </>;
+      case 'memo': return removeTab;
+      case 'list': return <>
+        <MenuItem icon="paste" label="貼り付けて追加" onClick={() => void startPaste(activeTab.id)} />
+        <MenuItem icon="trash" label="削除済みを表示" onClick={() => { closeMenu(); update(purgeTrash(dataRef.current!)); setRemovedOpen(activeTab.id); }} />
+        {removeTab}
+      </>;
+      case 'daily': return <MenuItem icon="edit" label="毎日の編集" onClick={() => openEditor('daily')} />;
+      case 'recurring': return <MenuItem icon="edit" label="定期の編集" onClick={() => openEditor('recurring')} />;
+      case 'cash': return <MenuItem icon="edit" label="最初の残高を変更" onClick={() => openEditor('cash')} />;
+      default: return null;
     }
-  } else sheet = footer;
+  };
+  /** カードの中で切り替わる画面の見出し（左上の ‹ でメニューに戻る）。 */
+  const subHead = (title: string) => <div className="menu-head">
+    <button type="button" className="icon-btn" aria-label="メニューに戻る" onClick={() => setMenuView('main')}><Icon name="chevronLeft" /></button>
+    <div className="sheet-title">{title}</div>
+  </div>;
+  let menuBody: ReactNode;
+  if (data && menuView === 'reorder') {
+    menuBody = <>{subHead('タブの並び替え')}<ReorderView tabs={data.tabs} onMove={(a, b) => update(moveTab(dataRef.current!, a, b))} /></>;
+  } else if (data && menuView === 'trash') {
+    menuBody = <>{subHead('ゴミ箱')}<TrashView trash={data.trash} onRestore={id => update(restoreTab(dataRef.current!, id))} /></>;
+  } else if (data && menuView === 'backup') {
+    menuBody = <>{subHead('バックアップ')}<div className="sheet-scroll">
+      <p className="sheet-note">手帳のデータを1つのファイルに書き出し、そのファイルから元に戻せます。画像は含まれません。</p>
+      <MenuItem icon="download" label="エクスポート" onClick={() => void exportData()} />
+      <MenuItem icon="upload" label="インポート" onClick={() => startImport()} />
+    </div></>;
+  } else {
+    const own = data ? ownItems() : null, common = !!data && !screenOpen; // 全画面の画面では、アプリ全体の項目を出さない
+    menuBody = <>
+      {(own || common) && <div className="sheet-scroll">
+        {own}
+        {own && common && <hr className="menu-line" />}
+        {common && <>
+          <MenuItem icon="memo" label="新規メモを作成" onClick={() => createTab('memo')} />
+          <MenuItem icon="list" label="新規リストを作成" onClick={() => createTab('list')} />
+          <MenuItem icon="reorder" label="タブの並び替え" onClick={() => setMenuView('reorder')} />
+          <MenuItem icon="trash" label="ゴミ箱" onClick={showTrash} />
+          <MenuItem icon="backup" label="バックアップ" onClick={() => setMenuView('backup')} />
+        </>}
+      </div>}
+      {footer}
+    </>;
+  }
 
   const closeRecEditor = () => { setRecEditor(false); setRecScroll(n => n + 1); };
   const newRuleDetail = () => {
@@ -2766,7 +2773,7 @@ export default function App() {
         }
         setElapsedEditor(null);
       }} />}
-    <MenuSheet open={menu} onClose={closeMenu}>{sheet}</MenuSheet>
+    <MenuCard open={menu} onClose={closeMenu}>{menuBody}</MenuCard>
     {popup && <PopupMenu popup={popup} onClose={() => { popup.onClose?.(); setPopup(null); }} />}
     {toast && <div className={`toast${toast.tone === 'muted' ? ' muted' : ''}`} role="status" onClick={() => setToast('')}>{toast.text}</div>}
   </div>;

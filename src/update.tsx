@@ -47,10 +47,10 @@ async function ask(message: unknown): Promise<Answer> {
 }
 
 /**
- * メニューの一番下に置く「最新版に更新」と今の版。結果は onResult でお知らせにする（新しい版のときは読み込み直す）。
+ * メニューの一番下に置く「更新履歴」「最新版に更新」と今の版。onHistory がないときは「更新履歴」を、版が分からない・更新の仕組みが使えないときは「最新版に更新」と版を出さない。結果は onResult でお知らせにする（新しい版のときは読み込み直す）。
  * メニューを閉じたら（active が false）、確認中でも読み込み直さず、結果も知らせない。
  */
-export function UpdateFooter({ version, active, onSave, onResult }: { version: string; active: boolean; onSave: () => Promise<void>; onResult: (text: string, tone: UpdateTone) => void }) {
+export function UpdateFooter({ version, active, onSave, onResult, onHistory }: { version: string; active: boolean; onSave: () => Promise<void>; onResult: (text: string, tone: UpdateTone) => void; onHistory?: () => void }) {
   const [checking, setChecking] = useState(false);
   const run = useRef(0);
   useEffect(() => () => { run.current++; }, []);
@@ -70,10 +70,14 @@ export function UpdateFooter({ version, active, onSave, onResult }: { version: s
     try { await ask({ type: 'switch', cache: answer.cache, version: answer.version }); } catch { finish('更新を確認できませんでした'); return; }
     if (run.current === id) { markUpdating(); window.location.reload(); }
   };
+  const updatable = !!version && 'serviceWorker' in navigator;
   return <div className="update-footer">
-    <div className="update-info"><span className="update-version">版 {shortVersion(version)}</span>
-      {/* 天気予報のデータの出どころ（Open-Meteo のライセンス CC BY 4.0）。リンクにはしない */}
-      <span className="weather-credit">天気データ：Open-Meteo.com（CC BY 4.0）</span></div>
-    <button type="button" className="update-button" disabled={checking} onClick={() => void update()}>{checking ? '確認中…' : '最新版に更新'}</button>
+    <div className="update-buttons">
+      {onHistory && <button type="button" className="update-button" onClick={onHistory}>更新履歴</button>}
+      {updatable && <button type="button" className="update-button" disabled={checking} onClick={() => void update()}>{checking ? '確認中…' : '最新版に更新'}</button>}
+    </div>
+    {updatable && <span className="update-version">版 {shortVersion(version)}</span>}
+    {/* 天気予報のデータの出どころ（Open-Meteo のライセンス CC BY 4.0）。リンクにはしない */}
+    <span className="weather-credit">天気データ：Open-Meteo.com（CC BY 4.0）</span>
   </div>;
 }
