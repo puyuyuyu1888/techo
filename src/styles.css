@@ -552,6 +552,10 @@ textarea.text {
 .sheet-item:active { background: rgba(255, 255, 255, .06); }
 .sheet-item svg { flex: none; color: var(--text-sub); }
 .sheet-item.danger, .sheet-item.danger svg { color: var(--red); }
+/* 初めに開くタブを選ぶ：選んでいるものの右端にチェック。長い名前は折り返す */
+.start-tab { padding: 10px 16px; line-height: 1.4; }
+.start-tab span { flex: 1; min-width: 0; word-break: keep-all; overflow-wrap: anywhere; }
+.start-tab span + svg { color: var(--accent-text); }
 /* 短いお知らせ（コピーしました など） */
 .toast {
   position: fixed;

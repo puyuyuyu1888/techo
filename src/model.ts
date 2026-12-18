@@ -61,6 +61,7 @@ export type Data = {
   version: typeof DATA_VERSION;
   tabs: Tab[];        // タブ列の並び順（固定タブを含む）
   activeId: string;   // 開いているタブ
+  startTab?: string;  // 「初めに開くタブ」に選んだタブの ID（選んでいなければ持たない。タブを削除しても消さず、起動したときにあるかどうかで判断する）
   trash: TrashEntry[];
   daily: Daily;
   recurring: Recurring;
@@ -182,7 +183,7 @@ export function validateData(value: unknown): Data {
     !value.trash.every(e => isObject(e) && typeof e.deletedAt === 'number' && validUserTab(e.tab)) ||
     (value.daily !== undefined && !validDaily(value.daily)) || (value.recurring !== undefined && !validRecurring(value.recurring)) ||
     (value.titles !== undefined && !validTitles(value.titles)) || (value.elapsedTitles !== undefined && !validTitles(value.elapsedTitles)) || (value.days !== undefined && !validDays(value.days)) ||
-    (value.presets !== undefined && !validPresets(value.presets)) || (value.cash !== undefined && !validCash(value.cash))) {
+    (value.startTab !== undefined && !isString(value.startTab)) || (value.presets !== undefined && !validPresets(value.presets)) || (value.cash !== undefined && !validCash(value.cash))) {
     throw new Error('保存データの形式が正しくありません。');
   }
   // 毎日・定期のデータがない（段階2までに保存した）データは、空の毎日・定期で始める。
@@ -210,13 +211,35 @@ export function validateData(value: unknown): Data {
   for (const { type } of FIXED_TABS) if (!seen.has(type)) tabs.push({ id: type, type });
   const activeId = tabs.some(t => t.id === value.activeId) ? value.activeId : INITIAL_ACTIVE;
   const trash = (value.trash as TrashEntry[]).filter(e => !seen.has(e.tab.id)).map(e => ({ deletedAt: e.deletedAt, tab: normalizeTab(e.tab) }));
-  return { version: DATA_VERSION, tabs, activeId, trash, daily, recurring, titles, elapsedTitles, days, presets, cash };
+  // 「初めに開くタブ」の設定がない（以前の）データは、選んでいない状態
+  return { version: DATA_VERSION, tabs, activeId, ...(value.startTab === undefined ? {} : { startTab: value.startTab as string }), trash, daily, recurring, titles, elapsedTitles, days, presets, cash };
 }
 
 /* ---------- 操作 ---------- */
 export function setActive(data: Data, id: string): Data {
   if (data.activeId === id || !data.tabs.some(t => t.id === id)) return data;
   return { ...data, activeId: id };
+}
+
+/** 起動したとき、今日の最初の時刻の何分前から「今日の予定」タブを開くか。 */
+export const TODAY_LEAD_MIN = 90;
+/** 今が、今日の最初の時刻の TODAY_LEAD_MIN 分前から最後の時刻までの間か（今日の時刻だけで判断する。翌日の印の時刻は24時間を足す）。 */
+export function inTodaySchedule(data: Data, now = new Date()): boolean {
+  const times = (data.days[todayKey(now)]?.entries ?? []).map(absoluteTime), cur = now.getHours() * 60 + now.getMinutes();
+  return times.length > 0 && cur >= Math.min(...times) - TODAY_LEAD_MIN && cur <= Math.max(...times);
+}
+/** 「初めに開くタブ」に選べるタブ（「今日の予定」は、予定のある時間帯に自動で開くので選べない）。 */
+export const startTabChoices = (data: Data) => data.tabs.filter(t => t.type !== 'today');
+/** 「初めに開くタブ」に選んでいるタブ。選んでいない・今はない（削除した）なら null。 */
+export const chosenStartTab = (data: Data): string | null => startTabChoices(data).find(t => t.id === data.startTab)?.id ?? null;
+/** 「初めに開くタブ」を選ぶ（null は「選ばない」）。 */
+export function setStartTab(data: Data, id: string | null): Data {
+  const { startTab: _old, ...rest } = data;
+  return id === null ? rest : { ...rest, startTab: id };
+}
+/** 起動したときに開くタブを決める：今日の予定の時間帯 → 選んだタブ → 前回のタブ（今のまま）。 */
+export function openStartTab(data: Data, now = new Date()): Data {
+  return setActive(data, inTodaySchedule(data, now) ? 'today' : chosenStartTab(data) ?? data.activeId);
 }
 
 /** 隣のタブ（dir：1 は右、-1 は左）。hidden のタブ（非表示の「今日の予定」）は飛ばす。なければ null。 */

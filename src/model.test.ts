@@ -14,6 +14,7 @@ import {
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup,
   cashMonth, cashOpening, cashPastInfo, cashPastMonths, clearCashPast, formatYen, parseYen, removeCashRecord, saveCashRecord, setCashStart, cashBalance, toggleCashCheck, type CashRecord,
+  chosenStartTab, inTodaySchedule, openStartTab, setStartTab, startTabChoices, TODAY_LEAD_MIN,
 } from './model';
 
 describe('予定の追加機能', () => {
@@ -681,5 +682,53 @@ describe('リストの削除済みの項目（24時間残して元に戻せる�
     const old = { ...initialData(), tabs: [...initialData().tabs, tab()] };
     expect(validateData(old).tabs.at(-1)).toEqual(tab());
     expect(() => validateData({ ...d, tabs: [...initialData().tabs, { ...t, removed: [{ item: P('x'), deletedAt: 'x', parentId: null }] }] })).toThrow();
+  });
+});
+
+describe('起動したときに開くタブ', () => {
+  const E = (time: string, nextDay = false): Entry => ({ id: time, time, nextDay, freeTitle: '', titleId: null, elapsedTitle: '', elapsedTitleId: null });
+  const D = '2026-12-19', at = (time: string, date = D) => new Date(`${date}T${time}:00`);
+  const withDay = (entries: Entry[], title = '', date = D) => setDay(initialData(), date, { title, entries });
+  it('今日の最初の時刻の90分前から最後の時刻まで（分の単位。並び順によらない）', () => {
+    expect(TODAY_LEAD_MIN).toBe(90);
+    const d = withDay([E('18:00'), E('09:00'), E('12:00')]);
+    for (const [t, open] of [['00:00', false], ['07:29', false], ['07:30', true], ['09:00', true], ['15:00', true], ['18:00', true], ['18:01', false]] as const) expect([t, inTodaySchedule(d, at(t))]).toEqual([t, open]);
+    expect(inTodaySchedule(withDay([E('00:30')]), at('00:00'))).toBe(true);
+    expect(inTodaySchedule(withDay([E('00:30')]), at('00:31'))).toBe(false);
+  });
+  it('翌日の印の時刻は24時間を足す。前日の予定は見ない。時刻がない日は対象外', () => {
+    const d = withDay([E('22:00'), E('01:00', true)]);
+    for (const [t, open] of [['20:29', false], ['20:30', true], ['23:59', true]] as const) expect([t, inTodaySchedule(d, at(t))]).toEqual([t, open]);
+    expect(inTodaySchedule(d, at('00:30', '2026-12-20'))).toBe(false);        // 日付が変わったら、新しい今日だけで判断する
+    expect(inTodaySchedule(withDay([E('01:00', true)]), at('23:30'))).toBe(true);
+    expect(inTodaySchedule(withDay([E('01:00', true)]), at('01:00'))).toBe(false);
+    expect(inTodaySchedule(withDay([], '旅行'), at('12:00'))).toBe(false);
+    expect(inTodaySchedule(initialData(), at('12:00'))).toBe(false);
+  });
+  it('今日の予定の時間帯 → 選んだタブ → 前回のタブ の順に決める', () => {
+    const d = setActive(withDay([E('09:00')]), 'cash');
+    expect(openStartTab(d, at('05:00'))).toBe(d);
+    expect(openStartTab(setStartTab(d, 'daily'), at('05:00')).activeId).toBe('daily');
+    expect(openStartTab(setStartTab(d, 'daily'), at('09:00')).activeId).toBe('today');
+    expect(openStartTab(setStartTab(setStartTab(d, 'daily'), null), at('05:00')).activeId).toBe('cash');
+    expect(openStartTab({ ...d, startTab: 'today' }, at('05:00')).activeId).toBe('cash');
+  });
+  it('選んだタブを削除すると「選ばない」と同じ。設定は残り、元に戻すとまた選んだタブになる', () => {
+    const made = createUserTab(initialData(), 'memo', 'm');
+    const d = setStartTab(made, 'm');
+    expect(startTabChoices(d).map(t => t.id)).toEqual(d.tabs.map(t => t.id).filter(id => id !== 'today'));
+    expect(chosenStartTab(d)).toBe('m');
+    const gone = setActive(deleteTab(d, 'm', 0), 'cash');
+    expect(chosenStartTab(gone)).toBeNull();
+    expect(openStartTab(gone, at('05:00')).activeId).toBe('cash');
+    expect(chosenStartTab(purgeTrash(gone, TRASH_TTL))).toBeNull();
+    expect(openStartTab(restoreTab(gone, 'm'), at('05:00')).activeId).toBe('m');
+  });
+  it('バックアップに含まれる。設定がない古いデータは選んでいない状態', () => {
+    const d = setStartTab(initialData(), 'agenda');
+    expect(parseBackup(serializeBackup(d)).startTab).toBe('agenda');
+    expect(validateData(initialData())).not.toHaveProperty('startTab');
+    expect(setStartTab(d, null)).toEqual(initialData());
+    expect(() => validateData({ ...d, startTab: 1 })).toThrow();
   });
 });

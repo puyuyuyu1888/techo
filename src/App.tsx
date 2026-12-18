@@ -13,7 +13,7 @@ import {
   activeTitles, applyPreset, buildAiReview, clearEntries, findPreset, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries,
   removePreset, removeTitle, renamePreset, savePreset, setPresetEntries, upsertEntry, type Preset,
   backupFilename, parseBackup, serializeBackup,
-  cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, toggleCashCheck, type Cash, type CashKind, type CashMonth, type CashRecord,
+  cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, toggleCashCheck, chosenStartTab, openStartTab, setStartTab, startTabChoices, type Cash, type CashKind, type CashMonth, type CashRecord,
 } from './model';
 import { addImage, cleanupOldImages, countImages, deleteImage, listImages, loadData, loadWeather, openAppDatabase, persistData, requestPersistence, saveWeather, setImageOrder, setImageTitle, type AppDatabase } from './storage';
 import { fetchWeather, validWeather, WEATHER_DAYS_AHEAD, WEATHER_NAME, weatherKind, weatherStale, type Weather, type WeatherDay, type WeatherKind } from './weather';
@@ -33,6 +33,7 @@ const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce
 const ICON = {
   more: 'M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z',
   add: 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z',
+  home: 'M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z',
   reorder: 'M3 15h18v-2H3v2zm0 4h18v-2H3v2zm0-8h18V9H3v2zm0-6v2h18V5H3z',
   close: 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
   trash: 'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM8 9h8v10H8V9zm7.5-5l-1-1h-5l-1 1H5v2h14V4z',
@@ -1637,6 +1638,8 @@ const CHANGELOG: readonly ChangelogDay[] = [
     'メモとリストを、メニューからすぐに作れるようにしました',
     '現金管理に、財布の中身と残高が合っているかを記録する「残高チェック」を付けました',
     '日付の画面で、時刻の行のどこを押しても修正できるようにしました',
+    '今日の予定の時刻が近いときは、起動したときに「今日の予定」を開くようにしました',
+    'メニューの「初めに開くタブを選ぶ」で、起動したときに開くタブを選べるようにしました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -1944,7 +1947,7 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
 }
 
 /* ---------- メニュー（⋮ のすぐ下に出るカード） ---------- */
-type MenuView = 'main' | 'reorder' | 'trash' | 'backup';
+type MenuView = 'main' | 'reorder' | 'start' | 'trash' | 'backup';
 const MENU_FADE_MS = 150;
 function MenuCard({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
   const [shown, setShown] = useState(false), [mounted, setMounted] = useState(open), [top, setTop] = useState(0);
@@ -2002,6 +2005,18 @@ function ReorderView({ tabs, onMove }: { tabs: Tab[]; onMove: (from: number, to:
       <div className="kind"><Icon name={tabIcon(tab)} size={20} /></div>
       <div className="name">{tabTitle(tab)}</div>
     </div>)}
+  </div>;
+}
+
+/** 初めに開くタブを選ぶ（1つだけ。押すとすぐに保存する）。選んだタブが今はないときは「選ばない」にチェックを付ける。 */
+function StartTabView({ data, onChoose }: { data: Data; onChoose: (id: string | null) => void }) {
+  const chosen = chosenStartTab(data);
+  const row = (id: string | null, icon: IconName, label: string) => <button key={id ?? ''} type="button" role="radio" aria-checked={chosen === id} className="sheet-item start-tab" onClick={() => onChoose(id)}>
+    <Icon name={icon} size={20} /><span>{label}</span>{chosen === id && <Icon name="check" size={20} />}
+  </button>;
+  return <div className="sheet-scroll" role="radiogroup" aria-label="初めに開くタブ">
+    {row(null, 'history', '選ばない（前回開いていたタブ）')}
+    {startTabChoices(data).map(t => row(t.id, tabIcon(t), tabTitle(t)))}
   </div>;
 }
 
@@ -2141,8 +2156,8 @@ export default function App() {
       if (loaded.quarantined) notices.push('読めないデータがあったため、消さずに別の場所へ移して、空の状態から始めました。');
       setNotice(notices.join(''));
       const initial = saver.initialize(loaded.data);
-      let purged = purgeTrash(initial);
-      // 前回のタブが「今日の予定」で、今日に何もなく非表示のときは、カレンダーから開く
+      let purged = openStartTab(purgeTrash(initial));
+      // 開くタブ（前回のタブ）が「今日の予定」で、今日に何もなく非表示のときは、カレンダーから開く
       if (purged.activeId === 'today') {
         const now = todayKey(), images = !dayHasSchedule(purged, now) && await countImages(db.current, now).catch(() => 0);
         setTodayImages(images !== false && images > 0);
@@ -2628,6 +2643,8 @@ export default function App() {
   let menuBody: ReactNode;
   if (data && menuView === 'reorder') {
     menuBody = <>{subHead('タブの並び替え')}<ReorderView tabs={data.tabs} onMove={(a, b) => update(moveTab(dataRef.current!, a, b))} /></>;
+  } else if (data && menuView === 'start') {
+    menuBody = <>{subHead('初めに開くタブを選ぶ')}<StartTabView data={data} onChoose={id => updateWith(d => setStartTab(d, id))} /></>;
   } else if (data && menuView === 'trash') {
     menuBody = <>{subHead('ゴミ箱')}<TrashView trash={data.trash} onRestore={id => update(restoreTab(dataRef.current!, id))} /></>;
   } else if (data && menuView === 'backup') {
@@ -2646,6 +2663,7 @@ export default function App() {
           <MenuItem icon="memo" label="新規メモを作成" onClick={() => createTab('memo')} />
           <MenuItem icon="list" label="新規リストを作成" onClick={() => createTab('list')} />
           <MenuItem icon="reorder" label="タブの並び替え" onClick={() => setMenuView('reorder')} />
+          <MenuItem icon="home" label="初めに開くタブを選ぶ" onClick={() => setMenuView('start')} />
           <MenuItem icon="trash" label="ゴミ箱" onClick={showTrash} />
           <MenuItem icon="backup" label="バックアップ" onClick={() => setMenuView('backup')} />
         </>}
