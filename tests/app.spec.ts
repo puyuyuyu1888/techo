@@ -792,6 +792,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     await page.getByRole('button', { name: '決定' }).click();
     await menuItem(page, 'バックアップ');
     await expect(sheet(page).getByText('画像は含まれません')).toBeVisible();
+    await expect(sheet(page).locator('.sheet-item')).toHaveText(['エクスポート', 'インポート']); // 「予定アプリから読み込む（移行用）」は削除した（2026-12-18）
     const [download] = await Promise.all([page.waitForEvent('download'), sheet(page).getByRole('button', { name: 'エクスポート' }).click()]);
     expect(download.suggestedFilename()).toMatch(/^techo-backup-20261213-\d{4}\.json$/);
     const json = await new Promise<string>((resolve, reject) => {
@@ -831,85 +832,6 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     await expect.poll(async () => (await savedData(page))?.days['2026-12-13'].title).toBe('旅行');
     await page.reload();
     expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '今日の予定', '日記']);
-    await page.getByRole('tab', { name: '日記' }).click();
-    await expect(page.locator('.memo-text')).toHaveValue('今日のこと');
-  });
-});
-
-/* 旧予定アプリからの特別インポート（移行用・一時的。機能を削除するときは、この describe ごと消す） */
-test.describe('旧予定アプリからの読み込み（移行用）', () => {
-  test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(new Date('2026-12-13T10:00:00+09:00')); });
-  const sheet = (page: Page) => page.getByRole('dialog', { name: 'メニュー' });
-  // 作り物のデータ（実在の予定ではない）。12月13日は時刻が時刻順に並んでいない
-  const legacyFile = (extra: object = {}) => Buffer.from(JSON.stringify({ format: 'hibi-timeline-backup', schemaVersion: 1, exportedAt: '2026-12-12T00:00:00.000Z', data: {
-    version: 2,
-    titles: [{ id: 'old-1', name: 'テスト起床' }, { id: 'old-2', name: '昔の候補', deleted: true }],
-    days: {
-      '2026-12-13': { title: '移行テスト', memo: '日ごとのメモ', entries: [
-        { id: 'le-2', time: '09:00', nextDay: false, freeTitle: '', titleId: 'old-2', elapsedTitle: '' },
-        { id: 'le-1', time: '07:00', nextDay: false, freeTitle: '', titleId: 'old-1', elapsedTitle: '' },
-      ] },
-      '2026-12-05': { title: '', memo: 'メモだけ', entries: [] },
-    },
-    featureMemo: '全体メモ', ...extra,
-  } }));
-  const pick = async (page: Page, buffer: Buffer) => {
-    await menuItem(page, 'バックアップ');
-    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), sheet(page).getByRole('button', { name: '予定アプリから読み込む（移行用）' }).click()]);
-    await chooser.setFiles({ name: 'schedule.json', mimeType: 'application/json', buffer });
-  };
-
-  test('予定の部分だけを置き換える。メモは読み込まず、削除済みの候補の名前で表示する。正しくないファイルではデータを変えない。2回読み込んでも二重にならない', async ({ page }) => {
-    await open(page);
-    // 今のデータ：メモタブと、12月14日の予定
-    await menuItem(page, '新規作成');
-    await sheet(page).getByRole('button', { name: 'メモ', exact: true }).click();
-    await page.keyboard.type('日記');
-    await page.keyboard.press('Enter');
-    await page.locator('.memo-text').fill('今日のこと');
-    await page.getByRole('tab', { name: 'カレンダー' }).click();
-    await page.getByRole('button', { name: '2026-12-14' }).click();
-    await page.getByLabel('日付タイトル').fill('元の予定');
-    await page.goBack();
-    await expect.poll(async () => (await savedData(page))?.days['2026-12-14']?.title).toBe('元の予定');
-
-    // 手帳のバックアップ・読めないファイルは断る
-    for (const bad of [Buffer.from('{"format":"techo-backup","schemaVersion":1,"data":{}}'), Buffer.from('xx'), legacyFile({ titles: 'x' })]) {
-      await pick(page, bad);
-      const info = page.getByRole('dialog', { name: 'インポートできません' });
-      await expect(info).toContainText('今のデータは変更していません。');
-      await info.getByRole('button', { name: 'OK' }).click();
-    }
-    await expect(page.getByRole('dialog', { name: 'インポートできません' })).toHaveCount(0);
-
-    // 確認画面：件数と注意。キャンセルでは変わらない
-    await pick(page, legacyFile());
-    const confirm = page.getByRole('dialog', { name: 'データを置き換えますか？' });
-    await expect(confirm).toContainText('日付 1日分、時刻 2件、タイトル候補 2件（うち削除済み 1件）、プリセット 0件');
-    await expect(confirm).toContainText('日ごとのメモと全体メモは読み込みません。');
-    await expect(confirm).toContainText('今の予定・タイトル候補・プリセットは置き換わります');
-    await expect(confirm).toContainText('先に手帳のバックアップを取っておくと安心です。');
-    await confirm.getByRole('button', { name: 'キャンセル' }).click();
-    expect((await savedData(page))?.days['2026-12-14']?.title).toBe('元の予定');
-
-    for (let i = 0; i < 2; i++) {
-      await pick(page, legacyFile());
-      await confirm.getByRole('button', { name: '置き換える' }).click();
-      await expect(page.getByRole('status').filter({ hasText: '予定アプリのデータを読み込みました' })).toBeVisible();
-      await expect(confirm).toHaveCount(0);
-    }
-    const saved = await savedData(page);
-    expect(Object.keys(saved.days)).toEqual(['2026-12-13']);
-    expect(saved.days['2026-12-13'].entries).toHaveLength(2);
-    expect(JSON.stringify(saved)).not.toContain('全体メモ');
-    expect(JSON.stringify(saved)).not.toContain('日ごとのメモ');
-    expect(saved.titles).toEqual([{ id: 'old-1', name: 'テスト起床' }, { id: 'old-2', name: '昔の候補', deleted: true }]);
-
-    await page.getByRole('button', { name: '2026-12-13 今日 予定あり' }).click();
-    await expect(page.getByLabel('日付タイトル')).toHaveValue('移行テスト');
-    await expect(page.locator('.day-detail .entry-content')).toHaveText(['07:00テスト起床', '09:00昔の候補']);
-    await page.reload();
-    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '今日の予定', '日記']); // 今日に予定があるので「今日の予定」も出る
     await page.getByRole('tab', { name: '日記' }).click();
     await expect(page.locator('.memo-text')).toHaveValue('今日のこと');
   });
@@ -2615,7 +2537,7 @@ test.describe('経過時間タイトル', () => {
     await expect(rows(page)).toHaveText(['徒歩移動（20分）']);
   });
 
-  test('自動入力しないとき：今日より前の日、プリセットの読み込み・編集画面、バックアップのインポート、予定アプリからの読み込み', async ({ page }) => {
+  test('自動入力しないとき：今日より前の日、プリセットの読み込み・編集画面、バックアップのインポート', async ({ page }) => {
     await open(page);
     // 今日より前の日
     await openDay(page, '2026-12-12');
@@ -2676,20 +2598,6 @@ test.describe('経過時間タイトル', () => {
     const imported = await savedData(page);
     expect(imported.days['2026-12-13'].entries.map((e: { elapsedTitle: string; elapsedTitleId: string | null }) => [e.elapsedTitle, e.elapsedTitleId])).toEqual([['', null], ['歩き', null], ['', null]]);
     expect(imported.presets[0].entries.map((e: { elapsedTitle: string; elapsedTitleId: string | null }) => [e.elapsedTitle, e.elapsedTitleId])).toEqual([['支度', null], ['', null]]);
-    // 予定アプリからの読み込み：経過時間のタイトルは自由入力、自動入力はしない
-    const legacy = { format: 'hibi-timeline-backup', schemaVersion: 1, exportedAt: '2026-12-12T00:00:00.000Z', data: { version: 2, titles: [], days: {
-      '2026-12-13': { title: '', memo: '', entries: [
-        { id: 'l1', time: '08:00', nextDay: false, freeTitle: '出発', titleId: null, elapsedTitle: '' },
-        { id: 'l2', time: '08:20', nextDay: false, freeTitle: '亀崎駅出発', titleId: null, elapsedTitle: '速足' },
-        { id: 'l3', time: '09:00', nextDay: false, freeTitle: '刈谷駅到着', titleId: null, elapsedTitle: '' },
-      ] } } } };
-    await menuItem(page, 'バックアップ');
-    const [chooser2] = await Promise.all([page.waitForEvent('filechooser'), sheet(page).getByRole('button', { name: '予定アプリから読み込む（移行用）' }).click()]);
-    await chooser2.setFiles({ name: 'schedule.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(legacy)) });
-    await page.getByRole('dialog', { name: 'データを置き換えますか？' }).getByRole('button', { name: '置き換える' }).click();
-    await expect(page.getByRole('status').filter({ hasText: '予定アプリのデータを読み込みました' })).toBeVisible();
-    await openDay(page);
-    await expect(rows(page)).toHaveText(['（20分）', '速足（40分）']);
   });
 
   test('自動入力の選択肢の名前を変えると変えた名前で入り、削除するとそのルールでは入らない', async ({ page }) => {
