@@ -756,12 +756,12 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     const history = page.getByRole('dialog', { name: '更新履歴' });
     // 統合前の2つのアプリの履歴（古い順）と、最後に統合の記録。開いたときは一番下（最新）が見える
     await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15', '2026.12.16', '2026.12.19']);
-    await expect(history.locator('.changelog-day li')).toHaveCount(78);
+    await expect(history.locator('.changelog-day li')).toHaveCount(79);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
     await expect(history.locator('.changelog-day li').nth(54)).toHaveText('通信を減らすため、アプリを開いたときの更新の確認をやめ、更新は「最新版に更新」を押したときだけにしました');
-    await expect(history.locator('.changelog-day li').last()).toHaveText('メモとリストを、メニューからすぐに作れるようにしました');
+    await expect(history.locator('.changelog-day li').last()).toHaveText('現金管理に、財布の中身と残高が合っているかを記録する「残高チェック」を付けました');
     await expect(history.locator('.changelog-day li').last()).toBeInViewport();
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
     await expect(sheet(page).getByRole('button')).toHaveText(['最新版に更新']); // 更新履歴を開いている間は「更新履歴」も出さない
@@ -1543,12 +1543,129 @@ test.describe('現金管理', () => {
     expect(cash.records).toHaveLength(3);
   });
 
+  const checkOff = (page: Page) => page.locator('.page').getByRole('button', { name: '残高を照合済みにする' });
+  const checkOn = (page: Page) => page.locator('.page').getByRole('button', { name: '残高の照合を取り消す' });
+  const checkDate = (page: Page) => page.locator('.page .cash-check-date');
+
+  test('残高チェック：押すと紫のチェックと日付が出て、もう一度押すと外れる。残高が変わったときだけ自動で外れる。開き直しても残る', async ({ page }) => {
+    await page.clock.setFixedTime(at('2026-12-19'));
+    await open(page);
+    await cashTab(page).click();
+    await expect(checkOff(page)).toHaveCount(0);                 // 最初の残高がないうちは出さない
+    await start(page, '10000');
+    await record(page, '1000', '先月', { date: '2026-11-20' });
+    await record(page, '500', '自販機');
+    await expect(checkDate(page)).toHaveText('');
+    const ring = () => page.locator('.page .cash-check-ring').evaluate(el => { const c = getComputedStyle(el); return { bg: c.backgroundColor, border: c.borderTopColor, color: c.color, svg: el.querySelectorAll('svg').length }; });
+    expect(await ring()).toMatchObject({ bg: 'rgba(0, 0, 0, 0)', border: 'rgb(154, 160, 166)', svg: 0 });
+    const check = async () => { await checkOff(page).tap(); await expect(checkDate(page)).toHaveText('12/19 照合済み'); };
+    await check();
+    await expect(page.getByRole('dialog')).toHaveCount(0);       // 確認の画面は出さない
+    const accent = await cssVar(page, '--accent');
+    expect(await ring()).toEqual({ bg: accent, border: accent, color: 'rgb(255, 255, 255)', svg: 1 });
+    expect(await color(page, '.cash-check-date')).toBe(await cssVar(page, '--text-sub'));
+    await checkOn(page).tap();
+    await expect(checkOff(page)).toBeVisible();
+    await expect(checkDate(page)).toHaveText('');
+
+    // 残高が変わらない変更では外れない：内容だけ、日付だけ、過去のデータを削除
+    await check();
+    const edit = async (n: number, fn: (card: ReturnType<typeof editor>) => Promise<void>) => { await page.locator('.page .cash-row').nth(n).tap(); await fn(editor(page)); await editor(page).getByRole('button', { name: '決定' }).click(); await expect(editor(page)).toHaveCount(0); };
+    await edit(0, card => card.getByLabel('内容').fill('駐車場'));
+    await expect(checkOn(page)).toBeVisible();
+    await edit(0, card => card.getByLabel('日付').fill('2026-12-01'));
+    await expect(page.locator('.page .cash-row')).toContainText('12/1');
+    await expect(checkOn(page)).toBeVisible();
+    await page.getByRole('button', { name: '前月以前' }).click();
+    const past = page.getByRole('dialog', { name: '前月以前' });
+    await expect(past.locator('.cash-month-row')).toHaveCount(1);
+    await expect(past.locator('.cash-check')).toHaveCount(0);    // 前月以前の画面には出さない
+    await past.locator('.cash-month-row').click();
+    await expect(page.getByText('11月の月末の残高')).toBeVisible();
+    await expect(page.locator('.screen .cash-check')).toHaveCount(0);
+    await page.goBack();
+    await past.getByRole('button', { name: '過去のデータを削除' }).click();
+    await page.getByRole('dialog', { name: '過去のデータを削除' }).getByRole('button', { name: '削除' }).click();
+    await expect(past.getByText('前月以前の記録はありません')).toBeVisible();
+    await page.goBack();
+    await expect(past).toHaveCount(0);
+    await expect(now(page)).toHaveText('8,500円');
+    await expect(checkDate(page)).toHaveText('12/19 照合済み');
+
+    // 開き直しても、次の日になっても残る（日付は照合した日のまま）
+    await expect.poll(async () => (await savedCash(page)).checkedAt).toBe(at('2026-12-19').getTime());
+    await page.clock.setFixedTime(at('2026-12-20'));
+    await page.reload();
+    await expect(checkOn(page)).toBeVisible();
+    await expect(checkDate(page)).toHaveText('12/19 照合済み');
+    await page.clock.setFixedTime(at('2026-12-19'));
+    await page.reload();
+
+    // 残高が変わると外れる：追加、金額の変更、種類の変更、削除、最初の残高の変更
+    const changes: (() => Promise<void>)[] = [
+      () => record(page, '100'),
+      () => edit(1, card => card.getByLabel('金額', { exact: true }).fill('200')),
+      () => edit(1, card => card.getByRole('radio', { name: '入金' }).click()),
+      async () => { await page.locator('.page .cash-row').nth(1).tap(); await editor(page).getByRole('button', { name: '削除' }).click(); await editor(page).getByRole('button', { name: '削除' }).click(); await expect(editor(page)).toHaveCount(0); },
+      async () => { await menuItem(page, '最初の残高を変更'); const card = page.getByRole('dialog', { name: '最初の残高' }); await card.getByRole('textbox', { name: '最初の残高' }).fill('1'); await card.getByRole('button', { name: '決定' }).click(); await expect(card).toHaveCount(0); },
+    ];
+    await expect(checkOn(page)).toBeVisible();
+    for (const [i, change] of changes.entries()) {
+      if (i) await check();
+      await change();
+      await expect(checkOff(page)).toBeVisible();
+      await expect(checkDate(page)).toHaveText('');
+    }
+    // 年が変わったら、照合した日付に年を付ける
+    await check();
+    await expect.poll(async () => (await savedCash(page)).checkedAt).toBe(at('2026-12-19').getTime());
+    await page.clock.setFixedTime(at('2027-01-05'));
+    await page.reload();
+    await expect(checkDate(page)).toHaveText('2026/12/19 照合済み');
+  });
+
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：残高チェックが、大きな金額・マイナスの残高でも重ならない`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 700 });
+    await page.clock.setFixedTime(at('2026-12-19'));
+    await open(page);
+    await cashTab(page).click();
+    await start(page, '8500');
+    for (const amount of ['8500', '-1234567', '-999999999999']) {
+      await menuItem(page, '最初の残高を変更');
+      const card = page.getByRole('dialog', { name: '最初の残高' });
+      await card.getByRole('textbox', { name: '最初の残高' }).fill(amount);
+      await card.getByRole('button', { name: '決定' }).click();
+      await expect(card).toHaveCount(0);
+      const before = await checkButtonBox(page);
+      if (await checkOff(page).count()) await checkOff(page).tap();
+      await expect(checkDate(page)).toHaveText('12/19 照合済み');
+      expect(await checkButtonBox(page)).toEqual(before);        // 押しても位置が動かない
+      const layout = await page.evaluate(() => {
+        const text = (s: string) => { const range = document.createRange(); range.selectNodeContents(document.querySelector(`.page ${s}`)!); const r = range.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; };
+        const b = document.querySelector('.page .cash-check')!.getBoundingClientRect(), past = document.querySelector('.page .cash-past-btn')!.getBoundingClientRect();
+        return { yen: text('.cash-last-value'), date: text('.cash-check-date'), button: { l: b.left, r: b.right, t: b.top, b: b.bottom }, past: past.top, scroll: document.documentElement.scrollWidth };
+      });
+      expect(layout.yen.r).toBeLessThanOrEqual(Math.min(layout.button.l, layout.date.l));
+      expect(layout.button.t).toBeGreaterThanOrEqual(layout.yen.t - 10);
+      expect(layout.button.b).toBeLessThanOrEqual(layout.yen.b + 10);
+      expect(layout.date.t).toBeGreaterThanOrEqual(layout.button.b - 1);
+      expect(layout.date.b).toBeLessThanOrEqual(layout.past);
+      expect(layout.date.r).toBeLessThanOrEqual(width);
+      expect(layout.button.r - layout.button.l).toBeGreaterThanOrEqual(44);
+      expect(layout.button.b - layout.button.t).toBeGreaterThanOrEqual(44);
+      expect(layout.scroll).toBeLessThanOrEqual(width);
+    }
+  });
+  const checkButtonBox = (page: Page) => page.locator('.page .cash-check').boundingBox();
+
   test('バックアップに含まれる。現金管理のない古いバックアップは、空の現金管理として読み込む', async ({ page }) => {
     await page.clock.setFixedTime(at('2026-12-14'));
     await open(page);
     await cashTab(page).click();
     await start(page, '5000');
     await record(page, '1200', 'ランチ');
+    await checkOff(page).tap();
+    await expect(checkOn(page)).toBeVisible();
     await menuItem(page, 'バックアップ');
     const sheet = page.getByRole('dialog', { name: 'メニュー' });
     const [download] = await Promise.all([page.waitForEvent('download'), sheet.getByRole('button', { name: 'エクスポート' }).click()]);
@@ -1558,6 +1675,7 @@ test.describe('現金管理', () => {
     const saved = JSON.parse(json);
     expect(saved.data.cash).toMatchObject({ start: 5000, records: [{ date: '2026-12-14', kind: 'out', amount: 1200, memo: 'ランチ' }] });
     expect(saved.data.cash).not.toHaveProperty('startMonth');
+    expect(saved.data.cash.checkedAt).toBe(at('2026-12-14').getTime());
     const pick = async (data: unknown) => {
       await menuItem(page, 'バックアップ');
       const [chooser] = await Promise.all([page.waitForEvent('filechooser'), sheet.getByRole('button', { name: 'インポート' }).click()]);
@@ -1575,6 +1693,13 @@ test.describe('現金管理', () => {
     await pick(saved);
     await cashTab(page).click();
     await expect(now(page)).toHaveText('3,800円');
+    await expect(checkDate(page)).toHaveText('12/14 照合済み');
+    // 照合の記録がない古いバックアップは、照合していない状態
+    const { checkedAt: _checked, ...oldCash } = saved.data.cash;
+    await pick({ ...saved, data: { ...saved.data, cash: oldCash } });
+    await cashTab(page).click();
+    await expect(now(page)).toHaveText('3,800円');
+    await expect(checkOff(page)).toBeVisible();
     // 「始まりの月」がある以前の形のバックアップも、残高を変えずに読み込む（始まりの月は捨てる）
     await pick({ ...saved, data: { ...saved.data, cash: { ...saved.data.cash, startMonth: '2026-12' } } });
     await cashTab(page).click();

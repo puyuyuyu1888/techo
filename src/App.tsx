@@ -13,7 +13,7 @@ import {
   activeTitles, applyPreset, buildAiReview, clearEntries, findPreset, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries,
   removePreset, removeTitle, renamePreset, savePreset, setPresetEntries, upsertEntry, type Preset,
   backupFilename, parseBackup, serializeBackup,
-  cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, type Cash, type CashKind, type CashMonth, type CashRecord,
+  cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, toggleCashCheck, type Cash, type CashKind, type CashMonth, type CashRecord,
 } from './model';
 import { addImage, cleanupOldImages, countImages, deleteImage, listImages, loadData, loadWeather, openAppDatabase, persistData, requestPersistence, saveWeather, setImageOrder, setImageTitle, type AppDatabase } from './storage';
 import { fetchWeather, validWeather, WEATHER_DAYS_AHEAD, WEATHER_NAME, weatherKind, weatherStale, type Weather, type WeatherDay, type WeatherKind } from './weather';
@@ -1634,6 +1634,7 @@ const CHANGELOG: readonly ChangelogDay[] = [
     'メニューを ⋮ の下に出るカードに変え、開いているタブに合わせた項目を上に出すようにしました',
     '各タブの編集ボタンをメニューにまとめました',
     'メモとリストを、メニューからすぐに作れるようにしました',
+    '現金管理に、財布の中身と残高が合っているかを記録する「残高チェック」を付けました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -1657,8 +1658,8 @@ function cashMonthLabel(month: string, today: string, withYear = false): string 
 const Yen = ({ value, className = '' }: { value: number; className?: string }) =>
   <span className={`cash-yen ${className}${value < 0 ? ' minus' : ''}`}>{formatYen(value)}</span>;
 const kindLabel = (kind: CashKind) => kind === 'out' ? '出金' : '入金';
-/** 1か月分の表示：月初の残高、記録（古い順）、最後の残高（今月は「現在の残高」、過去の月は「月末の残高」）。 */
-function CashMonthBlock({ summary, today, lastLabel, preview = false, onEdit }: { summary: CashMonth; today: string; lastLabel: string; preview?: boolean; onEdit: (r: CashRecord) => void }) {
+/** 1か月分の表示：月初の残高、記録（古い順）、最後の残高（今月は「現在の残高」、過去の月は「月末の残高」）。check は現在の残高の右に置く残高チェック。 */
+function CashMonthBlock({ summary, today, lastLabel, preview = false, onEdit, check }: { summary: CashMonth; today: string; lastLabel: string; preview?: boolean; onEdit: (r: CashRecord) => void; check?: ReactNode }) {
   const name = cashMonthLabel(summary.month, today);
   return <>
     <div className="cash-opening"><span>{name}の月初の残高</span><Yen value={summary.opening} /></div>
@@ -1673,15 +1674,25 @@ function CashMonthBlock({ summary, today, lastLabel, preview = false, onEdit }: 
         </button>;
       }) : <div className="cash-empty">{name}の記録はありません</div>}
     </div>
-    <div className="cash-last"><div className="cash-last-label">{lastLabel}</div><Yen value={summary.closing} className="cash-last-value" /></div>
+    <div className="cash-last"><div className="cash-last-label">{lastLabel}</div><Yen value={summary.closing} className="cash-last-value" />{check}</div>
+  </>;
+}
+/** 残高チェック：財布の中身と現在の残高を照合した印と、照合した日付（今年でなければ年も付ける）。押すたびに付け外しする。 */
+function CashCheck({ checkedAt, today, preview, onToggle }: { checkedAt: number | undefined; today: string; preview: boolean; onToggle: () => void }) {
+  const on = checkedAt !== undefined, [y, m, d] = on ? todayKey(new Date(checkedAt)).split('-').map(Number) : [0, 0, 0];
+  return <>
+    <button type="button" className={`cash-check${on ? ' on' : ''}`} aria-label={on ? '残高の照合を取り消す' : '残高を照合済みにする'} tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : onToggle}>
+      <span className="cash-check-ring">{on && <Icon name="check" size={18} />}</span>
+    </button>
+    <div className="cash-check-date">{on && `${String(y) === today.slice(0, 4) ? '' : `${y}/`}${m}/${d} 照合済み`}</div>
   </>;
 }
 /** 金額の入力欄（数字のキーボードを出す）。 */
 function YenInput({ value, label, onChange, inputRef }: { value: string; label: string; onChange: (v: string) => void; inputRef?: Ref<HTMLInputElement> }) {
   return <div className="cash-input"><input ref={inputRef} aria-label={label} inputMode="numeric" enterKeyHint="done" autoComplete="off" value={value} onChange={e => onChange(e.target.value)} /><span>円</span></div>;
 }
-function CashView({ cash, today, preview, scrollKey, onStart, onAdd, onEdit, onPast }: {
-  cash: Cash; today: string; preview: boolean; scrollKey: number; onStart: (start: number) => Promise<void>; onAdd: () => void; onEdit: (r: CashRecord) => void; onPast: () => void;
+function CashView({ cash, today, preview, scrollKey, onStart, onAdd, onEdit, onPast, onCheck }: {
+  cash: Cash; today: string; preview: boolean; scrollKey: number; onStart: (start: number) => Promise<void>; onAdd: () => void; onEdit: (r: CashRecord) => void; onPast: () => void; onCheck: () => void;
 }) {
   const root = useRef<HTMLDivElement>(null), form = useRef<HTMLFormElement>(null);
   const [text, setText] = useState(''), { error, saving, run } = useSubmit();
@@ -1708,7 +1719,8 @@ function CashView({ cash, today, preview, scrollKey, onStart, onAdd, onEdit, onP
     </form>;
   }
   return <div ref={root} className="cash">
-    <CashMonthBlock summary={cashMonth(cash, today.slice(0, 7))} today={today} lastLabel="現在の残高" preview={preview} onEdit={onEdit} />
+    <CashMonthBlock summary={cashMonth(cash, today.slice(0, 7))} today={today} lastLabel="現在の残高" preview={preview} onEdit={onEdit}
+      check={<CashCheck checkedAt={cash.checkedAt} today={today} preview={preview} onToggle={onCheck} />} />
     <button type="button" className="cash-past-btn" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : onPast}>前月以前<Icon name="right" /></button>
     <div className="cash-spacer" />
     <button type="button" className="fab" aria-label="出金・入金を記録" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : onAdd}><Icon name="add" size={28} /></button>
@@ -1897,7 +1909,7 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
     body = <RecurringView data={ctx.data} today={ctx.today} preview={preview} update={ctx.update} scrollKey={ctx.recScroll} />;
   } else if (tab.type === 'cash') {
     body = <CashView cash={ctx.data.cash} today={ctx.today} preview={preview} scrollKey={ctx.cashScroll} onStart={ctx.saveCashStart}
-      onAdd={() => ctx.openCash(null)} onEdit={r => ctx.openCash(r)} onPast={ctx.openCashPast} />;
+      onAdd={() => ctx.openCash(null)} onEdit={r => ctx.openCash(r)} onPast={ctx.openCashPast} onCheck={() => ctx.updateData(d => toggleCashCheck(d))} />;
   } else if (tab.type === 'today') {
     // 今日の日別画面（カレンダー・予定一覧から開く日別画面と同じデータ）。「翌日 ›」で翌日以降も表示できる（隣のタブとして見せるときは今日）
     const day = preview ? ctx.today : ctx.todayTabDay;

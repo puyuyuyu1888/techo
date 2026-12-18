@@ -13,7 +13,7 @@ import {
   calendarDays, currentRow, displayTitle, formatElapsed, initialTitles, removeEntry, saveEntry, saveTitle, setDay, setElapsedTitle, timelineRows,
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup,
-  cashMonth, cashOpening, cashPastInfo, cashPastMonths, clearCashPast, formatYen, parseYen, removeCashRecord, saveCashRecord, setCashStart, type CashRecord,
+  cashMonth, cashOpening, cashPastInfo, cashPastMonths, clearCashPast, formatYen, parseYen, removeCashRecord, saveCashRecord, setCashStart, cashBalance, toggleCashCheck, type CashRecord,
 } from './model';
 
 describe('予定の追加機能', () => {
@@ -460,6 +460,25 @@ describe('現金管理', () => {
   it('バックアップに含まれる', () => {
     const d = saveCashRecord(started(), R('a', '2026-11-03', 'in', 5, 'x'), '2026-12-14');
     expect(parseBackup(serializeBackup(d)).cash).toEqual(d.cash);
+  });
+  it('残高チェック：付け外しと日時。現在の残高が変わったときだけ外れる', () => {
+    const T = '2026-12-14', base = saveCashRecord(saveCashRecord(started(), R('a', '2026-11-03', 'out', 3000, 'x'), T), R('b', '2026-12-10', 'out', 500), T);
+    expect(toggleCashCheck(initialData(), 5)).toEqual(initialData());            // 最初の残高がないうちは何もしない
+    const on = toggleCashCheck(base, 5);
+    expect(on.cash).toEqual({ ...base.cash, checkedAt: 5 });
+    expect(toggleCashCheck(on, 9).cash).toEqual(base.cash);                      // もう一度で取り消し
+    // 残高が変わる：外れる
+    const gone = [saveCashRecord(on, R('c', T, 'out', 1), T), saveCashRecord(on, R('c', T, 'in', 1), T), saveCashRecord(on, R('b', '2026-12-10', 'out', 501), T),
+      saveCashRecord(on, R('b', '2026-12-10', 'in', 500), T), saveCashRecord(on, R('a', '2026-11-03', 'out', 1), T), removeCashRecord(on, 'b'), setCashStart(on, 1)];
+    for (const d of gone) expect(d.cash).not.toHaveProperty('checkedAt');
+    expect(setCashStart(gone[6], 10000).cash).not.toHaveProperty('checkedAt');   // 元の金額に戻しても外れたまま
+    // 残高が変わらない：外れない
+    const kept = [saveCashRecord(on, R('b', '2026-12-10', 'out', 500, '駐車場'), T), saveCashRecord(on, R('b', '2026-10-01', 'out', 500), T), clearCashPast(on, T), setCashStart(on, 10000)];
+    for (const d of kept) { expect(d.cash.checkedAt).toBe(5); expect(cashBalance(d.cash)).toBe(6500); }
+    // バックアップ・読み込み
+    expect(parseBackup(serializeBackup(on)).cash).toEqual(on.cash);
+    expect(validateData(base).cash).not.toHaveProperty('checkedAt');
+    expect(() => validateData({ ...on, cash: { ...on.cash, checkedAt: 'x' } })).toThrow();
   });
 });
 
