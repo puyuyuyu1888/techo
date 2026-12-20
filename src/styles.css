@@ -683,7 +683,9 @@ textarea.text {
 .day-weather svg { flex: none; }
 .weather-sunny { color: var(--weather-sun); }
 .weather-rain { color: var(--s-saturday); }
-.day-weather .weather-pop { color: var(--s-text); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+/* 降水確率と、今日の次の時刻までの残り時間（天気のすぐ右）は、同じ文字の色・大きさ */
+.day-weather .weather-pop, .day-remain { color: var(--s-text); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.day-remain { flex: none; white-space: nowrap; }
 /* 「今日」「翌日 ›」：ヘッダーの右端。控えめな灰色の文字に小さな枠。押せる範囲は高さ 44px */
 .day-jumps { display: flex; align-items: center; gap: 2px; margin-left: auto; margin-right: -6px; }
 .sch .day-jump { flex: none; padding: 0 3px; border: 0; background: transparent; color: var(--s-muted); font-size: 12px; white-space: nowrap; }
@@ -796,7 +798,7 @@ textarea.text {
   .day-detail { padding-left: 14px; padding-right: 14px; }
   .header-title h1 { font-size: 19px; }
   .day-head { gap: 8px; }
-  .day-weather .weather-pop { font-size: 14px; }
+  .day-weather .weather-pop, .day-remain { font-size: 14px; }
   .day-jump > span { padding: 4px 7px; }
   .sch .day-jump-today { padding: 0 2px; font-size: 11px; } /* 「今日に戻る」だけ少し小さく（「翌日 ›」は変えない） */
   .day-jump-today > span { padding: 4px 6px; }

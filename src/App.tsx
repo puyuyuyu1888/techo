@@ -13,7 +13,7 @@ import {
   activeTitles, applyPreset, buildAiReview, clearEntries, findPreset, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries,
   removePreset, removeTitle, renamePreset, savePreset, setPresetEntries, upsertEntry, type Preset,
   backupFilename, parseBackup, serializeBackup,
-  cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, toggleCashCheck, chosenStartTab, openStartTab, setStartTab, startTabChoices, type Cash, type CashKind, type CashMonth, type CashRecord,
+  cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, toggleCashCheck, minutesToNext, chosenStartTab, openStartTab, setStartTab, startTabChoices, type Cash, type CashKind, type CashMonth, type CashRecord,
 } from './model';
 import { addImage, cleanupOldImages, countImages, deleteImage, listImages, loadData, loadWeather, openAppDatabase, persistData, requestPersistence, saveWeather, setImageOrder, setImageTitle, type AppDatabase } from './storage';
 import { fetchWeather, validWeather, WEATHER_DAYS_AHEAD, WEATHER_NAME, weatherKind, weatherStale, type Weather, type WeatherDay, type WeatherKind } from './weather';
@@ -965,10 +965,12 @@ function DayView({ data, date, today, from, preview, db, imageVersion, weather, 
   const daySwipe = !preview && from !== 'today';
   const ref = useRef<HTMLElement>(null), slide = useRef<'' | 'next' | 'prev'>('');
   const start = useRef<{ pid: number; x: number; y: number } | null>(null);
-  // 「▶」のため、今日の画面を開いているときだけ分の切り替わりで現在時刻を取り直す
+  // 「▶」と残り時間のため、今日の画面を開いているときだけ分の切り替わりで現在時刻を取り直す
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     if (date !== today) return;
+    const fresh = new Date();
+    if (Math.floor(fresh.getTime() / 60000) !== Math.floor(now.getTime() / 60000)) { setNow(fresh); return; } // ほかの日から今日に戻ったときなど、古いままなら取り直す
     const timer = window.setTimeout(() => setNow(new Date()), 60000 - Date.now() % 60000 + 20);
     const visible = () => { if (document.visibilityState === 'visible') setNow(new Date()); };
     document.addEventListener('visibilitychange', visible);
@@ -985,7 +987,7 @@ function DayView({ data, date, today, from, preview, db, imageVersion, weather, 
   const keyboardOpen = () => { const vv = window.visualViewport; return typing() && !!vv && window.innerHeight - vv.height * vv.scale > 120; };
   const canSwipe = () => !document.querySelector('dialog[open]') && !keyboardOpen();
   const day = data.days[date] ?? emptyDay(), { m, d } = parseKey(date);
-  const active = currentRow(date, day.entries, now);
+  const active = currentRow(date, day.entries, now), remain = date === today ? minutesToNext(date, day.entries, now) : null;
   return <section ref={ref} className="sch day-detail" aria-label="日別予定"
     onPointerDown={!daySwipe ? undefined : e => {
       start.current = !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0) || e.clientX < EDGE || e.clientX > window.innerWidth - EDGE ||
@@ -1011,6 +1013,7 @@ function DayView({ data, date, today, from, preview, db, imageVersion, weather, 
         <span className={`date-weekday ${weekdayClass(date)}`}>{DOW[dowOfKey(date)]}曜日{date === today ? ' ・ 今日' : ''}</span>
       </div>
       <DayWeather date={date} today={today} weather={weather} />
+      {remain !== null && <div className="day-remain" role="img" aria-label={`次の予定まで${formatElapsed(remain)}`}>あと{Math.floor(remain / 60)}:{String(remain % 60).padStart(2, '0')}</div>}
       {(date !== today || from === 'today') && <div className="day-jumps">
         {date !== today && <button type="button" className="day-jump day-jump-today" tabIndex={preview ? -1 : undefined}
           onClick={preview ? undefined : () => { blurActive(); slide.current = date > today ? 'prev' : 'next'; onToday(); }}><span>今日に戻る</span></button>}
@@ -1640,6 +1643,9 @@ const CHANGELOG: readonly ChangelogDay[] = [
     '日付の画面で、時刻の行のどこを押しても修正できるようにしました',
     '今日の予定の時刻が近いときは、起動したときに「今日の予定」を開くようにしました',
     'メニューの「初めに開くタブを選ぶ」で、起動したときに開くタブを選べるようにしました',
+  ] },
+  { date: '2026.12.20', items: [
+    '今日の日付の画面に、次の予定までの残り時間を表示するようにしました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {

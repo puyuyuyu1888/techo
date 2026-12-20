@@ -14,7 +14,7 @@ import {
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup,
   cashMonth, cashOpening, cashPastInfo, cashPastMonths, clearCashPast, formatYen, parseYen, removeCashRecord, saveCashRecord, setCashStart, cashBalance, toggleCashCheck, type CashRecord,
-  chosenStartTab, inTodaySchedule, openStartTab, setStartTab, startTabChoices, TODAY_LEAD_MIN,
+  chosenStartTab, inTodaySchedule, minutesToNext, openStartTab, setStartTab, startTabChoices, TODAY_LEAD_MIN,
 } from './model';
 
 describe('予定の追加機能', () => {
@@ -731,4 +731,13 @@ describe('起動したときに開くタブ', () => {
     expect(setStartTab(d, null)).toEqual(initialData());
     expect(() => validateData({ ...d, startTab: 1 })).toThrow();
   });
+});
+
+it('次の時刻までの残り：今より後の一番近い時刻まで（分の単位）。今日でない・もう時刻がないなら null', () => {
+  const E = (time: string, nextDay = false): Entry => ({ id: time, time, nextDay, freeTitle: '', titleId: null, elapsedTitle: '', elapsedTitleId: null });
+  const D = '2026-12-20', at = (time: string) => new Date(`${D}T${time}`), list = [E('10:25'), E('09:00'), E('00:30', true)];
+  for (const [time, n] of [['07:55:59', 65], ['08:59:59', 1], ['09:00:00', 85], ['10:25:00', 845], ['23:59:00', 31]] as const) expect(minutesToNext(D, list, at(time))).toBe(n);
+  expect(minutesToNext(D, [E('09:00')], at('09:00:00'))).toBeNull();
+  expect(minutesToNext(D, [], at('09:00:00'))).toBeNull();
+  expect(minutesToNext('2026-12-21', list, at('07:00:00'))).toBeNull();
 });

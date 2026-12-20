@@ -1043,6 +1043,12 @@ export function currentRow(k: string, entries: readonly Entry[], now: Date): str
   const start = sorted.find((e, i) => sorted[i + 1] && absoluteTime(e) < cur && cur < absoluteTime(sorted[i + 1]));
   return start ? `elapsed:${start.id}` : undefined;
 }
+/** 今日の、今より後の一番近い時刻までの残り（分。分の単位で比べる）。今日でない・もう時刻がないなら null。 */
+export function minutesToNext(k: string, entries: readonly Entry[], now: Date): number | null {
+  if (k !== todayKey(now)) return null;
+  const cur = now.getHours() * 60 + now.getMinutes(), rest = entries.map(e => absoluteTime(e) - cur).filter(n => n > 0);
+  return rest.length ? Math.min(...rest) : null;
+}
 
 /* ---------- 現金管理 ---------- */
 export const monthKeyOf = (date: string) => date.slice(0, 7);
