@@ -2,7 +2,7 @@
 export const DATA_VERSION = 1;
 
 // 固定タブ（削除・タイトル変更はできない）。今後増えたら FIXED_TABS の末尾に追加する。
-export type FixedTabType = 'calendar' | 'agenda' | 'daily' | 'recurring' | 'cash' | 'today';
+export type FixedTabType = 'calendar' | 'agenda' | 'daily' | 'recurring' | 'cash' | 'today' | 'balance';
 export const FIXED_TABS: readonly { type: FixedTabType; title: string }[] = [
   { type: 'calendar', title: 'カレンダー' },
   { type: 'agenda', title: '予定一覧' },
@@ -10,9 +10,10 @@ export const FIXED_TABS: readonly { type: FixedTabType; title: string }[] = [
   { type: 'recurring', title: '定期' },
   { type: 'cash', title: '現金管理' },
   { type: 'today', title: '今日の予定' }, // 今日に予定・日付タイトル・画像があるときだけタブ列に出す（並び順の位置は覚えておく）
+  { type: 'balance', title: '残高確認' },
 ];
 // 初めて起動したときの並び順と、開くタブ。
-export const INITIAL_ORDER: readonly FixedTabType[] = ['agenda', 'calendar', 'daily', 'recurring', 'cash', 'today'];
+export const INITIAL_ORDER: readonly FixedTabType[] = ['agenda', 'calendar', 'daily', 'recurring', 'cash', 'today', 'balance'];
 export const INITIAL_ACTIVE: FixedTabType = 'calendar';
 
 // リストの項目は2階層まで（親項目と、その下の子項目）。
@@ -1003,19 +1004,20 @@ export function buildAiReview(k: string, entries: readonly Entry[], titles: read
 /* ---------- バックアップ（エクスポート・インポート）。画像は含めない ---------- */
 export const BACKUP_FORMAT = 'techo-backup';
 export const BACKUP_SCHEMA_VERSION = 1;
-export function serializeBackup(data: Data, now = new Date()): string {
-  return JSON.stringify({ format: BACKUP_FORMAT, schemaVersion: BACKUP_SCHEMA_VERSION, exportedAt: now.toISOString(), data }, null, 2);
+export function serializeBackup(data: Data, balance: Balance = emptyBalance(), now = new Date()): string {
+  return JSON.stringify({ format: BACKUP_FORMAT, schemaVersion: BACKUP_SCHEMA_VERSION, exportedAt: now.toISOString(), data, balance }, null, 2);
 }
 export function backupFilename(now = new Date()): string {
   return `techo-backup-${todayKey(now).replaceAll('-', '')}-${pad2(now.getHours())}${pad2(now.getMinutes())}.json`;
 }
 /** バックアップの JSON を読む。形が違えば、理由を書いた例外を投げる（今のデータは変えない）。 */
-export function parseBackup(source: string): Data {
+export function parseBackup(source: string): { data: Data; balance: Balance } {
   let value: unknown;
   try { value = JSON.parse(source.replace(/^﻿/, '')); } catch { throw new Error('JSON ファイルとして読み込めませんでした。'); }
   if (!isObject(value) || value.format !== BACKUP_FORMAT) throw new Error('手帳のバックアップではありません。');
   if (value.schemaVersion !== BACKUP_SCHEMA_VERSION) throw new Error('対応していないバックアップの版です。');
-  try { return validateData(value.data); } catch { throw new Error('バックアップの中身が正しくありません。'); }
+  // 残高確認がない（2026-12-20 より前の）バックアップは、空の残高確認として読み込む
+  try { return { data: validateData(value.data), balance: value.balance === undefined ? emptyBalance() : validateBalance(value.balance) }; } catch { throw new Error('バックアップの中身が正しくありません。'); }
 }
 
 /** 経過時間の表示：「1時間30分」（0の部分は省略）。 */
@@ -1129,3 +1131,111 @@ export function clearCashPast(data: Data, today: string): Data {
   if (data.cash.start === null || !data.cash.records.some(r => r.date < first)) return data;
   return withCash(data, { start: cashOpening(data.cash, month), records: data.cash.records.filter(r => r.date >= first) });
 }
+
+/* ---------- 残高確認（現金管理とは別の機能。ほかのデータとは別のキーに保存する） ---------- */
+// 口座ごとの最初の残高、手動の入出金、定期引き落としの登録。月末の残高は保存せず、そのつど計算する。
+// carry（繰越）は「過去のデータを削除」で作る：消した分の金額と、計算を始める月（その月より前の入出金は計算に使わない）。
+export type BalanceAccount = { id: string; name: string; start: number };
+export type BalanceRecord = { id: string; date: string; kind: CashKind; amount: number; item: string };
+export type BalanceRule = { id: string; day: number; item: string; amount: number; every: 1 | 2; from: string }; // every：1は毎月、2は隔月。from：開始月（YYYY-MM）
+export type Balance = { version: 1; accounts: BalanceAccount[]; records: BalanceRecord[]; rules: BalanceRule[]; carry: { amount: number; month: string } | null };
+export const emptyBalance = (): Balance => ({ version: 1, accounts: [], records: [], rules: [], carry: null });
+
+export const isMonthKey = (value: unknown): value is string => isString(value) && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+const validAmount = (n: unknown) => Number.isSafeInteger(n) && (n as number) >= 1 && (n as number) <= CASH_MAX;
+const validRecord = (r: unknown): r is BalanceRecord => isObject(r) && isString(r.id) && isDateKey(r.date) && (r.kind === 'out' || r.kind === 'in') && validAmount(r.amount) && isString(r.item);
+const validBalanceRule = (r: unknown): r is BalanceRule => isObject(r) && isString(r.id) && Number.isInteger(r.day) && (r.day as number) >= 1 && (r.day as number) <= 31 &&
+  isString(r.item) && validAmount(r.amount) && (r.every === 1 || r.every === 2) && isMonthKey(r.from);
+/** 残高確認のデータを検証する。形が違えば例外を投げる。 */
+export function validateBalance(value: unknown): Balance {
+  if (!isObject(value) || value.version !== 1 || !Array.isArray(value.accounts) || !Array.isArray(value.records) || !Array.isArray(value.rules) ||
+    !value.accounts.every(a => isObject(a) && isString(a.id) && isString(a.name) && Number.isSafeInteger(a.start)) ||
+    !value.records.every(validRecord) || !value.rules.every(validBalanceRule) ||
+    !(value.carry === null || (isObject(value.carry) && Number.isSafeInteger(value.carry.amount) && isMonthKey(value.carry.month)))) throw new Error('残高確認のデータの形式が正しくありません。');
+  const { version, accounts, records, rules, carry } = value as unknown as Balance;
+  return { version, accounts, records, rules, carry };
+}
+
+const monthNumber = (month: string) => Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7)) - 1;
+const sum = (list: readonly number[]) => list.reduce((a, b) => a + b, 0);
+/** その月の引き落とし日（引き落としがない月は null）。その月にない日は末日にする。 */
+export function balanceRuleDate(rule: BalanceRule, month: string): string | null {
+  const diff = monthNumber(month) - monthNumber(rule.from);
+  if (diff < 0 || diff % rule.every !== 0) return null;
+  const last = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate();
+  return `${month}-${pad2(Math.min(rule.day, last))}`;
+}
+/** 最初の残高の合計（繰越は含めない）。 */
+export const accountsTotal = (b: Balance) => sum(b.accounts.map(a => a.start));
+export type BalanceRow = { key: string; date: string; item: string; amount: number; record?: BalanceRecord; rule?: BalanceRule }; // amount は出金ならマイナス
+/** その月の入出金（日付の古い順。同じ日は、手動の入出金、定期引き落としの順）。計算を始める月より前は空。 */
+export function balanceRows(b: Balance, month: string): BalanceRow[] {
+  if (b.carry && month < b.carry.month) return [];
+  const rows: BalanceRow[] = b.records.filter(r => monthKeyOf(r.date) === month).map(r => ({ key: `m:${r.id}`, date: r.date, item: r.item, amount: r.kind === 'in' ? r.amount : -r.amount, record: r }));
+  for (const rule of b.rules) {
+    const date = balanceRuleDate(rule, month);
+    if (date) rows.push({ key: `r:${rule.id}`, date, item: rule.item, amount: -rule.amount, rule });
+  }
+  return rows.map((row, i) => ({ row, i })).sort((a, z) => a.row.date < z.row.date ? -1 : a.row.date > z.row.date ? 1 : a.i - z.i).map(x => x.row);
+}
+/** その月末までの引き落としの回数（計算を始める月より前は数えない）。 */
+function ruleCount(rule: BalanceRule, month: string, since: string | undefined): number {
+  const upTo = (m: number) => { const diff = m - monthNumber(rule.from); return diff < 0 ? 0 : Math.floor(diff / rule.every) + 1; };
+  return Math.max(0, upTo(monthNumber(month)) - (since ? upTo(monthNumber(since) - 1) : 0));
+}
+/** ○月末の残高。 */
+export function balanceClosing(b: Balance, month: string): number {
+  const since = b.carry?.month;
+  return accountsTotal(b) + (b.carry?.amount ?? 0)
+    + sum(b.records.filter(r => { const m = monthKeyOf(r.date); return m <= month && (!since || m >= since); }).map(r => r.kind === 'in' ? r.amount : -r.amount))
+    - sum(b.rules.map(r => r.amount * ruleCount(r, month, since)));
+}
+/** メイン画面に並べる月：今月から、手動の入出金の最後の日付がある月まで。 */
+export function balanceMonths(b: Balance, today: string): string[] {
+  const first = monthKeyOf(today), last = b.records.reduce((m, r) => monthKeyOf(r.date) > m ? monthKeyOf(r.date) : m, first);
+  return Array.from({ length: monthNumber(last) - monthNumber(first) + 1 }, (_, i) => shiftMonth(first, i));
+}
+/** 今月より前で入出金（手動・定期）がある月（新しい月から順）。計算を始める月より前は含めない。 */
+export function balancePastMonths(b: Balance, today: string): string[] {
+  const month = monthKeyOf(today), since = b.carry?.month ?? '', months = new Set(b.records.map(r => monthKeyOf(r.date)));
+  for (const rule of b.rules) for (let m = rule.from; m < month; m = shiftMonth(m, rule.every)) months.add(m);
+  return [...months].filter(m => m < month && m >= since).sort().reverse();
+}
+/** 「過去のデータを削除」で消える範囲と件数（前月以前に並んでいる、手動と定期の行の数）。なければ null。 */
+export function balancePastInfo(b: Balance, today: string): { from: string; to: string; count: number } | null {
+  const months = balancePastMonths(b, today);
+  return months.length ? { from: months.at(-1)!, to: months[0], count: sum(months.map(m => balanceRows(b, m).length)) } : null;
+}
+/** 今月より前の手動の入出金を消し、その分を繰越にする（今月以降の各月末の残高は変わらない）。定期引き落としの登録は消さない。 */
+export function clearBalancePast(b: Balance, today: string): Balance {
+  const month = monthKeyOf(today);
+  if (!balancePastMonths(b, today).length) return b;
+  return { ...b, records: b.records.filter(r => monthKeyOf(r.date) >= month), carry: { amount: balanceClosing(b, shiftMonth(month, -1)) - accountsTotal(b), month } };
+}
+const putById = <T extends { id: string }>(list: readonly T[], value: T) => list.some(x => x.id === value.id) ? list.map(x => x.id === value.id ? value : x) : [...list, value];
+/** 入力できる日付・開始月の範囲：10年先まで（打ちまちがいで何千か月ものカードが並ばないように）。入出金は、計算を始める月より前には入れられない。 */
+export const BALANCE_YEARS = 10;
+export function balanceDateRange(b: Balance, today: string): { min?: string; max: string } {
+  const max = `${shiftMonth(monthKeyOf(today), BALANCE_YEARS * 12)}-01`;
+  return b.carry ? { min: `${b.carry.month}-01`, max } : { max };
+}
+export function saveBalanceRecord(b: Balance, record: BalanceRecord, today: string): Balance {
+  const next = { ...record, item: record.item.trim() }, { min, max } = balanceDateRange(b, today);
+  if (!validRecord(next) || next.date > max || (min && next.date < min)) throw new Error('日付と金額を正しく入力してください。');
+  return { ...b, records: putById(b.records, next) };
+}
+export const removeBalanceRecord = (b: Balance, id: string): Balance => ({ ...b, records: b.records.filter(r => r.id !== id) });
+/** 開始月の範囲（前後10年）。 */
+export const balanceFromRange = (today: string) => ({ min: shiftMonth(monthKeyOf(today), -BALANCE_YEARS * 12), max: shiftMonth(monthKeyOf(today), BALANCE_YEARS * 12) });
+export function saveBalanceRule(b: Balance, rule: BalanceRule): Balance {
+  const next = { ...rule, item: rule.item.trim() };
+  if (!validBalanceRule(next)) throw new Error('定期引き落としを正しく入力してください。');
+  return { ...b, rules: putById(b.rules, next) };
+}
+export const removeBalanceRule = (b: Balance, id: string): Balance => ({ ...b, rules: b.rules.filter(r => r.id !== id) });
+export function saveBalanceAccount(b: Balance, account: BalanceAccount): Balance {
+  const next = { ...account, name: account.name.trim() };
+  if (!next.name || !Number.isSafeInteger(next.start) || Math.abs(next.start) > CASH_MAX) throw new Error('口座名と残高を正しく入力してください。');
+  return { ...b, accounts: putById(b.accounts, next) };
+}
+export const removeBalanceAccount = (b: Balance, id: string): Balance => ({ ...b, accounts: b.accounts.filter(a => a.id !== id) });

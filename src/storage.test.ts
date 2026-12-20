@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it } from 'vitest';
-import { initialData, setActive } from './model';
-import { loadData, openAppDatabase, persistData, STORAGE_NAME, type AppDatabase } from './storage';
+import { emptyBalance, initialData, setActive } from './model';
+import { loadBalance, loadData, persistBalance, openAppDatabase, persistData, STORAGE_NAME, type AppDatabase } from './storage';
 
 let opened: AppDatabase | null = null;
 afterEach(async () => {
@@ -50,6 +50,25 @@ describe('保存', () => {
     localStorage.setItem('techo-v1', '{壊れている');
     expect(await loadData(db)).toEqual({ data: initialData(), quarantined: true });
     expect(Object.keys(localStorage).some(k => k.startsWith('techo-v1:broken:'))).toBe(true);
+  });
+
+  it('残高確認は別のキーに保存し、ほかのデータを変えない。読めないものは退避する。インポートでは一緒に書き込む', async () => {
+    const balance = { ...emptyBalance(), accounts: [{ id: 'a', name: 'A銀行', start: 5 }] }, data = setActive(initialData(), 'daily');
+    const idb = opened = await openAppDatabase();
+    for (const db of [idb, { mode: 'local', storage: localStorage } as AppDatabase]) {
+      expect(await loadBalance(db)).toEqual({ balance: emptyBalance(), quarantined: false });
+      await persistData(db, data);
+      await persistBalance(db, balance);
+      expect(await loadBalance(db)).toEqual({ balance, quarantined: false });
+      expect((await loadData(db)).data).toEqual(data);
+      await persistData(db, initialData(), emptyBalance());
+      expect([(await loadBalance(db)).balance, (await loadData(db)).data]).toEqual([emptyBalance(), initialData()]);
+      await persistBalance(db, { version: 9 } as never);
+      expect(await loadBalance(db)).toEqual({ balance: emptyBalance(), quarantined: true });
+      expect((await loadData(db)).data).toEqual(initialData());
+    }
+    expect(Object.keys(localStorage).some(k => k.startsWith('techo-v1:broken:balance:'))).toBe(true);
+    await expect(persistBalance({ mode: 'memory' }, balance)).rejects.toThrow('保存できません');
   });
 
   it('端末に保存できないときは保存エラーにする（黙って無視しない）', async () => {

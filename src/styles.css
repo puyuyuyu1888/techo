@@ -878,6 +878,32 @@ textarea.text {
 .cash-clear { width: 100%; margin-top: 24px; }
 .cash-detail { padding: 8px 12px 120px; }
 
+/* ---------- 残高確認タブ。形は現金管理にそろえる。入金は土曜、出金とマイナスの残高は日曜の色。「定期」の印は薄い紫に明るい紫 ---------- */
+.bal-past-btn { margin: 2px 0 14px; }
+.bal-guide { margin: 0 8px 14px; font-size: 14px; line-height: 1.6; color: var(--text-sub); }
+.bal-card { flex: none; }
+.bal-card h2 { margin: 0; padding: 12px 14px; border-bottom: 1px solid var(--line); font-size: 16px; font-weight: 600; }
+.bal-row.done { opacity: .6; }
+.bal-mark { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 6px; background: var(--accent-tint); color: var(--accent-text); font-size: 11px; line-height: 18px; white-space: nowrap; vertical-align: 1px; }
+.bal-mark:first-child { margin-left: 0; }
+.bal-mark.past { background: var(--card-lifted); color: var(--text-sub); }
+.bal-amount, .bal-value { flex: none; max-width: 55%; text-align: right; font-variant-numeric: tabular-nums; white-space: normal; overflow-wrap: anywhere; }
+.bal-amount.in { color: var(--s-saturday); }
+.bal-amount.out { color: var(--red); }
+.bal-closing, .bal-total, .bal-carry { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 12px; }
+.bal-closing { padding: 14px; border-top: 1px solid var(--line); font-size: 14px; color: var(--text-sub); }
+.bal-closing .cash-yen { margin-left: auto; font-size: 20px; font-weight: 600; }
+.bal-total { margin: 6px 14px 14px; font-size: 14px; color: var(--text-sub); }
+.bal-total .cash-yen { margin-left: auto; font-size: 24px; font-weight: 600; }
+.bal-set-row { align-items: center; font-size: 16px; }
+.bal-desc { display: block; margin-top: 2px; font-size: 13px; color: var(--text-sub); }
+.bal-carry { margin: 0 14px; font-size: 14px; color: var(--text-sub); }
+.bal-carry .cash-yen { margin-left: auto; }
+.bal-every button.on { border-color: var(--accent-text); color: var(--accent-text); background: var(--accent-tint); }
+.bal-field { grid-template-columns: 84px minmax(0, 1fr); }
+.cash-editor input[type=month] { appearance: auto; font-size: 16px; }
+.bal-note { margin: 10px 0 0; }
+
 /* ---------- 貼り付けて追加 ---------- */
 .paste-input { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .paste-input .confirm-text, .paste-input .field-error { margin: 0; }

@@ -1,10 +1,11 @@
 // 保存先。IndexedDB（techo-v1）を優先し、使えなければ localStorage の同じ名前、どちらも使えなければメモリだけ。
 // 旧アプリの保存名（memo-app-data・hibi-timeline-v2・hibi-schedule など）は使わず、読み書きも削除もしない。
 // 将来 Android アプリにするときは、このファイルを差し替える。
-import { initialData, validateData, type Data } from './model';
+import { emptyBalance, initialData, validateBalance, validateData, type Balance, type Data } from './model';
 
 export const STORAGE_NAME = 'techo-v1';
 const DATA_KEY = 'data';
+const BALANCE_KEY = 'balance'; // 残高確認（ほかのデータとは別のキー。localStorage のときは 'techo-v1:balance'）
 
 export type AppDatabase =
   | { mode: 'indexeddb'; db: IDBDatabase }
@@ -86,10 +87,38 @@ export async function loadData(db: AppDatabase): Promise<Loaded> {
   }
 }
 
-export async function persistData(db: AppDatabase, data: Data): Promise<void> {
+/** データを保存する。balance を渡すと、残高確認も一緒に1回の書き込みで保存する（インポート。途中で失敗したら何も変えない）。 */
+export async function persistData(db: AppDatabase, data: Data, balance?: Balance): Promise<void> {
   if (db.mode === 'memory') throw new Error('このブラウザーでは端末に保存できません。');
-  if (db.mode === 'local') { db.storage.setItem(STORAGE_NAME, JSON.stringify(data)); return; }
-  await transaction(db.db, 'readwrite', store => { store.put(data, DATA_KEY); });
+  if (db.mode === 'local') {
+    const key = `${STORAGE_NAME}:${BALANCE_KEY}`, before = balance && db.storage.getItem(key);
+    if (balance) db.storage.setItem(key, JSON.stringify(balance));
+    try { db.storage.setItem(STORAGE_NAME, JSON.stringify(data)); } catch (error) {
+      if (balance) { if (typeof before === 'string') db.storage.setItem(key, before); else db.storage.removeItem(key); }
+      throw error;
+    }
+    return;
+  }
+  await transaction(db.db, 'readwrite', store => { store.put(data, DATA_KEY); if (balance) store.put(balance, BALANCE_KEY); });
+}
+
+/* ---------- 残高確認 ---------- */
+/** 残高確認のデータを読む。ないときは空。読めないデータは消さずに別の名前で退避し、空から始める。 */
+export async function loadBalance(db: AppDatabase): Promise<{ balance: Balance; quarantined: boolean }> {
+  if (db.mode === 'memory') return { balance: emptyBalance(), quarantined: false };
+  const key = `${STORAGE_NAME}:${BALANCE_KEY}`, broken = `broken:${BALANCE_KEY}:${Date.now()}`;
+  const raw = db.mode === 'local' ? db.storage.getItem(key) ?? undefined : await transaction<unknown>(db.db, 'readonly', store => store.get(BALANCE_KEY));
+  if (raw === undefined) return { balance: emptyBalance(), quarantined: false };
+  try { return { balance: validateBalance(db.mode === 'local' ? JSON.parse(raw as string) : raw), quarantined: false }; } catch {
+    if (db.mode === 'local') { db.storage.setItem(`${STORAGE_NAME}:${broken}`, raw as string); db.storage.removeItem(key); }
+    else await transaction(db.db, 'readwrite', store => { store.put(raw, broken); store.delete(BALANCE_KEY); });
+    return { balance: emptyBalance(), quarantined: true };
+  }
+}
+export async function persistBalance(db: AppDatabase, balance: Balance): Promise<void> {
+  if (db.mode === 'memory') throw new Error('このブラウザーでは端末に保存できません。');
+  if (db.mode === 'local') { db.storage.setItem(`${STORAGE_NAME}:${BALANCE_KEY}`, JSON.stringify(balance)); return; }
+  await transaction(db.db, 'readwrite', store => { store.put(balance, BALANCE_KEY); });
 }
 
 /* ---------- 日ごとの画像（予定アプリと同じ方法） ----------

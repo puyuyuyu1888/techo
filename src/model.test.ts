@@ -12,7 +12,9 @@ import {
   autoElapsedTitleId, elapsedDisplay, ELAPSED_RULES, ELAPSED_SPARE, ELAPSED_TRAIN, ELAPSED_WALK, fillElapsedTitles, hasElapsedTitle, initialElapsedTitles, withElapsedTitle,
   calendarDays, currentRow, displayTitle, formatElapsed, initialTitles, removeEntry, saveEntry, saveTitle, setDay, setElapsedTitle, timelineRows,
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
-  renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup,
+  renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup, emptyBalance,
+  accountsTotal, balanceClosing, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, balanceRuleDate, clearBalancePast, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule,
+  validateBalance, shiftMonth, type Balance, type BalanceRule,
   cashMonth, cashOpening, cashPastInfo, cashPastMonths, clearCashPast, formatYen, parseYen, removeCashRecord, saveCashRecord, setCashStart, cashBalance, toggleCashCheck, type CashRecord,
   chosenStartTab, inTodaySchedule, minutesToNext, openStartTab, setStartTab, startTabChoices, TODAY_LEAD_MIN,
 } from './model';
@@ -81,10 +83,10 @@ describe('予定の追加機能', () => {
   });
   it('バックアップ：書き出した内容から同じ状態に戻せる。形式の違うファイルは理由を付けて断る', () => {
     const d = createUserTab(savePreset(base(), '2026-12-13', '平日', 'p1'), 'memo');
-    const json = serializeBackup(d, new Date('2026-12-13T01:02:03Z'));
+    const json = serializeBackup(d, emptyBalance(), new Date('2026-12-13T01:02:03Z'));
     expect(JSON.parse(json)).toMatchObject({ format: 'techo-backup', schemaVersion: 1, exportedAt: '2026-12-13T01:02:03.000Z' });
-    expect(parseBackup(json)).toEqual(d);
-    expect(parseBackup(`﻿${json}`)).toEqual(d);
+    expect(parseBackup(json)).toEqual({ data: d, balance: emptyBalance() });
+    expect(parseBackup(`﻿${json}`).data).toEqual(d);
     expect(() => parseBackup('{')).toThrow('JSON ファイルとして読み込めませんでした。');
     expect(() => parseBackup(JSON.stringify({ app: 'memo', tabs: [] }))).toThrow('手帳のバックアップではありません。');
     expect(() => parseBackup(JSON.stringify({ format: 'techo-backup', schemaVersion: 2, data: d }))).toThrow('対応していないバックアップの版です。');
@@ -104,9 +106,9 @@ const list = (todo: ListItem[], done: ListItem[] = []): ListTab => ({ id: 'l', t
 const ids = (items: ListItem[]) => items.map(p => [p.id, ...p.children.map(c => c.id)].join(','));
 
 describe('初期データ', () => {
-  it('固定タブを「予定一覧・カレンダー・毎日・定期・現金管理・今日の予定」の順に並べ、カレンダーを開く', () => {
+  it('固定タブを「予定一覧・カレンダー・毎日・定期・現金管理・今日の予定・残高確認」の順に並べ、カレンダーを開く', () => {
     const data = initialData();
-    expect(data.tabs.map(tabTitle)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '今日の予定']);
+    expect(data.tabs.map(tabTitle)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '今日の予定', '残高確認']);
     expect(data.activeId).toBe('calendar');
     expect(data.trash).toEqual([]);
   });
@@ -138,11 +140,11 @@ describe('タブの操作', () => {
     expect(neighborTab(data, -1)?.id).toBe('agenda');
     expect(neighborTab(data, 1)?.id).toBe('daily');
     expect(neighborTab(setActive(data, 'agenda'), -1)).toBeNull();
-    expect(neighborTab(setActive(data, 'today'), 1)).toBeNull();
+    expect(neighborTab(setActive(data, 'balance'), 1)).toBeNull();
     // 非表示のタブ（今日の予定）は飛ばす
     const hidden = (t: { type: string }) => t.type === 'today';
-    expect(neighborTab(setActive(data, 'cash'), 1, undefined, hidden)).toBeNull();
-    const moved = moveTab(data, 5, 3); // 予定一覧, カレンダー, 毎日, 今日の予定, 定期, 現金管理
+    expect(neighborTab(setActive(data, 'cash'), 1, undefined, hidden)?.id).toBe('balance');
+    const moved = moveTab(data, 5, 3); // 予定一覧, カレンダー, 毎日, 今日の予定, 定期, 現金管理, 残高確認
     expect(neighborTab(setActive(moved, 'daily'), 1, undefined, hidden)?.id).toBe('recurring');
     expect(neighborTab(setActive(moved, 'recurring'), -1, undefined, hidden)?.id).toBe('daily');
     expect(neighborTab(setActive(moved, 'recurring'), -1)?.id).toBe('today');
@@ -164,7 +166,7 @@ describe('ユーザータブ', () => {
   it('新規作成は末尾に足して開く。初期タイトルは「新しいメモ」「新しいリスト」', () => {
     let data = createUserTab(initialData(), 'memo', 'm');
     data = createUserTab(data, 'list', 'l');
-    expect(data.tabs.map(tabTitle)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '今日の予定', '新しいメモ', '新しいリスト']);
+    expect(data.tabs.map(tabTitle)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '今日の予定', '残高確認', '新しいメモ', '新しいリスト']);
     expect(data.activeId).toBe('l');
   });
   it('タイトルは改行を空白にして前後の空白を取り、空なら初期タイトルに戻る。固定タブは変えない', () => {
@@ -177,7 +179,7 @@ describe('ユーザータブ', () => {
   });
   it('削除するとゴミ箱へ入り、同じ位置のタブを開く。固定タブは削除できない', () => {
     let data = createUserTab(createUserTab(initialData(), 'memo', 'a'), 'memo', 'b');
-    data = moveTab(data, 7, 0); // b, 予定一覧, カレンダー, 毎日, 定期, 現金管理, 今日の予定, a
+    data = moveTab(moveTab(data, 8, 0), 7, 5); // b, 予定一覧, カレンダー, 毎日, 定期, 残高確認, 現金管理, 今日の予定, a
     data = setActive(data, 'b');
     data = deleteTab(data, 'b', 1000);
     expect(data.activeId).toBe('agenda');
@@ -199,7 +201,7 @@ describe('ユーザータブ', () => {
   });
   it('固定タブも並び替えられる', () => {
     const data = moveTab(initialData(), 0, 3);
-    expect(data.tabs.map(t => t.id)).toEqual(['calendar', 'daily', 'recurring', 'agenda', 'cash', 'today']);
+    expect(data.tabs.map(t => t.id)).toEqual(['calendar', 'daily', 'recurring', 'agenda', 'cash', 'today', 'balance']);
     expect(neighborTab(data, -1)).toBeNull(); // カレンダーが左端になった
   });
   it('検証で、親項目の子の一覧がなければ空にそろえる', () => {
@@ -460,7 +462,7 @@ describe('現金管理', () => {
   });
   it('バックアップに含まれる', () => {
     const d = saveCashRecord(started(), R('a', '2026-11-03', 'in', 5, 'x'), '2026-12-14');
-    expect(parseBackup(serializeBackup(d)).cash).toEqual(d.cash);
+    expect(parseBackup(serializeBackup(d)).data.cash).toEqual(d.cash);
   });
   it('残高チェック：付け外しと日時。現在の残高が変わったときだけ外れる', () => {
     const T = '2026-12-14', base = saveCashRecord(saveCashRecord(started(), R('a', '2026-11-03', 'out', 3000, 'x'), T), R('b', '2026-12-10', 'out', 500), T);
@@ -477,7 +479,7 @@ describe('現金管理', () => {
     const kept = [saveCashRecord(on, R('b', '2026-12-10', 'out', 500, '駐車場'), T), saveCashRecord(on, R('b', '2026-10-01', 'out', 500), T), clearCashPast(on, T), setCashStart(on, 10000)];
     for (const d of kept) { expect(d.cash.checkedAt).toBe(5); expect(cashBalance(d.cash)).toBe(6500); }
     // バックアップ・読み込み
-    expect(parseBackup(serializeBackup(on)).cash).toEqual(on.cash);
+    expect(parseBackup(serializeBackup(on)).data.cash).toEqual(on.cash);
     expect(validateData(base).cash).not.toHaveProperty('checkedAt');
     expect(() => validateData({ ...on, cash: { ...on.cash, checkedAt: 'x' } })).toThrow();
   });
@@ -550,10 +552,10 @@ describe('経過時間タイトル（自由入力・選択・自動入力）', (
     expect(elapsedDisplay(day(d, '2026-12-13')[0], d.elapsedTitles)).toBe('準備');
     // 古いバックアップ（経過時間のタイトルが1つの文字のもの）も同じ
     const backup = JSON.stringify({ format: 'techo-backup', schemaVersion: 1, exportedAt: '', data: { ...old, days: { '2026-12-13': { title: '', entries: [oldEntry] } } } });
-    expect(day(parseBackup(backup), '2026-12-13')[0]).toMatchObject({ elapsedTitle: '準備', elapsedTitleId: null });
+    expect(day(parseBackup(backup).data, '2026-12-13')[0]).toMatchObject({ elapsedTitle: '準備', elapsedTitleId: null });
     // 新しい形はそのまま保存・読み込みできる
     const now = setElapsedTitle(d, '2026-12-13', 'a', '朝の', ELAPSED_SPARE);
-    expect(parseBackup(serializeBackup(now))).toEqual(now);
+    expect(parseBackup(serializeBackup(now)).data).toEqual(now);
   });
   it('入力：自由入力だけ・選択だけ・組み合わせ。表示は自由入力＋選択。両方空ならタイトルなし。削除した候補は名前を残す', () => {
     let d = setDay(initialData(), '2026-12-13', { entries: [E('a', '08:00', '起床'), E('b', '09:00', '出発')] });
@@ -726,7 +728,7 @@ describe('起動したときに開くタブ', () => {
   });
   it('バックアップに含まれる。設定がない古いデータは選んでいない状態', () => {
     const d = setStartTab(initialData(), 'agenda');
-    expect(parseBackup(serializeBackup(d)).startTab).toBe('agenda');
+    expect(parseBackup(serializeBackup(d)).data.startTab).toBe('agenda');
     expect(validateData(initialData())).not.toHaveProperty('startTab');
     expect(setStartTab(d, null)).toEqual(initialData());
     expect(() => validateData({ ...d, startTab: 1 })).toThrow();
@@ -740,4 +742,60 @@ it('次の時刻までの残り：今より後の一番近い時刻まで（分�
   expect(minutesToNext(D, [E('09:00')], at('09:00:00'))).toBeNull();
   expect(minutesToNext(D, [], at('09:00:00'))).toBeNull();
   expect(minutesToNext('2026-12-21', list, at('07:00:00'))).toBeNull();
+});
+
+describe('残高確認', () => {
+  const T = '2026-12-15';
+  const rule = (id: string, day: number, amount: number, every: 1 | 2, from: string): BalanceRule => ({ id, day, item: id, amount, every, from });
+  const base = (): Balance => {
+    let b = saveBalanceAccount(saveBalanceAccount(emptyBalance(), { id: 'A', name: ' A銀行 ', start: 100000 }), { id: 'B', name: 'B', start: -500 });
+    b = saveBalanceRecord(b, { id: 'x', date: '2026-10-05', kind: 'out', amount: 1000, item: '' }, T);
+    b = saveBalanceRecord(b, { id: 'y', date: '2027-02-03', kind: 'in', amount: 700, item: ' 給料 ' }, T);
+    return saveBalanceRule(saveBalanceRule(b, rule('毎月', 31, 2000, 1, '2026-11')), rule('隔月', 3, 30, 2, '2026-09'));
+  };
+  it('引き落とし日：開始月より前にはさかのぼらない。隔月は開始月から2か月ごと。その月にない日は末日', () => {
+    const m = rule('a', 31, 1, 1, '2026-11'), e = rule('b', 30, 1, 2, '2026-12');
+    expect(['2026-10', '2026-11', '2026-12', '2027-02', '2028-02'].map(x => balanceRuleDate(m, x))).toEqual([null, '2026-11-30', '2026-12-31', '2027-02-28', '2028-02-29']);
+    expect(['2026-10', '2026-12', '2027-01', '2027-02', '2027-03', '2027-04'].map(x => balanceRuleDate(e, x))).toEqual([null, '2026-12-30', null, '2027-02-28', null, '2027-04-30']);
+  });
+  it('月末の残高は、その月までの行を足したものと同じ。並ぶ月', () => {
+    const b = base();
+    expect(accountsTotal(b)).toBe(99500);
+    let total = accountsTotal(b);
+    for (let m = '2026-08'; m <= '2028-03'; m = shiftMonth(m, 1)) { total += balanceRows(b, m).reduce((s, r) => s + r.amount, 0); expect([m, balanceClosing(b, m)]).toEqual([m, total]); }
+    expect(balanceRows(b, '2027-02')).toEqual([]
+      .concat(...[[{ key: 'm:y', date: '2027-02-03', item: '給料', amount: 700, record: expect.anything() }, { key: 'r:毎月', date: '2027-02-28', item: '毎月', amount: -2000, rule: expect.anything() }]] as never[]));
+    expect(balanceMonths(b, T)).toEqual(['2026-12', '2027-01', '2027-02']);
+    expect(balanceMonths({ ...b, records: [] }, T)).toEqual(['2026-12']);
+    expect(balancePastMonths(b, T)).toEqual(['2026-11', '2026-10', '2026-09']);
+    expect(balancePastInfo(b, T)).toEqual({ from: '2026-09', to: '2026-11', count: 4 });
+  });
+  it('過去のデータを削除：今月以降の残高は変わらない。隔月の月もずれない。口座を変えると合計に反映する。もう一度削除できる', () => {
+    const b = base(), c = clearBalancePast(b, T);
+    expect(c.records.map(r => r.id)).toEqual(['y']);
+    expect(c.rules).toEqual(b.rules);
+    expect(c.carry).toEqual({ amount: -1000 - 2000 - 60, month: '2026-12' });
+    for (let m = '2026-12'; m <= '2028-03'; m = shiftMonth(m, 1)) { expect(balanceClosing(c, m)).toBe(balanceClosing(b, m)); expect(balanceRows(c, m)).toEqual(balanceRows(b, m)); }
+    expect(balancePastMonths(c, T)).toEqual([]);
+    expect(balancePastInfo(c, T)).toBeNull();
+    expect(clearBalancePast(c, T)).toBe(c);
+    expect(balanceRows(c, '2026-11')).toEqual([]);
+    expect(balanceClosing(saveBalanceAccount(c, { id: 'B', name: 'B', start: 500 }), '2026-12')).toBe(balanceClosing(b, '2026-12') + 1000);
+    const later = clearBalancePast(c, '2027-03-01');
+    expect(later.carry!.month).toBe('2027-03');
+    expect(balanceClosing(later, '2027-05')).toBe(balanceClosing(b, '2027-05'));
+    expect(() => saveBalanceRecord(c, { id: 'z', date: '2026-11-30', kind: 'out', amount: 1, item: '' }, T)).toThrow();
+    expect(removeBalanceRule(c, '毎月').rules).toHaveLength(1);
+  });
+  it('検証とバックアップ。形が違えば例外、ない古いバックアップは空', () => {
+    const b = clearBalancePast(base(), T);
+    expect(validateBalance(JSON.parse(JSON.stringify(b)))).toEqual(b);
+    expect(parseBackup(serializeBackup(initialData(), b))).toEqual({ data: initialData(), balance: b });
+    const { balance: _b, ...old } = JSON.parse(serializeBackup(initialData(), b));
+    expect(parseBackup(JSON.stringify(old)).balance).toEqual(emptyBalance());
+    for (const bad of [null, {}, { ...b, version: 2 }, { ...b, carry: { amount: 1, month: '2026-13' } }, { ...b, rules: [{ ...b.rules[0], every: 3 }] }, { ...b, records: [{ ...b.records[0], amount: 0 }] }]) expect(() => validateBalance(bad)).toThrow();
+    expect(() => saveBalanceRecord(b, { id: 'z', date: '2026-12-15', kind: 'out', amount: 0, item: '' }, T)).toThrow();
+    expect(() => saveBalanceRecord(b, { id: 'z', date: '2226-12-15', kind: 'out', amount: 1, item: '' }, T)).toThrow();
+    expect(() => saveBalanceAccount(b, { id: 'z', name: ' ', start: 1 })).toThrow();
+  });
 });
