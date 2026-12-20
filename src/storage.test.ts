@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { emptyBalance, initialData, setActive } from './model';
-import { loadBalance, loadData, persistBalance, openAppDatabase, persistData, STORAGE_NAME, type AppDatabase } from './storage';
+import { hasImages, loadBackupNotice, saveBackupNotice, addImage, loadBalance, loadData, persistBalance, openAppDatabase, persistData, STORAGE_NAME, type AppDatabase } from './storage';
 
 let opened: AppDatabase | null = null;
 afterEach(async () => {
@@ -69,6 +69,19 @@ describe('保存', () => {
     }
     expect(Object.keys(localStorage).some(k => k.startsWith('techo-v1:broken:balance:'))).toBe(true);
     await expect(persistBalance({ mode: 'memory' }, balance)).rejects.toThrow('保存できません');
+  });
+
+  it('バックアップのお知らせの記録は端末ごとに残し、読めないときは記録なしとして扱う。画像が1枚でもあるかが分かる', async () => {
+    localStorage.clear();
+    expect(loadBackupNotice()).toEqual({});
+    saveBackupNotice({ exportedAt: 5, started: true });
+    expect(loadBackupNotice()).toEqual({ exportedAt: 5, started: true });
+    for (const bad of ['{', 'null', '{"exportedAt":"x","started":1}']) { localStorage.setItem('techo-v1:backup-notice', bad); expect(loadBackupNotice()).toEqual({}); }
+    const db = opened = await openAppDatabase();
+    await persistData(db, initialData());
+    expect(await hasImages(db)).toBe(false);
+    await addImage(db, '2026-12-20', new Blob(['x'], { type: 'image/png' }), 'a');
+    expect(await hasImages(db)).toBe(true);
   });
 
   it('端末に保存できないときは保存エラーにする（黙って無視しない）', async () => {

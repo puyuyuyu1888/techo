@@ -14,7 +14,7 @@ import {
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup, emptyBalance,
   accountsTotal, balanceClosing, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, balanceRuleDate, clearBalancePast, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule,
-  validateBalance, shiftMonth, type Balance, type BalanceRule,
+  validateBalance, backupDue, isUntouched, shiftMonth, type Balance, type BalanceRule,
   cashMonth, cashOpening, cashPastInfo, cashPastMonths, clearCashPast, formatYen, parseYen, removeCashRecord, saveCashRecord, setCashStart, cashBalance, toggleCashCheck, type CashRecord,
   chosenStartTab, inTodaySchedule, minutesToNext, openStartTab, setStartTab, startTabChoices, TODAY_LEAD_MIN,
 } from './model';
@@ -797,5 +797,27 @@ describe('残高確認', () => {
     expect(() => saveBalanceRecord(b, { id: 'z', date: '2026-12-15', kind: 'out', amount: 0, item: '' }, T)).toThrow();
     expect(() => saveBalanceRecord(b, { id: 'z', date: '2226-12-15', kind: 'out', amount: 1, item: '' }, T)).toThrow();
     expect(() => saveBalanceAccount(b, { id: 'z', name: ' ', start: 1 })).toThrow();
+  });
+});
+
+describe('バックアップのお知らせ', () => {
+  it('日曜日に、その週の月曜0:00より後に書き出していなければ出す', () => {
+    const sunday = new Date(2026, 11, 20, 23, 59), monday = new Date(2026, 11, 14).getTime();
+    expect([undefined, monday - 1, monday, sunday.getTime()].map(last => backupDue(sunday, last))).toEqual([true, true, false, false]);
+    for (let d = 14; d < 20; d++) expect(backupDue(new Date(2026, 11, d, 12), undefined)).toBe(false);
+    expect(backupDue(new Date(2027, 0, 3, 0, 0), new Date(2026, 11, 28).getTime())).toBe(false); // 年をまたぐ週
+  });
+  it('入力したものが何もないか：タブの並び・開くタブは数えず、どれか1つでも入力があれば空ではない', () => {
+    const d = initialData(), b = emptyBalance();
+    expect(isUntouched(moveTab(setActive(d, 'daily'), 0, 3), b)).toBe(true);
+    expect(isUntouched({ ...d, days: { '2026-12-20': { title: ' ', entries: [] } } }, b)).toBe(true);
+    const memo = createUserTab(d, 'memo', 'm');
+    const some: [Data, Balance][] = [
+      [memo, b], [deleteTab(memo, 'm', 1), b], [{ ...d, daily: { items: [{ id: 'a', name: '薬', added: '2026-12-20', deleted: null }], checks: {} } }, b],
+      [{ ...d, recurring: { rules: [{ id: 'a', name: '掃除', history: [] }], checks: {} } }, b], [{ ...d, days: { '2026-12-20': { title: '出張', entries: [] } } }, b],
+      [{ ...d, presets: [{ id: 'p', name: '平日', entries: [] }] }, b], [{ ...d, cash: { start: 0, records: [] } }, b], [{ ...d, titles: d.titles.slice(1) }, b],
+      [d, saveBalanceAccount(b, { id: 'a', name: 'A', start: 0 })], [d, { ...b, carry: { amount: 1, month: '2026-12' } }],
+    ];
+    expect(some.map(([x, y]) => isUntouched(x, y))).toEqual(some.map(() => false));
   });
 });

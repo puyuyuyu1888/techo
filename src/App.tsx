@@ -14,11 +14,11 @@ import {
   removePreset, removeTitle, renamePreset, savePreset, setPresetEntries, upsertEntry, type Preset,
   backupFilename, parseBackup, serializeBackup,
   cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, toggleCashCheck,
-  accountsTotal, BALANCE_YEARS, balanceClosing, balanceDateRange, balanceFromRange, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, clearBalancePast, emptyBalance, isMonthKey,
+  accountsTotal, BALANCE_YEARS, balanceClosing, balanceDateRange, balanceFromRange, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, clearBalancePast, backupDue, emptyBalance, isUntouched, isMonthKey,
   removeBalanceAccount, removeBalanceRecord, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule, type Balance, type BalanceAccount, type BalanceRecord, type BalanceRule,
   minutesToNext, chosenStartTab, openStartTab, setStartTab, startTabChoices, type Cash, type CashKind, type CashMonth, type CashRecord,
 } from './model';
-import { addImage, cleanupOldImages, countImages, deleteImage, listImages, loadBalance, loadData, loadWeather, openAppDatabase, persistBalance, persistData, requestPersistence, saveWeather, setImageOrder, setImageTitle, type AppDatabase } from './storage';
+import { addImage, cleanupOldImages, countImages, deleteImage, hasImages, listImages, loadBackupNotice, loadBalance, loadData, loadWeather, openAppDatabase, saveBackupNotice, type BackupNotice, persistBalance, persistData, requestPersistence, saveWeather, setImageOrder, setImageTitle, type AppDatabase } from './storage';
 import { fetchWeather, validWeather, WEATHER_DAYS_AHEAD, WEATHER_NAME, weatherKind, weatherStale, type Weather, type WeatherDay, type WeatherKind } from './weather';
 import { Autosave } from './autosave';
 import { hasLayers, requestBack, startBackHandling, useBackLayer } from './backstack';
@@ -590,7 +590,8 @@ function RecurringView({ data, today, preview, update, scrollKey }: { data: Data
 /* ---------- 全画面の画面（編集画面・詳細画面）。タブ列の下に出し、戻る操作で閉じる ---------- */
 function Screen({ title, onBack, children }: { title: string; onBack: () => void; children: ReactNode }) {
   useBackLayer(true, onBack);
-  const [top] = useState(tabbarBottom);
+  const [top, setTop] = useState(tabbarBottom);
+  useEffect(() => { const resize = () => setTop(tabbarBottom()); window.addEventListener('resize', resize); return () => window.removeEventListener('resize', resize); }, []);
   const [shown, setShown] = useState(false);
   useEffect(() => { const id = requestAnimationFrame(() => requestAnimationFrame(() => setShown(true))); return () => cancelAnimationFrame(id); }, []);
   return <div className={`screen${shown ? ' show' : ''}`} style={{ top }} role="dialog" aria-label={title}
@@ -2022,6 +2023,27 @@ function downloadBackup(data: Data, balance: Balance): void {
   link.href = url; link.download = backupFilename(now);
   try { document.body.appendChild(link); link.click(); } finally { link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 30_000); }
 }
+/** バックアップのファイルを Android の共有の画面に渡す。共有した・やめた・この環境では使えない、のどれかを返す。 */
+async function shareBackup(data: Data, balance: Balance): Promise<'shared' | 'cancelled' | 'unavailable'> {
+  try {
+    const now = new Date();
+    // 中身はエクスポートと同じ。.json は Chrome で共有できる種類に入っていないので、共有のときだけ .txt にする（インポートではどちらも選べる）
+    const file = new File([serializeBackup(data, balance, now)], backupFilename(now).replace(/\.json$/, '.txt'), { type: 'text/plain' });
+    if (!navigator.share || !navigator.canShare?.({ files: [file] })) return 'unavailable';
+    await navigator.share({ files: [file] });
+    return 'shared';
+  } catch (e) {
+    const name = (e as Error)?.name;
+    return name === 'AbortError' || name === 'InvalidStateError' ? 'cancelled' : 'unavailable'; // InvalidStateError：共有の画面をすでに開いている
+  }
+}
+/** 新しく始めたときの「バックアップから戻しますか？」。ファイルの選択をやめても、このカードは出たまま。 */
+function RestoreCard({ onFile, onStart, onClose }: { onFile: () => void; onStart: () => void; onClose: () => void }) {
+  return <Modal className="time-modal" title="バックアップから戻しますか？" onClose={onClose}>
+    <p className="confirm-text">前のスマホで書き出したバックアップのファイルがあれば、選ぶだけで元に戻せます。</p>
+    <div className="confirm-actions"><button type="button" className="secondary" onClick={onStart}>新しく始める</button><button type="button" className="primary" onClick={onFile}>ファイルを選ぶ</button></div>
+  </Modal>;
+}
 /** インポートの確認。置き換えに成功してから閉じ、失敗したら今のデータを残してカード内に表示する。 */
 function ImportConfirm({ onConfirm, onCancel }: { onConfirm: () => Promise<void>; onCancel: () => void }) {
   const { error, saving, run } = useSubmit();
@@ -2322,6 +2344,19 @@ export default function App() {
   const [importing, setImporting] = useState<{ data: Data; balance: Balance } | null>(null);
   const [info, setInfo] = useState<{ title: string; message: string } | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
+  // バックアップのお知らせ：日曜日の帯（「あとで」で閉じても、開き直す・戻ってくるとまた出す）と、データが空のときのカード
+  const [backupAsk, setBackupAsk] = useState(false), [restoreAsk, setRestoreAsk] = useState(false);
+  const backupNotice = useRef<BackupNotice>({});
+  const checkBackup = useCallback(() => {
+    backupNotice.current = { ...backupNotice.current, ...loadBackupNotice() };
+    setBackupAsk(backupDue(new Date(), backupNotice.current.exportedAt));
+  }, []);
+  /** 端末ごとの記録を残す。残せなかったら知らせて false を返す。 */
+  const recordBackup = (value: BackupNotice) => {
+    backupNotice.current = { ...backupNotice.current, ...value };
+    try { saveBackupNotice(backupNotice.current); return true; } catch { setToast('記録を保存できませんでした。次に開いたとき、またお知らせが出ます', 'muted'); return false; }
+  };
+  const markExported = () => { setBackupAsk(false); return recordBackup({ exportedAt: Date.now() }); };
   // 開いたときに版が変わっていれば知らせる（画面が表示されてから。端末の中の記録を見るだけで、通信はしない）
   const versionChecked = useRef(false);
   useEffect(() => {
@@ -2356,6 +2391,8 @@ export default function App() {
         if (images === 0) purged = setActive(purged, 'calendar');
       }
       if (purged !== initial) saver.update(purged, true);
+      checkBackup();
+      if (db.current.mode !== 'memory' && !backupNotice.current.started && isUntouched(initial, loadedBalance.balance) && !await hasImages(db.current).catch(() => true)) setRestoreAsk(true);
       dataRef.current = purged;
       setData(purged);
       void saver.flush().catch(() => {});
@@ -2451,11 +2488,14 @@ export default function App() {
     const visible = () => {
       if (document.visibilityState !== 'visible') return;
       setToday(todayKey());
-      if (dataRef.current) update(purgeTrash(dataRef.current));
+      if (dataRef.current) { update(purgeTrash(dataRef.current)); checkBackup(); }
     };
     document.addEventListener('visibilitychange', visible);
     return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
-  }, [update]);
+  }, [update, checkBackup]);
+  const showBackupAsk = !!data && backupAsk && dowOfKey(today) === 0; // 日付が変わって日曜日でなくなったら消す
+  // 帯が出る・消えると画面の高さが変わるので、高さを測っている部品（予定一覧・全画面の画面）に測り直してもらう
+  useLayoutEffect(() => { window.dispatchEvent(new Event('resize')); }, [showBackupAsk]);
   const firstDay = useRef(true);
   useEffect(() => {
     if (firstDay.current) { firstDay.current = false; return; }
@@ -2772,7 +2812,16 @@ export default function App() {
     blurActive();
     await saver.flush().catch(() => {}); // 保存できなくても、今の内容を書き出す
     closeMenu();
-    try { downloadBackup(dataRef.current!, balanceRef.current); } catch (e) { setInfo({ title: 'エクスポートできません', message: (e as Error).message }); }
+    try { downloadBackup(dataRef.current!, balanceRef.current); markExported(); } catch (e) { setInfo({ title: 'エクスポートできません', message: (e as Error).message }); }
+  };
+  /** お知らせの「今すぐ書き出す」。押した直後でないと共有の画面を開けないので、保存を待たずに画面の内容を書き出す。 */
+  const exportNow = async () => {
+    blurActive();
+    void saver.flush().catch(() => {});
+    const result = await shareBackup(dataRef.current!, balanceRef.current);
+    if (result === 'cancelled') return;
+    try { if (result === 'unavailable') downloadBackup(dataRef.current!, balanceRef.current); } catch (e) { setInfo({ title: 'エクスポートできません', message: (e as Error).message }); return; }
+    if (markExported()) setToast('書き出しました');
   };
   const startImport = () => {
     try {
@@ -2805,6 +2854,7 @@ export default function App() {
     setCashEditor(null); setCashStartOpen(false); setCashPastOpen(false); setCashClearing(false); setPaste(null);
     window.scrollTo(0, 0);
     setToast('インポートしました');
+    setRestoreAsk(false); recordBackup({ started: true });
   };
   // カードの一番下（常に見える）。更新履歴を開いている間は「更新履歴」を出さない
   const footer = <UpdateFooter version={version} active={menu} onSave={() => saver.flush()} onResult={(text, tone) => { closeMenu(); setToast(text, tone); }}
@@ -2894,6 +2944,11 @@ export default function App() {
   return <div className={`app${screenOpen ? ' screen-open' : ''}`}>
     <div ref={tabbarRef} className="tabbar-wrap">
       {data ? <TabBar tabs={data.tabs.filter(t => !hiddenTab(t))} activeId={data.activeId} onSelect={id => switchTab(id)} onMenu={openMenu} badge={tab => badgeCount(tab, data, today)} /> : <nav className="tabbar" aria-label="タブ"><div className="tabs" /><button type="button" className="menu-btn" aria-label="メニュー" onClick={openMenu}><Icon name="more" /></button></nav>}
+      {showBackupAsk && <div className="notice backup-notice" role="region" aria-label="バックアップのお知らせ">
+        <strong>今週のバックアップがまだです</strong>
+        <p>スマホが壊れたときのために、データを書き出して Googleドライブなどに保存しておきましょう。</p>
+        <div className="backup-actions"><button type="button" onClick={() => setBackupAsk(false)}>あとで</button><button type="button" className="now" onClick={() => void exportNow()}>今すぐ書き出す</button></div>
+      </div>}
     </div>
     {notice && <div className="notice" role="alert">{notice}</div>}
     {storageError && <div className="notice error" role="alert"><span>{storageError}</span><button type="button" onClick={() => loadError ? void init() : void saver.flush().catch(() => {})}>再試行</button></div>}
@@ -2983,8 +3038,9 @@ export default function App() {
       if (balanceCard.kind === 'rule') return <BalanceRuleEditor key={balanceCard.value.id} {...common} value={balanceCard.value} isNew={balanceCard.isNew} />;
       return <BalanceAccountEditor key={balanceCard.value.id} {...common} value={balanceCard.value} isNew={balanceCard.isNew} />;
     })()}
-    <input ref={importInput} type="file" accept=".json,application/json" hidden aria-label="バックアップのファイル"
+    <input ref={importInput} type="file" accept=".json,application/json,.txt,text/plain" hidden aria-label="バックアップのファイル"
       onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ''; if (file) void readImport(file); }} />
+    {data && restoreAsk && <RestoreCard onFile={startImport} onStart={() => { setRestoreAsk(false); recordBackup({ started: true }); }} onClose={() => setRestoreAsk(false)} />}
     {importing && <ImportConfirm onCancel={() => setImporting(null)} onConfirm={() => replaceAll(importing)} />}
     {info && <InfoModal title={info.title} message={info.message} onClose={() => setInfo(null)} />}
     {data && entryEditor && <EntryEditor key={entryEditor.entry.id} state={entryEditor} data={data} onCancel={() => setEntryEditor(null)}

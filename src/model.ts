@@ -1239,3 +1239,17 @@ export function saveBalanceAccount(b: Balance, account: BalanceAccount): Balance
   return { ...b, accounts: putById(b.accounts, next) };
 }
 export const removeBalanceAccount = (b: Balance, id: string): Balance => ({ ...b, accounts: b.accounts.filter(a => a.id !== id) });
+
+/* ---------- バックアップのお知らせ ---------- */
+/** 日曜日に、その週（月曜〜日曜）にまだ書き出していなければ true。last は最後に書き出した日時（なければ undefined）。 */
+export function backupDue(now: Date, last: number | undefined): boolean {
+  return now.getDay() === 0 && (last === undefined || last < new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime());
+}
+/** 利用者が入力したものが何もないか（初期のタイトル候補・タブの並び・開くタブの設定は数えない。ゴミ箱の中身は入力したものに数える）。 */
+export function isUntouched(data: Data, balance: Balance): boolean {
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  return !data.tabs.some(isUserTab) && !data.trash.length && !data.daily.items.length && !data.recurring.rules.length && !data.presets.length &&
+    !Object.values(data.days).some(d => d.title.trim() || d.entries.length) && data.cash.start === null && !data.cash.records.length &&
+    !balance.accounts.length && !balance.records.length && !balance.rules.length && !balance.carry &&
+    same(data.titles, initialTitles()) && same(data.elapsedTitles, initialElapsedTitles());
+}

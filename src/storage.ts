@@ -121,6 +121,20 @@ export async function persistBalance(db: AppDatabase, balance: Balance): Promise
   await transaction(db.db, 'readwrite', store => { store.put(balance, BALANCE_KEY); });
 }
 
+/* ---------- バックアップのお知らせの記録（端末ごと。予定データとは別で、バックアップには含めない） ---------- */
+// exportedAt：最後に書き出した日時。started：「バックアップから戻しますか？」をもう出さない（新しく始めた・読み込んだ）。
+// 版の記録（techo-v1:app-version）と同じく、小さい記録なので localStorage に置く。
+export type BackupNotice = { exportedAt?: number; started?: true };
+const BACKUP_NOTICE_KEY = `${STORAGE_NAME}:backup-notice`;
+/** 読めないときは記録なしとして扱う（お知らせがもう一度出るだけのため）。 */
+export function loadBackupNotice(): BackupNotice {
+  try {
+    const value = JSON.parse(window.localStorage.getItem(BACKUP_NOTICE_KEY) ?? '{}');
+    return { ...(Number.isFinite(value?.exportedAt) && { exportedAt: value.exportedAt }), ...(value?.started === true && { started: true as const }) };
+  } catch { return {}; }
+}
+export function saveBackupNotice(value: BackupNotice): void { window.localStorage.setItem(BACKUP_NOTICE_KEY, JSON.stringify(value)); }
+
 /* ---------- 日ごとの画像（予定アプリと同じ方法） ----------
  * 予定データ（'data'）とは別のキー（image:<日付>:<ID>）に Blob のまま保存する。バックアップの対象外。
  * IndexedDB が使えない環境では保存できない。title（タイトル）と order（並び順）は省略可能。
@@ -149,6 +163,11 @@ export async function listImages(db: AppDatabase, date: string): Promise<StoredI
 export async function countImages(db: AppDatabase, date: string): Promise<number> {
   if (db.mode !== 'indexeddb') return 0;
   return (await transaction(db.db, 'readonly', store => store.count(imageRange(date)))) as number;
+}
+/** どの日かに画像が1枚でもあるか。 */
+export async function hasImages(db: AppDatabase): Promise<boolean> {
+  if (db.mode !== 'indexeddb') return false;
+  return (await transaction(db.db, 'readonly', store => store.count(IDBKeyRange.bound('image:', 'image:\uffff'))) ?? 0) > 0;
 }
 export async function addImage(db: AppDatabase, date: string, file: Blob, id: string, createdAt = Date.now()): Promise<void> {
   const idb = imageDb(db);

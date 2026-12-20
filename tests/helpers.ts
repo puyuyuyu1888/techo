@@ -8,8 +8,14 @@ export const forecast = (days: [string, number, number | null][]): Forecast =>
 export const fulfillForecast = (route: Route, body: Forecast) =>
   route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify(body) });
 /** すべてのテストで、天気予報の通信には空の予報を返す（各テストで page.route を足すと、そちらが優先される）。 */
-export const test = base.extend({
-  context: async ({ context }, use) => { await context.route(WEATHER_API, route => fulfillForecast(route, forecast([]))); await use(context); },
+export const test = base.extend<{ backupNotices: boolean }>({
+  // バックアップのお知らせ（日曜日の帯・新しく始めたときのカード）は、確かめるテスト以外では出ないよう、済んだ記録を入れておく
+  backupNotices: [false, { option: true }],
+  context: async ({ context, backupNotices }, use) => {
+    if (!backupNotices) await context.addInitScript(() => { try { localStorage.getItem('techo-v1:backup-notice') ?? localStorage.setItem('techo-v1:backup-notice', JSON.stringify({ started: true, exportedAt: 4102444800000 })); } catch { /* about:blank など */ } });
+    await context.route(WEATHER_API, route => fulfillForecast(route, forecast([])));
+    await use(context);
+  },
   page: async ({ page }, use) => { await page.route(WEATHER_API, route => fulfillForecast(route, forecast([]))); await use(page); },
 });
 

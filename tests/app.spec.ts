@@ -4025,3 +4025,241 @@ test.describe('残高確認', () => {
     expect(await fits('.screen')).toEqual(good);
   });
 });
+
+/* ---------- バックアップのお知らせ（2026-12-20） ---------- */
+test.describe('バックアップのお知らせ', () => {
+  test.use({ backupNotices: true });
+  const at = (date: string, time = '10:00:00') => new Date(`${date}T${time}+09:00`);
+  const SUN = '2026-12-20';
+  const banner = (page: Page) => page.getByRole('region', { name: 'バックアップのお知らせ' });
+  const restore = (page: Page) => page.getByRole('dialog', { name: 'バックアップから戻しますか？' });
+  const record = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem('techo-v1:backup-notice') ?? '{}'));
+  /** 入力したものがある状態（メモが1つ）で、その日時に開く。 */
+  async function start(page: Page, date: string, notice?: object) {
+    await page.clock.setFixedTime(at(date));
+    await open(page);
+    await restore(page).getByRole('button', { name: '新しく始める' }).click();
+    await menuItem(page, '新規メモを作成');
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => (await savedData(page))?.tabs.some((t: { type: string }) => t.type === 'memo')).toBe(true);
+    if (notice) await page.evaluate(n => localStorage.setItem('techo-v1:backup-notice', JSON.stringify(n)), notice);
+    await page.reload();
+    await expect(activeTab(page)).toBeVisible();
+  }
+  const comeBack = (page: Page) => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  /** 共有の画面の代わり。mode に従って、終わる・やめる・断る。 */
+  const fakeShare = (page: Page, mode: 'ok' | 'AbortError' | 'NotAllowedError' | 'none') => page.addInitScript(mode => {
+    (window as any).shared = [];
+    Object.defineProperty(navigator, 'canShare', { configurable: true, value: mode === 'none' ? undefined : () => true });
+    Object.defineProperty(navigator, 'share', { configurable: true, value: mode === 'none' ? undefined : async (d: ShareData) => {
+      const file = d.files![0];
+      (window as any).shared.push({ name: file.name, type: file.type, text: await file.text(), active: navigator.userActivation.isActive });
+      if (mode !== 'ok') throw new DOMException('x', mode);
+    } });
+  }, mode);
+  const now = (page: Page) => banner(page).getByRole('button', { name: '今すぐ書き出す' });
+
+  test('日曜日に、その週に書き出していないときだけ出る。「あとで」で閉じ、開き直す・戻ってくるとまた出る', async ({ page }) => {
+    await start(page, SUN);
+    await expect(banner(page)).toBeVisible();
+    await expect(banner(page).locator('strong')).toHaveText('今週のバックアップがまだです');
+    await expect(banner(page).locator('p')).toHaveText('スマホが壊れたときのために、データを書き出して Googleドライブなどに保存しておきましょう。');
+    await expect(banner(page).getByRole('button')).toHaveText(['あとで', '今すぐ書き出す']);
+    await banner(page).getByRole('button', { name: 'あとで' }).tap();
+    await expect(banner(page)).toHaveCount(0);
+    await comeBack(page);
+    await expect(banner(page)).toBeVisible();
+    await banner(page).getByRole('button', { name: 'あとで' }).tap();
+    await page.reload();
+    await expect(banner(page)).toBeVisible();
+    expect(await record(page)).toEqual({ started: true });
+    // 日曜日でなくなったら消え、月曜〜土曜は出ない
+    await page.clock.setFixedTime(at('2026-12-21', '00:00:10'));
+    await comeBack(page);
+    await expect(banner(page)).toHaveCount(0);
+    for (const day of ['2026-12-21', '2026-12-26']) {
+      await page.clock.setFixedTime(at(day));
+      await page.reload();
+      await expect(activeTab(page)).toBeVisible();
+      await expect(banner(page)).toHaveCount(0);
+    }
+    // その週の月曜0:00より前の書き出しなら出て、月曜0:00からなら出ない
+    await page.clock.setFixedTime(at(SUN));
+    for (const [exportedAt, count] of [[at('2026-12-13', '23:59:59'), 1], [at('2026-12-14', '00:00:00'), 0]] as const) {
+      await page.evaluate(n => localStorage.setItem('techo-v1:backup-notice', JSON.stringify(n)), { started: true, exportedAt: exportedAt.getTime() });
+      await page.reload();
+      await expect(activeTab(page)).toBeVisible();
+      await expect(banner(page)).toHaveCount(count);
+    }
+  });
+
+  test('「今すぐ書き出す」で共有の画面に渡し、終わると記録してお知らせが消える。渡したファイルから戻せる。次の日曜日にはまた出る', async ({ page }) => {
+    await fakeShare(page, 'ok');
+    await start(page, SUN);
+    await now(page).tap();
+    await expect(banner(page)).toHaveCount(0);
+    await expect(page.locator('.toast')).toHaveText('書き出しました');
+    const [file] = await page.evaluate(() => (window as any).shared);
+    expect(file).toMatchObject({ name: 'techo-backup-20261220-1000.txt', type: 'text/plain', active: true });
+    const backup = JSON.parse(file.text);
+    expect(Object.keys(backup).sort()).toEqual(['balance', 'data', 'exportedAt', 'format', 'schemaVersion']);
+    expect(backup.data).toEqual(await savedData(page));           // 書き出した記録は含まれない
+    expect(await record(page)).toEqual({ started: true, exportedAt: at(SUN).getTime() });
+    await comeBack(page);
+    await page.reload();
+    await expect(activeTab(page)).toBeVisible();
+    await expect(banner(page)).toHaveCount(0);
+    await page.getByLabel('バックアップのファイル').setInputFiles({ name: file.name, mimeType: file.type, buffer: Buffer.from(file.text) });
+    await page.locator('dialog[open]').getByRole('button', { name: '置き換える' }).click();
+    await expect(page.locator('.toast')).toHaveText('インポートしました');
+    expect(await record(page)).toEqual({ started: true, exportedAt: at(SUN).getTime() });
+    await page.clock.setFixedTime(at('2026-12-27'));
+    await comeBack(page);
+    await expect(banner(page)).toBeVisible();
+  });
+
+  test('共有をやめると、書き出していない扱いでお知らせが残る', async ({ page }) => {
+    await fakeShare(page, 'AbortError');
+    await start(page, SUN);
+    await now(page).tap();
+    await expect.poll(() => page.evaluate(() => (window as any).shared.length)).toBe(1);
+    await page.waitForTimeout(200);
+    await expect(banner(page)).toBeVisible();
+    await expect(page.locator('.toast')).toHaveCount(0);
+    expect(await record(page)).toEqual({ started: true });
+  });
+
+  for (const mode of ['none', 'NotAllowedError'] as const) test(`共有が使えないときはダウンロードになる（${mode}）`, async ({ page }) => {
+    await fakeShare(page, mode);
+    await start(page, SUN);
+    const [download] = await Promise.all([page.waitForEvent('download'), now(page).tap()]);
+    expect(download.suggestedFilename()).toBe('techo-backup-20261220-1000.json');
+    await expect(banner(page)).toHaveCount(0);
+    await expect(page.locator('.toast')).toHaveText('書き出しました');
+    expect((await record(page)).exportedAt).toBe(at(SUN).getTime());
+  });
+
+  test('メニューからエクスポートしても、その週は書き出し済みになる', async ({ page }) => {
+    await start(page, '2026-12-16');
+    await menuItem(page, 'バックアップ');
+    await Promise.all([page.waitForEvent('download'), page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'エクスポート' }).click()]);
+    expect((await record(page)).exportedAt).toBe(at('2026-12-16').getTime());
+    await page.clock.setFixedTime(at(SUN));
+    await page.reload();
+    await expect(activeTab(page)).toBeVisible();
+    await expect(banner(page)).toHaveCount(0);
+  });
+
+  test('データが空のときにカードが出る。ファイルの選択や確認をやめるとカードに戻り、読めないファイルは理由を出し、読み込むと二度と出ない', async ({ page }) => {
+    await page.clock.setFixedTime(at('2026-12-16'));
+    await open(page);
+    await expect(restore(page)).toContainText('前のスマホで書き出したバックアップのファイルがあれば、選ぶだけで元に戻せます。');
+    await expect(restore(page).locator('.confirm-actions button')).toHaveText(['新しく始める', 'ファイルを選ぶ']);
+    const empty = await savedData(page) ?? null;
+    const choose = async (name: string, text: string) => {
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), restore(page).getByRole('button', { name: 'ファイルを選ぶ' }).tap()]);
+      await expect(restore(page)).toBeVisible();                   // 選ぶまで（やめたときも）カードは出たまま
+      await chooser.setFiles({ name, mimeType: 'application/json', buffer: Buffer.from(text) });
+    };
+    await choose('x.json', '{');
+    const info = page.getByRole('dialog', { name: 'インポートできません' });
+    await expect(info).toContainText('今のデータは変更していません。');
+    await info.getByRole('button', { name: 'OK' }).click();
+    await expect(restore(page)).toBeVisible();
+    const data = { version: 1, tabs: [{ id: 'M', type: 'memo', title: '買い物', text: '牛乳' }], activeId: 'M', trash: [] };
+    const backup = JSON.stringify({ format: 'techo-backup', schemaVersion: 1, exportedAt: '', data });
+    await choose('b.json', backup);
+    const confirm = page.getByRole('dialog', { name: 'データを置き換えますか？' });
+    await confirm.getByRole('button', { name: 'キャンセル' }).click();
+    await expect(confirm).toHaveCount(0);
+    await expect(restore(page)).toBeVisible();
+    expect((await savedData(page))?.tabs.length ?? null).toEqual(empty?.tabs.length ?? null);
+    expect(await record(page)).toEqual({});
+    await choose('b.json', backup);
+    await confirm.getByRole('button', { name: '置き換える' }).click();
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    await expect(activeTab(page)).toHaveText('買い物');
+    expect(await record(page)).toEqual({ started: true });
+    // 開いていた画面の数と履歴がずれていない（戻る操作でアプリの外へ出ない）
+    await page.goBack();
+    await expect(activeTab(page)).toHaveText('買い物');
+    await page.reload();
+    await expect(activeTab(page)).toHaveText('買い物');
+    await expect(restore(page)).toHaveCount(0);
+  });
+
+  test('「新しく始める」を選ぶと、データが空のままでも二度と出ない。選ばずに閉じたら次に開いたときにまた出る。データがあれば出ない', async ({ page, context }) => {
+    await page.clock.setFixedTime(at('2026-12-16'));
+    await open(page);
+    await expect(restore(page)).toBeVisible();
+    await page.goBack();
+    await expect(restore(page)).toHaveCount(0);
+    // 予定のタイトルだけでも、入力したものがあれば出ない
+    await page.getByRole('button', { name: /^2026-12-16 今日/ }).click();
+    await page.getByLabel('日付タイトル').fill('出張');
+    await expect.poll(async () => (await savedData(page))?.days['2026-12-16']?.title).toBe('出張');
+    await page.reload();
+    await expect(activeTab(page)).toBeVisible();
+    await page.waitForTimeout(300);
+    await expect(restore(page)).toHaveCount(0);
+    expect(await record(page)).toEqual({});
+    // 空に戻すとまた出る。「新しく始める」で出なくなる
+    await page.getByRole('tab', { name: '今日の予定' }).click();
+    await page.getByLabel('日付タイトル').fill('');
+    await expect.poll(async () => (await savedData(page)).days['2026-12-16']?.title ?? '').toBe('');
+    await page.reload();
+    await restore(page).getByRole('button', { name: '新しく始める' }).tap();
+    await expect(restore(page)).toHaveCount(0);
+    await page.reload();
+    await expect(activeTab(page)).toBeVisible();
+    await page.waitForTimeout(300);
+    await expect(restore(page)).toHaveCount(0);
+    expect(context.pages()).toHaveLength(1);
+  });
+
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：お知らせとカードが崩れない。スクロールしても見え、予定一覧・全画面の画面の高さが合う`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    page.on('pageerror', e => errors.push(String(e)));
+    await page.setViewportSize({ width, height: 760 });
+    await page.clock.setFixedTime(at('2026-12-16'));
+    await open(page);
+    const problems = (root: string) => page.locator(root).evaluate(el => {
+      const r = el.getBoundingClientRect(), bad: string[] = [];
+      if (document.documentElement.scrollWidth > innerWidth) bad.push('横スクロール');
+      if (r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight) bad.push('画面の外');
+      for (const e of el.querySelectorAll('*')) { const b = e.getBoundingClientRect(); if (b.left < r.left - 0.5 || b.right > r.right + 0.5) bad.push(`はみ出し ${e.tagName}`); }
+      const [x, y] = [...el.querySelectorAll<HTMLElement>('.confirm-actions button, .backup-actions button')].map(e => ({ h: e.offsetHeight, w: e.scrollWidth - e.clientWidth, box: e.getBoundingClientRect() }));
+      if (x.h < 44 || y.h < 44 || x.h > 60 || y.h > 60 || x.w > 0 || y.w > 0) bad.push(`ボタンの大きさ ${JSON.stringify([x, y])}`);
+      if (y.box.left < x.box.right || y.box.top !== x.box.top) bad.push('ボタンの並び');
+      return bad;
+    });
+    expect(await problems('dialog[open]')).toEqual([]);
+    await start(page, SUN);
+    expect(await problems('.backup-notice')).toEqual([]);
+    // 予定一覧：一覧の下端が画面の下端に合う（帯を閉じた後も）
+    await page.getByRole('tab', { name: '予定一覧' }).click();
+    const gap = () => page.locator('.page .date-scroll').evaluate(el => Math.round(innerHeight - el.getBoundingClientRect().bottom));
+    await expect.poll(gap).toBe(0);
+    await banner(page).getByRole('button', { name: 'あとで' }).tap();
+    await expect.poll(gap).toBe(0);
+    await comeBack(page);
+    await expect(banner(page)).toBeVisible();
+    await expect.poll(gap).toBe(0);
+    // 全画面の画面：帯のすぐ下から始まり、帯を閉じたらタブ列のすぐ下になる
+    await menuItem(page, '予定タイトル一覧');
+    const join = () => page.evaluate(() => Math.round(document.querySelector('.screen')!.getBoundingClientRect().top - document.querySelector('.tabbar-wrap')!.getBoundingClientRect().bottom));
+    await expect.poll(join).toBe(0);
+    await banner(page).getByRole('button', { name: 'あとで' }).tap();
+    await expect.poll(join).toBe(0);
+    await page.goBack();
+    await comeBack(page);
+    // 長い画面を下へスクロールしても見える
+    await page.getByRole('tab', { name: 'メモ' }).click();
+    await page.locator('.page textarea').fill('あ\n'.repeat(80));
+    await page.evaluate(() => window.scrollTo(0, 1000));
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(100);
+    expect(await problems('.backup-notice')).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+});
