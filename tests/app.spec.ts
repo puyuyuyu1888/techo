@@ -755,13 +755,24 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     await sheet(page).getByRole('button', { name: '更新履歴' }).click();
     const history = page.getByRole('dialog', { name: '更新履歴' });
     // 統合前の2つのアプリの履歴（古い順）と、最後に統合の記録。開いたときは一番下（最新）が見える
-    await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15', '2026.12.16', '2026.12.19', '2026.12.20']);
-    await expect(history.locator('.changelog-day li')).toHaveCount(83);
+    await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15', '2026.12.16', '2026.12.18', '2026.12.19', '2026.12.20']);
+    const days = await history.locator('.changelog-day h2').allInnerTexts();
+    expect(days).toEqual([...days].sort());
+    const entriesOn = (date: string) => history.locator('.changelog-day').filter({ has: page.getByRole('heading', { name: date, exact: true }) }).locator('li');
+    await expect(entriesOn('2026.12.13').last()).toHaveText('予定アプリのバックアップを読み込んで、予定を手帳に移せるようにしました（移行用の一時的な機能）');
+    await expect(entriesOn('2026.12.18')).toHaveText(['移行が終わったため、予定アプリのバックアップを読み込む機能をなくしました']);
+    await expect(entriesOn('2026.12.20')).toHaveText([
+      '今日の日付の画面に、次の予定までの残り時間を表示するようにしました',
+      'ほかの日から今日の画面に戻ったとき、今の時刻を示す「▶」が古い位置のままになることがある不具合を直しました',
+      '別のアプリ「残高確認」を統合し、口座の残高が今後の引き落とし予定に足りているかを確認できる「残高確認」タブを追加しました',
+      '日曜日に、その週のバックアップがまだのときはお知らせを出し、すぐに書き出せるようにしました',
+      '新しく始めたときに、バックアップのファイルから元に戻せるようにしました',
+    ]);
+    await expect(history.locator('.changelog-day li')).toHaveCount(89);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
     await expect(history.locator('.changelog-day li').nth(54)).toHaveText('通信を減らすため、アプリを開いたときの更新の確認をやめ、更新は「最新版に更新」を押したときだけにしました');
-    await expect(history.locator('.changelog-day li').last()).toHaveText('今日の日付の画面に、次の予定までの残り時間を表示するようにしました');
     await expect(history.locator('.changelog-day li').last()).toBeInViewport();
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
     await expect(sheet(page).getByRole('button')).toHaveText(['最新版に更新']); // 更新履歴を開いている間は「更新履歴」も出さない
