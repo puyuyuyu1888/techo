@@ -14,7 +14,7 @@ import {
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup, emptyBalance,
   accountsTotal, balanceClosing, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, balanceRuleDate, clearBalancePast, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule,
-  validateBalance, backupDue, isUntouched, shiftMonth, type Balance, type BalanceRule,
+  validateBalance, countdownText, dropPastCountdown, setCountdown, backupDue, isUntouched, shiftMonth, type Balance, type BalanceRule,
   cashMonth, cashOpening, cashPastInfo, cashPastMonths, clearCashPast, formatYen, parseYen, removeCashRecord, saveCashRecord, setCashStart, cashBalance, toggleCashCheck, type CashRecord,
   chosenStartTab, inTodaySchedule, minutesToNext, openStartTab, setStartTab, startTabChoices, TODAY_LEAD_MIN,
 } from './model';
@@ -819,5 +819,28 @@ describe('バックアップのお知らせ', () => {
       [d, saveBalanceAccount(b, { id: 'a', name: 'A', start: 0 })], [d, { ...b, carry: { amount: 1, month: '2026-12' } }],
     ];
     expect(some.map(([x, y]) => isUntouched(x, y))).toEqual(some.map(() => false));
+  });
+});
+
+describe('カウントダウン', () => {
+  const T = '2026-12-25';
+  const text = (date: string, name = '', today = T) => { const { before, days, after } = countdownText({ date, name }, today); return `${before}${days ?? ''}${after}`; };
+  it('文章：名前あり・なし、当日、年が違うとき、うるう年をまたぐとき', () => {
+    expect([text('2026-12-31', '旅行'), text('2026-12-31'), text(T, '旅行'), text(T)]).toEqual(['旅行まで あと6日（12月31日）', '12月31日まで あと6日', '旅行は今日です（12月25日）', '12月25日は今日です']);
+    expect([text('2027-01-06', '試験'), text('2027-01-06')]).toEqual(['試験まで あと12日（2027年1月6日）', '2027年1月6日まで あと12日']);
+    expect(text('2028-03-01', '', '2028-02-28')).toBe('3月1日まで あと2日');
+  });
+  it('設定・取り消し・過ぎたときの削除。今日より前は設定できない。設定のない古いデータはそのまま読める', () => {
+    const d = initialData(), on = setCountdown(d, { date: T, name: ' 旅行 ' }, T);
+    expect(on.countdown).toEqual({ date: T, name: '旅行' });
+    expect(() => setCountdown(d, { date: '2026-12-24', name: '' }, T)).toThrow('今日以降');
+    expect(setCountdown(on, null, T)).toEqual(d);
+    expect(dropPastCountdown(on, T)).toBe(on);
+    expect(dropPastCountdown(on, '2026-12-26')).toEqual(d);
+    expect(dropPastCountdown(d, T)).toBe(d);
+    expect(parseBackup(serializeBackup(on)).data).toEqual(on);
+    expect(validateData(JSON.parse(JSON.stringify(d)))).not.toHaveProperty('countdown');
+    for (const bad of [null, { date: 'x', name: '' }, { date: T }]) expect(() => validateData({ ...d, countdown: bad })).toThrow();
+    expect(isUntouched(on, emptyBalance())).toBe(false);
   });
 });

@@ -14,7 +14,7 @@ import {
   removePreset, removeTitle, renamePreset, savePreset, setPresetEntries, upsertEntry, type Preset,
   backupFilename, parseBackup, serializeBackup,
   cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, toggleCashCheck,
-  accountsTotal, BALANCE_YEARS, balanceClosing, balanceDateRange, balanceFromRange, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, clearBalancePast, backupDue, emptyBalance, isUntouched, isMonthKey,
+  accountsTotal, BALANCE_YEARS, balanceClosing, balanceDateRange, balanceFromRange, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, clearBalancePast, countdownText, dropPastCountdown, setCountdown, type Countdown, backupDue, emptyBalance, isUntouched, isMonthKey,
   removeBalanceAccount, removeBalanceRecord, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule, type Balance, type BalanceAccount, type BalanceRecord, type BalanceRule,
   minutesToNext, chosenStartTab, openStartTab, setStartTab, startTabChoices, type Cash, type CashKind, type CashMonth, type CashRecord,
 } from './model';
@@ -64,6 +64,7 @@ const ICON = {
   backup: 'M9 3L5 6.99h3V14h2V6.99h3L9 3zm7 14.01V10h-2v7.01h-3L15 21l4-3.99h-3z',
   download: 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z',
   upload: 'M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z',
+  star: 'M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z',
   timer: 'M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61l1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42C16.07 4.74 14.12 4 12 4c-4.97 0-9 4.03-9 9s4.02 9 9 9 9-4.03 9-9c0-2.12-.74-4.07-1.97-5.61zM12 20c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z',
   history: 'M13 3c-4.97 0-9 4.03-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42C8.27 19.99 10.51 21 13 21c4.97 0 9-4.03 9-9s-4.03-9-9-9zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z',
 } as const;
@@ -829,19 +830,22 @@ function CalendarView({ data, today, month, preview, onMonth, onOpen }: {
     if (slide.current) { void el.offsetWidth; el.classList.add(`slide-${slide.current}`); slide.current = ''; }
   }, [month.y, month.m]);
   const thisMonth = monthOf(today), isThisMonth = month.y === thisMonth.y && month.m === thisMonth.m;
-  return <section className="sch calendar" aria-label="月間カレンダー"
-    onPointerDown={preview ? undefined : e => {
+  const countdown = data.countdown && data.countdown.date >= today ? data.countdown : null;
+  const swipe = {
+    onPointerDown: preview ? undefined : (e: ReactPointerEvent) => {
       // 画面の左右の端から始めた操作は扱わない（Android の戻る操作と区別）
       start.current = !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0) || e.clientX < EDGE || e.clientX > window.innerWidth - EDGE ? null : { pid: e.pointerId, x: e.clientX, y: e.clientY };
-    }}
-    onPointerUp={preview ? undefined : e => {
+    },
+    onPointerUp: preview ? undefined : (e: ReactPointerEvent) => {
       const s = start.current;
       start.current = null;
       if (!s || s.pid !== e.pointerId) return;
       const dx = e.clientX - s.x, dy = e.clientY - s.y;
       if (Math.abs(dy) >= MONTH_SWIPE && Math.abs(dy) >= 1.5 * Math.abs(dx)) { suppressNextClick = true; shift(dy < 0 ? 1 : -1); } // スワイプでは日付を開かない
-    }}
-    onPointerCancel={() => { start.current = null; }}>
+    },
+    onPointerCancel: () => { start.current = null; },
+  };
+  return <><section className={`sch calendar${countdown ? ' has-countdown' : ''}`} aria-label="月間カレンダー" {...swipe}>
     <div className="month-navigation">
       <div><span className="year-label">{month.y}</span><h2>{month.m}<span>月</span></h2></div>
       <div className="month-controls">{!isThisMonth && <button type="button" className="today-button" tabIndex={preview ? -1 : undefined}
@@ -849,13 +853,43 @@ function CalendarView({ data, today, month, preview, onMonth, onOpen }: {
     </div>
     <div className="weekday-grid">{WEEK_HEAD.map((w, i) => <span key={w} className={`weekday-${i}`}>{w}</span>)}</div>
     <div className="calendar-clip"><div ref={grid} className="calendar-grid">{calendarDays(month.y, month.m).map(k => {
-      const has = hasSchedule(data, k), outside = parseKey(k).m !== month.m;
+      const has = hasSchedule(data, k), outside = parseKey(k).m !== month.m, star = !outside && countdown?.date === k;
       return <button key={k} type="button" className={`calendar-day ${weekdayClass(k)}${outside ? ' outside-month' : ''}${k === today ? ' is-today' : ''}`}
-        aria-label={`${k}${k === today ? ' 今日' : ''}${has ? ' 予定あり' : ''}`} tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : () => onOpen(k)}>
+        aria-label={`${k}${k === today ? ' 今日' : ''}${has ? ' 予定あり' : ''}${star ? ' カウントダウンの日' : ''}`} tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : () => onOpen(k)}>
+        {star && <span className="countdown-star"><Icon name="star" size={12} /></span>}
         <span className="day-number">{parseKey(k).d}</span><span className={`event-dot${has ? ' visible' : ''}`} aria-hidden="true" />
       </button>;
     })}</div></div>
-  </section>;
+  </section>
+  {countdown && <>
+    <CountdownCard countdown={countdown} today={today} />
+    <div className="calendar-rest" {...swipe} />
+  </>}</>;
+}
+/** 指定した日までの日数のカード。この上の上下スワイプでは月を切り替えない（カレンダーの外に置く）。 */
+function CountdownCard({ countdown, today }: { countdown: Countdown; today: string }) {
+  const { before, days, after } = countdownText(countdown, today);
+  return <section className="card countdown" aria-label="カウントダウン">{before}{days !== null && <strong>{days}</strong>}{after}</section>;
+}
+/** カウントダウンの日付と名前の入力カード（⋮ メニューの「カウントダウンの日付」）。 */
+function CountdownEditor({ countdown, today, onSave, onCancel }: { countdown: Countdown | undefined; today: string; onSave: (value: Countdown | null) => Promise<void>; onCancel: () => void }) {
+  const [date, setDate] = useState(countdown?.date ?? today), [name, setName] = useState(countdown?.name ?? ''), { error, saving, run } = useSubmit();
+  const ok = /^\d{4}-\d{2}-\d{2}$/.test(date) && date >= today;
+  return <Modal className="time-modal" title="カウントダウンの日付" busy={saving} onClose={onCancel}>
+    <form className="entry-editor cash-editor" aria-label="カウントダウンの設定" noValidate onSubmit={e => { e.preventDefault(); if (ok) void run(() => onSave({ date, name })); }}>
+      <fieldset disabled={saving}>
+        <label className="cash-field"><span>日付</span><input aria-label="日付" type="date" min={today} required value={date} onChange={e => setDate(e.target.value)} /></label>
+        <label className="cash-field"><span>名前</span><input aria-label="名前" placeholder="例：旅行（なくてもよい）" value={name} onChange={e => setName(e.target.value)} /></label>
+        {!ok && <p className="field-error">今日以降の日付を選んでください。</p>}
+        <div className="editor-control-row">
+          <button className="primary" type="submit" disabled={!ok}>決定</button>
+          <button className="secondary" type="button" onClick={onCancel}>キャンセル</button>
+        </div>
+        {error && <p className="field-error" role="alert">{error}</p>}
+        {countdown && <button className="danger text-button" type="button" onClick={() => void run(() => onSave(null))}>取り消す</button>}
+      </fieldset>
+    </form>
+  </Modal>;
 }
 
 /** 予定一覧：今日を初期位置に、前後の日付を縦にスクロール（表示範囲は前後90日で、スクロールに合わせて入れ替える）。 */
@@ -1660,6 +1694,10 @@ const CHANGELOG: readonly ChangelogDay[] = [
     '日曜日に、その週のバックアップがまだのときはお知らせを出し、すぐに書き出せるようにしました',
     '新しく始めたときに、バックアップのファイルから元に戻せるようにしました',
   ] },
+  { date: '2026.12.25', items: [
+    'カレンダーに、指定した日まであと何日かを表示するカウントダウンを付けました',
+    'カウントダウンに指定した日には、カレンダーに星のマークが付きます',
+  ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
   const body = useRef<HTMLDivElement>(null);
@@ -2311,6 +2349,7 @@ export default function App() {
   const [balance, setBalance] = useState<Balance>(emptyBalance), balanceRef = useRef(balance);
   const [balanceScreen, setBalanceScreen] = useState<'past' | 'accounts' | 'rules' | null>(null), [balanceCard, setBalanceCard] = useState<BalanceCardState | null>(null);
   const showBalance = (next: Balance) => { balanceRef.current = next; setBalance(next); };
+  const [countdownOpen, setCountdownOpen] = useState(false); // カウントダウンの日付の入力カード
   const [cashEditor, setCashEditor] = useState<CashEditorState | null>(null), [cashStartOpen, setCashStartOpen] = useState(false);
   const [cashPastOpen, setCashPastOpen] = useState(false), [cashClearing, setCashClearing] = useState(false), [cashScroll, setCashScroll] = useState(0);
   const pageRef = useRef<HTMLDivElement>(null), tabbarRef = useRef<HTMLDivElement>(null);
@@ -2504,6 +2543,7 @@ export default function App() {
   const showBackupAsk = !!data && backupAsk && dowOfKey(today) === 0; // 日付が変わって日曜日でなくなったら消す
   // 帯が出る・消えると画面の高さが変わるので、高さを測っている部品（予定一覧・全画面の画面）に測り直してもらう
   useLayoutEffect(() => { window.dispatchEvent(new Event('resize')); }, [showBackupAsk]);
+  useEffect(() => { if (loadedData) updateWith(d => dropPastCountdown(d, today)); }, [loadedData, today, updateWith]); // 指定した日を過ぎたら設定を消す
   const firstDay = useRef(true);
   useEffect(() => {
     if (firstDay.current) { firstDay.current = false; return; }
@@ -2848,7 +2888,7 @@ export default function App() {
   const replaceAll = async (next: { data: Data; balance: Balance }) => {
     blurActive();
     await saver.flush().catch(() => {});
-    const restored = purgeTrash(next.data);
+    const restored = dropPastCountdown(purgeTrash(next.data), todayKey());
     await persistData(db.current!, restored, next.balance);
     saver.accept(restored);
     showBalance(next.balance); setBalanceScreen(null); setBalanceCard(null);
@@ -2859,7 +2899,7 @@ export default function App() {
     setDailyEditor(false); setRecEditor(false); setRuleDetail(null); setChangelogOpen(false); setRemovedOpen(null); setPresetDialog(null); setClearing(null);
     setDayOpen({ calendar: null, agenda: null }); setCalMonth(monthOf(todayKey())); agendaPos.current = null;
     setTitleEdit(null); setDoneOpen(new Set()); setOpenParents(new Set()); setRecScroll(n => n + 1); setImageVersion(v => v + 1);
-    setCashEditor(null); setCashStartOpen(false); setCashPastOpen(false); setCashClearing(false); setPaste(null);
+    setCashEditor(null); setCashStartOpen(false); setCashPastOpen(false); setCashClearing(false); setPaste(null); setCountdownOpen(false);
     window.scrollTo(0, 0);
     setToast('インポートしました');
     setRestoreAsk(false); recordBackup({ started: true });
@@ -2880,6 +2920,7 @@ export default function App() {
         <MenuItem icon="label" label="予定タイトル一覧" onClick={() => openTitles('titles')} />
         <MenuItem icon="timer" label="経過時間タイトル一覧" onClick={() => openTitles('elapsedTitles')} />
         <MenuItem icon="preset" label="プリセット管理" onClick={openPresets} />
+        {activeTab.type === 'calendar' && !dayScreen && <MenuItem icon="star" label="カウントダウンの日付" onClick={() => { closeMenu(); setCountdownOpen(true); }} />}
         {dayScreen && <MenuItem icon="copy" label="AI確認用コピー" onClick={() => void copyForAi()} />}
         {dayScreen && <MenuItem icon="sweep" label="この日の予定を全削除" danger onClick={startClear} />}
       </>;
@@ -3036,6 +3077,8 @@ export default function App() {
       onSave={async start => { await commitNow(setCashStart(dataRef.current!, start)); setCashStartOpen(false); }} />}
     {data && cashClearing && <CashClearConfirm cash={data.cash} today={today} onCancel={() => setCashClearing(false)}
       onConfirm={async () => { await commitNow(clearCashPast(dataRef.current!, todayKey())); setCashClearing(false); }} />}
+    {data && countdownOpen && <CountdownEditor countdown={data.countdown} today={today} onCancel={() => setCountdownOpen(false)}
+      onSave={async value => { await commitNow(setCountdown(dataRef.current!, value, todayKey())); setCountdownOpen(false); }} />}
     {balanceScreen === 'past' && <BalancePast balance={balance} today={today} onOpen={setBalanceCard} onBack={() => setBalanceScreen(null)} />}
     {balanceScreen === 'accounts' && <BalanceAccounts balance={balance} onOpen={setBalanceCard} onBack={() => setBalanceScreen(null)} />}
     {balanceScreen === 'rules' && <BalanceRules balance={balance} today={today} onOpen={setBalanceCard} onBack={() => setBalanceScreen(null)} />}
