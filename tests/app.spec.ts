@@ -768,7 +768,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '日曜日に、その週のバックアップがまだのときはお知らせを出し、すぐに書き出せるようにしました',
       '新しく始めたときに、バックアップのファイルから元に戻せるようにしました',
     ]);
-    await expect(history.locator('.changelog-day li')).toHaveCount(92);
+    await expect(history.locator('.changelog-day li')).toHaveCount(93);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
@@ -4543,6 +4543,133 @@ test.describe('カウントダウン', () => {
     expect(await editor(page).evaluate(el => { const r = el.getBoundingClientRect(); return el.scrollWidth <= el.clientWidth && [...el.querySelectorAll('input, button')].every(e => { const b = e.getBoundingClientRect(); return b.left >= r.left && b.right <= r.right; }); })).toBe(true);
     await page.goBack();
     await set(page, '2026-12-31', '旅行');
+    expect(errors).toEqual([]);
+  });
+});
+
+/* ---------- 時刻がない日の「プリセットを読み込む」（2026-12-25） ---------- */
+test.describe('空の日のプリセットのボタン', () => {
+  const E = (id: string, time: string, freeTitle: string) => ({ id, time, nextDay: false, freeTitle, titleId: null, elapsedTitle: '', elapsedTitleId: null });
+  const PRESET = { id: 'p1', name: '平日', entries: [E('x', '08:00', '起床'), E('y', '09:00', '作業')] };
+  const loadButton = (page: Page) => page.locator('.page').getByRole('button', { name: 'プリセットを読み込む', exact: true });
+  const heading = (page: Page) => page.locator('.page .day-head h1');
+  const entries = (page: Page) => page.locator('.page .day-detail .entry-content');
+  const dialog = (page: Page) => page.getByRole('dialog', { name: 'プリセット読み込み' });
+  const next = (page: Page) => page.locator('.page').getByRole('button', { name: '翌日', exact: true });
+  async function seed(page: Page, change: (data: any) => void) {
+    await page.clock.setFixedTime(new Date('2026-12-14T10:00:00+09:00'));
+    await open(page);
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await expect.poll(() => savedActive(page)).toBe('daily');
+    const data = await savedData(page);
+    change(data);
+    await page.evaluate(async value => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('techo-v1', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+      await new Promise<void>((resolve, reject) => { const tx = db.transaction('app', 'readwrite'); tx.objectStore('app').put(value, 'data'); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); });
+      db.close();
+    }, data);
+    await page.reload();
+    await expect(page.getByRole('tablist')).toBeVisible();
+  }
+  const openDay = async (page: Page, date: string) => {
+    await page.getByRole('tab', { name: 'カレンダー' }).click();
+    await page.getByRole('button', { name: new RegExp(`^${date}`) }).click();
+    await expect(page.locator('.page .day-detail')).toBeVisible();
+  };
+
+  test('時刻がない今日・未来の日に出る。押して選ぶと、その日に時刻が入ってボタンが消える。過去の日・時刻がある日には出ない', async ({ page }) => {
+    await seed(page, data => { data.presets = [PRESET]; data.days['2026-12-14'] = { title: '出張', entries: [] }; data.days['2026-12-16'] = { title: '', entries: [E('a', '10:00', '会議')] }; });
+    await openDay(page, '2026-12-14');
+    await expect(loadButton(page)).toBeVisible();                 // 日付タイトルがあっても出る
+    const png = await page.evaluate(() => { const c = document.createElement('canvas'); c.width = 40; c.height = 30; c.getContext('2d')!.fillRect(0, 0, 40, 30); return c.toDataURL('image/png').split(',')[1]; });
+    await page.getByRole('button', { name: '時刻を追加' }).click();
+    const card = page.getByRole('dialog', { name: '新規時刻入力' });
+    await card.getByLabel('画像を選択').setInputFiles([{ name: 'a.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') }]);
+    await expect(page.locator('.page .day-image')).toHaveCount(1);
+    if (await card.count()) await page.goBack();
+    await expect(card).toHaveCount(0);
+    await expect(loadButton(page)).toBeVisible();                 // 画像があっても出る
+    // 見た目は「今日に戻る」と同じ枠・色・文字の大きさ
+    await swipe(page, -200);
+    await expect(heading(page)).toHaveText('12月15日');
+    await expect(loadButton(page)).toBeVisible();
+    const look = (sel: string) => page.locator(sel).evaluate(el => { const c = getComputedStyle(el); return [c.color, c.borderTopColor, c.borderTopWidth, c.fontSize]; });
+    const [button, back] = [await look('.page .empty-day button'), await look('.page .day-jump-today > span')];
+    expect(button).toEqual(back);
+    await loadButton(page).tap();
+    await expect(dialog(page)).toBeVisible();
+    await page.goBack();
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(loadButton(page)).toBeVisible();
+    await loadButton(page).tap();
+    await dialog(page).getByRole('button', { name: '平日を読み込む' }).tap();
+    await expect(dialog(page)).toHaveCount(0);                    // 「追加／上書き」は聞かない
+    await expect(entries(page)).toHaveText(['08:00起床', '09:00作業']);
+    await expect(loadButton(page)).toHaveCount(0);
+    await expect.poll(async () => (await savedData(page)).days['2026-12-15']?.entries.length).toBe(2);
+    expect((await savedData(page)).days['2026-12-14'].entries).toHaveLength(0);
+    await swipe(page, -200);
+    await expect(heading(page)).toHaveText('12月16日');           // 時刻がある日
+    await expect(loadButton(page)).toHaveCount(0);
+    for (let i = 0; i < 3; i++) await swipe(page, 200);
+    await expect(heading(page)).toHaveText('12月13日');           // 過去の日
+    await expect(loadButton(page)).toHaveCount(0);
+  });
+
+  test('プリセットが1つもなければ出ない。時刻を入れると消え、全部消すとまた出る', async ({ page }) => {
+    await seed(page, () => {});
+    await openDay(page, '2026-12-14');
+    await expect(page.locator('.page .schedule-area')).toHaveCount(1);
+    await expect(loadButton(page)).toHaveCount(0);
+    await seed(page, data => { data.presets = [PRESET]; });
+    await openDay(page, '2026-12-14');
+    await expect(loadButton(page)).toBeVisible();
+    await page.getByRole('button', { name: '時刻を追加' }).click();
+    const card = page.getByRole('dialog', { name: '新規時刻入力' });
+    await card.getByLabel('時刻', { exact: true }).fill('12:00');
+    await card.getByLabel('自由入力タイトル').fill('昼');
+    await card.getByRole('button', { name: '決定' }).click();
+    await expect(entries(page)).toHaveCount(1);
+    await expect(loadButton(page)).toHaveCount(0);
+    await menuItem(page, 'この日の予定を全削除');
+    await page.getByRole('dialog', { name: '予定を全削除' }).getByRole('button', { name: '削除' }).click();
+    await expect(loadButton(page)).toBeVisible();
+    // プリセット編集画面には出ない
+    await menuItem(page, 'プリセット管理');
+    await page.getByRole('dialog', { name: 'プリセット管理' }).getByRole('button', { name: 'プリセットの編集' }).click();
+    await page.getByRole('button', { name: '平日を編集' }).click();
+    await expect(page.locator('.preset-detail')).toBeVisible();
+    await expect(page.locator('.preset-detail').getByRole('button', { name: 'プリセットを読み込む' })).toHaveCount(0);
+  });
+
+  test('「今日の予定」タブの「翌日 ›」で表示した空の日にも出て、その日に入る', async ({ page }) => {
+    await seed(page, data => { data.presets = [PRESET]; data.days['2026-12-14'] = { title: '', entries: [E('a', '09:00', '会議')] }; });
+    await page.getByRole('tab', { name: '今日の予定' }).click();
+    await expect(heading(page)).toHaveText('12月14日');
+    await expect(loadButton(page)).toHaveCount(0);
+    await next(page).click();
+    await expect(heading(page)).toHaveText('12月15日');
+    await loadButton(page).tap();
+    await dialog(page).getByRole('button', { name: '平日を読み込む' }).tap();
+    await expect(entries(page)).toHaveText(['08:00起床', '09:00作業']);
+    await expect.poll(async () => (await savedData(page)).days['2026-12-15']?.entries.length).toBe(2);
+    expect((await savedData(page)).days['2026-12-14'].entries).toHaveLength(1);
+  });
+
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：ボタンは日付タイトルの下の中央にあり、崩れない`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    page.on('pageerror', e => errors.push(String(e)));
+    await page.setViewportSize({ width, height: 760 });
+    await seed(page, data => { data.presets = [PRESET]; });
+    await openDay(page, '2026-12-14');
+    await page.waitForFunction(() => document.getAnimations().length === 0);
+    const box = (await loadButton(page).boundingBox())!, meta = (await page.locator('.page .day-meta').boundingBox())!;
+    expect(Math.abs(box.x + box.width / 2 - width / 2)).toBeLessThanOrEqual(1);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.y).toBeGreaterThanOrEqual(meta.y + meta.height);
+    expect(await loadButton(page).evaluate(el => el.scrollWidth <= el.clientWidth && el.getClientRects().length === 1)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     expect(errors).toEqual([]);
   });
 });

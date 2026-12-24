@@ -996,10 +996,10 @@ function Timeline({ entries, titles, elapsedTitles, active, preview, onEdit, onE
  * 「今日の予定」タブ（from が 'today'）では、← を出さず、左右スワイプはタブの移動（この画面では受け取らない）にする。
  * ヘッダーの右端：今日以外の日を表示しているときは「今日」、「今日の予定」タブでは「翌日 ›」も出す。
  */
-function DayView({ data, date, today, from, preview, db, imageVersion, weather, update, flush, onBack, onMove, onToday, onAddTime, onEditTime, onEditElapsed, onImageCount }: {
+function DayView({ data, date, today, from, preview, db, imageVersion, weather, update, flush, onBack, onMove, onToday, onAddTime, onLoadPreset, onEditTime, onEditElapsed, onImageCount }: {
   data: Data; date: string; today: string; from: SchedTab | 'today'; preview: boolean; db: AppDatabase | null; imageVersion: number; weather: Weather | null;
   update: (fn: (d: Data) => Data, immediate?: boolean) => void; flush: () => void;
-  onBack: () => void; onMove: (delta: number) => void; onToday: () => void; onAddTime: () => void; onEditTime: (id: string) => void; onEditElapsed: (id: string) => void; onImageCount?: (n: number) => void;
+  onBack: () => void; onMove: (delta: number) => void; onToday: () => void; onAddTime: () => void; onLoadPreset: () => void; onEditTime: (id: string) => void; onEditElapsed: (id: string) => void; onImageCount?: (n: number) => void;
 }) {
   const daySwipe = !preview && from !== 'today';
   const ref = useRef<HTMLElement>(null), slide = useRef<'' | 'next' | 'prev'>('');
@@ -1065,6 +1065,8 @@ function DayView({ data, date, today, from, preview, db, imageVersion, weather, 
       <button type="button" className="icon-button add-time" aria-label="時刻を追加" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : onAddTime}>＋</button>
     </div>
     <div className="schedule-area">
+      {/* 時刻が1件もない今日・未来の日で、プリセットがあるときだけ */}
+      {!day.entries.length && date >= today && data.presets.length > 0 && <div className="empty-day"><button type="button" className="today-button" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : onLoadPreset}>プリセットを読み込む</button></div>}
       <Timeline key={date} entries={day.entries} titles={data.titles} elapsedTitles={data.elapsedTitles} active={active} preview={preview} onEdit={onEditTime} onEditElapsed={onEditElapsed} />
       {!preview && db && <DayImages key={`images:${date}`} db={db} date={date} version={imageVersion} onCount={date === today ? onImageCount : undefined} />}
     </div>
@@ -1698,6 +1700,7 @@ const CHANGELOG: readonly ChangelogDay[] = [
     'カレンダーに、指定した日まであと何日かを表示するカウントダウンを付けました',
     'カウントダウンに指定した日には、カレンダーに星のマークが付きます',
     '天気を、朝（6〜8時）と夜（18〜20時）の通勤時間帯の2つで表示するようにしました',
+    '予定のない日に、プリセットをすぐ読み込めるボタンを付けました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -2143,6 +2146,7 @@ type ViewContext = {
   /** 「今日の予定」タブの表示日を delta 日進める（0 なら今日に戻す）。 */
   moveTodayTab: (delta: number) => void;
   openEntry: (date: string, id: string | null) => void;
+  openPresetLoad: () => void;
   openElapsed: (date: string, id: string) => void;
   setTodayImages: (has: boolean) => void;
   weather: Weather | null;
@@ -2174,12 +2178,12 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
     // 今日の日別画面（カレンダー・予定一覧から開く日別画面と同じデータ）。「翌日 ›」で翌日以降も表示できる（隣のタブとして見せるときは今日）
     const day = preview ? ctx.today : ctx.todayTabDay;
     body = <DayView data={ctx.data} date={day} today={ctx.today} from="today" preview={preview} db={ctx.db} imageVersion={ctx.imageVersion} weather={ctx.weather} update={ctx.updateData} flush={ctx.flush}
-      onBack={() => {}} onMove={delta => ctx.moveTodayTab(delta)} onToday={() => ctx.moveTodayTab(0)} onAddTime={() => ctx.openEntry(day, null)} onEditTime={id => ctx.openEntry(day, id)} onEditElapsed={id => ctx.openElapsed(day, id)} onImageCount={n => ctx.setTodayImages(n > 0)} />;
+      onBack={() => {}} onMove={delta => ctx.moveTodayTab(delta)} onToday={() => ctx.moveTodayTab(0)} onAddTime={() => ctx.openEntry(day, null)} onLoadPreset={ctx.openPresetLoad} onEditTime={id => ctx.openEntry(day, id)} onEditElapsed={id => ctx.openElapsed(day, id)} onImageCount={n => ctx.setTodayImages(n > 0)} />;
   } else if (tab.type === 'calendar' || tab.type === 'agenda') {
     const from = tab.type, day = ctx.dayOpen[from];
     body = day
       ? <DayView data={ctx.data} date={day} today={ctx.today} from={from} preview={preview} db={ctx.db} imageVersion={ctx.imageVersion} weather={ctx.weather} update={ctx.updateData} flush={ctx.flush}
-        onBack={requestBack} onMove={delta => ctx.moveDay(from, delta)} onToday={() => ctx.openDay(from, ctx.today)} onAddTime={() => ctx.openEntry(day, null)} onEditTime={id => ctx.openEntry(day, id)} onEditElapsed={id => ctx.openElapsed(day, id)} onImageCount={n => ctx.setTodayImages(n > 0)} />
+        onBack={requestBack} onMove={delta => ctx.moveDay(from, delta)} onToday={() => ctx.openDay(from, ctx.today)} onAddTime={() => ctx.openEntry(day, null)} onLoadPreset={ctx.openPresetLoad} onEditTime={id => ctx.openEntry(day, id)} onEditElapsed={id => ctx.openElapsed(day, id)} onImageCount={n => ctx.setTodayImages(n > 0)} />
       : from === 'calendar'
         // 隣のタブとして見せるときは、切り替えたときと同じ今月を表示する
         ? <CalendarView data={ctx.data} today={ctx.today} month={preview ? monthOf(ctx.today) : ctx.calMonth} preview={preview} onMonth={ctx.setCalMonth} onOpen={k => ctx.openDay(from, k)} />
@@ -2760,6 +2764,7 @@ export default function App() {
       const entry = dataRef.current?.days[date]?.entries.find(e => e.id === id);
       if (entry) setElapsedEditor({ target: 'day', date, entry: { ...entry } });
     },
+    openPresetLoad: () => { flush(); setPresetDialog('load'); },
     openEntry: (date, id) => {
       flush();
       const entry = id ? dataRef.current?.days[date]?.entries.find(e => e.id === id) : { id: createId(), time: '', nextDay: false, freeTitle: '', titleId: null, elapsedTitle: '', elapsedTitleId: null };

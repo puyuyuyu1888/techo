@@ -716,6 +716,8 @@ textarea.text {
 .day-title { flex: 1; min-width: 0; width: 0; border: 0; background: transparent; border-radius: 0; font-size: 22px !important; font-weight: 550; padding: 0; line-height: 1.5; }
 .add-time { font-size: 24px !important; font-weight: 400; }
 .schedule-area { padding-top: 18px; }
+/* 時刻が1件もない日の「プリセットを読み込む」（見た目は「今月に戻る」と同じ） */
+.empty-day { display: flex; justify-content: center; padding: 6px 0; }
 .timeline-row { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: center; min-width: 0; border-bottom: 1px solid var(--s-line); min-height: 56px; }
 .current-slot { width: 22px; display: flex; justify-content: flex-start; }
 .current-icon { font-size: 10px; color: var(--accent-text); }
