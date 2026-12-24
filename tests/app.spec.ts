@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { activeTab, forecast, fulfillForecast, longPress, menuItem, open, savedActive, savedData, setElapsed, swipe, tabNames, test, WEATHER_API } from './helpers';
+import { activeTab, forecast, type ForecastDay, fulfillForecast, longPress, menuItem, open, savedActive, savedData, setElapsed, swipe, tabNames, test, WEATHER_API } from './helpers';
 import { WEATHER_URL } from '../src/weather';
 
 test.describe('タブ列と起動', () => {
@@ -768,7 +768,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '日曜日に、その週のバックアップがまだのときはお知らせを出し、すぐに書き出せるようにしました',
       '新しく始めたときに、バックアップのファイルから元に戻せるようにしました',
     ]);
-    await expect(history.locator('.changelog-day li')).toHaveCount(91);
+    await expect(history.locator('.changelog-day li')).toHaveCount(92);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
@@ -1033,7 +1033,7 @@ test('外部への通信をせず、コンソールにエラーが出ない', as
   const outside = requests.filter(url => !url.startsWith('http://127.0.0.1:4173/') && !/^(data|blob):/.test(url));
   expect(outside.length).toBeGreaterThan(0);
   expect(outside.every(url => url === WEATHER_URL)).toBe(true);
-  expect(Object.fromEntries(new URL(WEATHER_URL).searchParams)).toEqual({ latitude: '34.89', longitude: '136.94', daily: 'weather_code,precipitation_probability_max', models: 'best_match', timezone: 'Asia/Tokyo', forecast_days: '4' });
+  expect(Object.fromEntries(new URL(WEATHER_URL).searchParams)).toEqual({ latitude: '34.89', longitude: '136.94', hourly: 'weather_code,precipitation_probability', models: 'best_match', timezone: 'Asia/Tokyo', forecast_days: '4' });
 });
 
 /* ---------- 古い画像の自動削除（前々日以前の画像を、アプリを開いたときに1日1回消す） ---------- */
@@ -2105,7 +2105,7 @@ test.describe('今日の予定', () => {
     await expect(header(page)).toHaveText('12月14日');
     await expect(toToday(page)).toHaveCount(0);                   // 今日を表示しているときは「今日」を出さない
     await expect(nextDay(page)).toHaveText('翌日 ›');
-    await expect(page.locator('.page').getByRole('img', { name: '雨　降水確率60%', exact: true })).toBeVisible();
+    await expect(page.locator('.page').getByRole('img', { name: '朝 雨 降水確率60%、夜 雨 降水確率60%', exact: true })).toBeVisible();
     // 天気は日付と曜日のすぐ右。ボタンは右端（タブの切り替えの動きが終わってから測る）
     await page.waitForFunction(() => document.getAnimations().length === 0);
     const title = await box(page, '.page .header-title'), weather = await box(page, '.page .day-weather'), jumps = await box(page, '.page .day-jumps');
@@ -2121,7 +2121,7 @@ test.describe('今日の予定', () => {
     await expect(toToday(page)).toBeVisible();
     await expect(dayTitle(page)).toHaveValue('移動');
     await expect(page.locator('.page .day-detail .entry-content')).toHaveText(['08:00出発', '12:00昼']);
-    await expect(page.locator('.page').getByRole('img', { name: '晴れ　降水確率10%', exact: true })).toBeVisible();
+    await expect(page.locator('.page').getByRole('img', { name: '朝 晴れ 降水確率10%、夜 晴れ 降水確率10%', exact: true })).toBeVisible();
     // 編集できる（表示している日のデータが変わる）
     await dayTitle(page).fill('移動日');
     await page.getByRole('button', { name: '時刻を追加' }).click();
@@ -2148,7 +2148,7 @@ test.describe('今日の予定', () => {
     await expect(header(page)).toHaveText('12月16日');
     await nextDay(page).click();
     await expect(header(page)).toHaveText('12月17日');
-    await expect(page.locator('.page').getByRole('img', { name: '晴れ　降水確率0%', exact: true })).toBeVisible();
+    await expect(page.locator('.page').getByRole('img', { name: '朝 晴れ 降水確率0%、夜 晴れ 降水確率0%', exact: true })).toBeVisible();
     await nextDay(page).click();
     await expect(header(page)).toHaveText('12月18日');
     await expect(page.locator('.page .day-weather')).toHaveCount(0);
@@ -2281,9 +2281,9 @@ test.describe('天気予報', () => {
   const weatherBox = (page: Page) => page.locator('.page .day-weather');
   const heading = (page: Page) => page.locator('.page .day-head h1');
   const cssVar = (page: Page, name: string) => page.evaluate(n => { const el = document.createElement('span'); el.style.color = `var(${n})`; document.body.append(el); const c = getComputedStyle(el).color; el.remove(); return c; }, name);
-  const markColor = (page: Page) => weatherBox(page).locator('svg').evaluate(el => getComputedStyle(el).color);
+  const markColor = (page: Page) => weatherBox(page).locator('svg').first().evaluate(el => getComputedStyle(el).color);
   /** 天気予報の通信の回数を数え、days の予報（失敗させるときは null）を返す。 */
-  async function stub(page: Page, days: [string, number, number | null][] | null) {
+  async function stub(page: Page, days: ForecastDay[] | null) {
     const calls = { count: 0 };
     await page.route(WEATHER_API, route => { calls.count++; return days ? fulfillForecast(route, forecast(days)) : route.abort(); });
     return calls;
@@ -2313,21 +2313,21 @@ test.describe('天気予報', () => {
     await expect.poll(() => calls.count).toBe(1);
     await openDay(page, '2026-12-14');
     const steps: [string, string | null, string, string | null][] = [
-      ['12月14日', '雨　降水確率60%', '--s-saturday', '60%'],
+      ['12月14日', '雨 降水確率60%', '--s-saturday', '60%'],
       ['12月15日', '晴れ', '--weather-sun', null],
-      ['12月16日', '雪　降水確率30%', '--s-muted', '30%'],
-      ['12月17日', '雷　降水確率70%', '--s-muted', '70%'],
+      ['12月16日', '雪 降水確率30%', '--s-muted', '30%'],
+      ['12月17日', '雷 降水確率70%', '--s-muted', '70%'],
       ['12月18日', null, '', null], // 4日先：予報があっても出さない
     ];
     for (const [i, [title, label, color, rain]] of steps.entries()) {
       if (i > 0) await swipe(page, -200);
       await expect(heading(page)).toHaveText(title);
       if (!label) { await expect(weatherBox(page)).toHaveCount(0); continue; }
-      await expect(page.locator('.page').getByRole('img', { name: label, exact: true })).toBeVisible();
+      await expect(page.locator('.page').getByRole('img', { name: `朝 ${label}、夜 ${label}`, exact: true })).toBeVisible();
       expect(await markColor(page)).toBe(await cssVar(page, color));
       if (rain) {
-        await expect(weatherBox(page).locator('.weather-pop')).toHaveText(rain);
-        expect(await weatherBox(page).locator('.weather-pop').evaluate(el => getComputedStyle(el).color)).toBe(await cssVar(page, '--s-text'));
+        await expect(weatherBox(page).locator('.weather-pop')).toHaveText([rain, rain]);
+        expect(await weatherBox(page).locator('.weather-pop').first().evaluate(el => getComputedStyle(el).color)).toBe(await cssVar(page, '--s-text'));
       } else await expect(weatherBox(page).locator('.weather-pop')).toHaveCount(0);
     }
     // 過去の日：予報があっても出さない
@@ -2343,7 +2343,7 @@ test.describe('天気予報', () => {
     await page.locator('.page').getByLabel('日付タイトル').fill('雨の日');
     await page.locator('.page .day-head').click();
     await page.getByRole('tab', { name: '今日の予定' }).click();
-    await expect(page.locator('.page').getByRole('img', { name: '雨　降水確率60%', exact: true })).toBeVisible();
+    await expect(page.locator('.page').getByRole('img', { name: '朝 雨 降水確率60%、夜 雨 降水確率60%', exact: true })).toBeVisible();
     expect(calls.count).toBe(1);
   });
 
@@ -2351,11 +2351,11 @@ test.describe('天気予報', () => {
     await page.clock.setFixedTime(at('2026-12-14'));
     await open(page);
     await expect.poll(async () => typeof (await weatherRecord(page) as { fetchedAt?: number } | undefined)?.fetchedAt).toBe('number'); // 最初の取得の保存が終わってから書きかえる
-    await weatherRecord(page, { fetchedAt: at('2026-12-14').getTime() - 2 * HOUR, days: { '2026-12-14': { code: 3, rain: 20 } } });
+    await weatherRecord(page, { fetchedAt: at('2026-12-14').getTime() - 2 * HOUR, days: { '2026-12-14': { morning: { kind: 'cloudy', rain: 20 }, night: { kind: 'cloudy', rain: 20 } } } });
     const calls = await stub(page, [['2026-12-14', 0, 5]]);
     await page.reload();
     await openDay(page, '2026-12-14');
-    await expect(page.locator('.page').getByRole('img', { name: 'くもり　降水確率20%', exact: true })).toBeVisible();
+    await expect(page.locator('.page').getByRole('img', { name: '朝 くもり 降水確率20%、夜 くもり 降水確率20%', exact: true })).toBeVisible();
     expect(await markColor(page)).toBe(await cssVar(page, '--s-muted'));
     await page.waitForTimeout(1500);
     await comeBack(page);
@@ -2370,7 +2370,7 @@ test.describe('天気予報', () => {
     await page.clock.setFixedTime(at('2026-12-14', '11:00'));
     await comeBack(page);
     await expect.poll(() => calls.count).toBe(1);
-    await expect(page.locator('.page').getByRole('img', { name: '晴れ　降水確率5%', exact: true })).toBeVisible();
+    await expect(page.locator('.page').getByRole('img', { name: '朝 晴れ 降水確率5%、夜 晴れ 降水確率5%', exact: true })).toBeVisible();
     await expect.poll(async () => (await weatherRecord(page) as { fetchedAt: number } | null)?.fetchedAt).toBe(at('2026-12-14', '11:00').getTime());
     // 取得したばかりなので、もう一度戻ってきても取得しない
     await comeBack(page);
@@ -2382,12 +2382,12 @@ test.describe('天気予報', () => {
     await page.clock.setFixedTime(at('2026-12-14'));
     await open(page);
     await expect.poll(async () => typeof (await weatherRecord(page) as { fetchedAt?: number } | undefined)?.fetchedAt).toBe('number'); // 最初の取得の保存が終わってから書きかえる
-    await weatherRecord(page, { fetchedAt: at('2026-12-14').getTime() - 4 * HOUR, days: { '2026-12-14': { code: 0, rain: 0 } } });
+    await weatherRecord(page, { fetchedAt: at('2026-12-14').getTime() - 4 * HOUR, days: { '2026-12-14': { morning: { kind: 'sunny', rain: 0 }, night: { kind: 'sunny', rain: 0 } } } });
     const calls = await stub(page, null);
     await page.reload();
     await expect.poll(() => calls.count).toBe(1);
     await openDay(page, '2026-12-14');
-    await expect(page.locator('.page').getByRole('img', { name: '晴れ　降水確率0%', exact: true })).toBeVisible();
+    await expect(page.locator('.page').getByRole('img', { name: '朝 晴れ 降水確率0%、夜 晴れ 降水確率0%', exact: true })).toBeVisible();
     await page.waitForTimeout(1500);
     expect(calls.count).toBe(1);
     await expect(page.locator('.toast')).toHaveCount(0);
@@ -2395,14 +2395,14 @@ test.describe('天気予報', () => {
     expect((await weatherRecord(page) as { fetchedAt: number }).fetchedAt).toBe(at('2026-12-14').getTime() - 4 * HOUR);
     await comeBack(page);
     await expect.poll(() => calls.count).toBe(2);
-    await expect(page.locator('.page').getByRole('img', { name: '晴れ　降水確率0%', exact: true })).toBeVisible();
+    await expect(page.locator('.page').getByRole('img', { name: '朝 晴れ 降水確率0%、夜 晴れ 降水確率0%', exact: true })).toBeVisible();
   });
 
   test('天気予報はバックアップに含めない。メニューの一番下に出どころを表示する（リンクではない）', async ({ page }) => {
     await page.clock.setFixedTime(at('2026-12-14'));
     const calls = await stub(page, [['2026-12-14', 61, 60]]);
     await open(page);
-    await expect.poll(async () => (await weatherRecord(page) as { days?: object } | null)?.days).toEqual({ '2026-12-14': { code: 61, rain: 60 } });
+    await expect.poll(async () => (await weatherRecord(page) as { days?: object } | null)?.days).toEqual({ '2026-12-14': { morning: { kind: 'rain', rain: 60 }, night: { kind: 'rain', rain: 60 } } });
     expect(calls.count).toBe(1);
     await menuItem(page, 'バックアップ');
     const sheet = page.getByRole('dialog', { name: 'メニュー' });
@@ -2418,6 +2418,47 @@ test.describe('天気予報', () => {
     await expect(credit).toBeVisible();
     await expect(credit).toHaveJSProperty('tagName', 'SPAN');
     await expect(page.getByRole('dialog', { name: 'メニュー' }).getByRole('link')).toHaveCount(0);
+  });
+
+  test('朝と夜を別々に出す。マークの左に「朝」「夜」、すぐ下に降水確率。今日の朝を過ぎても朝を出し続け、そろわない時間帯は出さない', async ({ page }) => {
+    await page.clock.setFixedTime(at('2026-12-14', '22:00'));
+    await stub(page, [['2026-12-14', 61, 60, 0, 10], ['2026-12-15', 3, 20, 73, null], ['2026-12-16', null, null, 0, 0], ['2026-12-17', null, 50]]);
+    await open(page);
+    await openDay(page, '2026-12-14');
+    const img = (name: string) => page.locator('.page').getByRole('img', { name, exact: true });
+    await expect(img('朝 雨 降水確率60%、夜 晴れ 降水確率10%')).toBeVisible();
+    await expect(weatherBox(page).locator('.weather-label')).toHaveText(['朝', '夜']);
+    await expect(weatherBox(page).locator('.weather-pop')).toHaveText(['60%', '10%']);
+    await page.waitForFunction(() => document.getAnimations().length === 0);
+    const parts = await weatherBox(page).locator('.weather-part').evaluateAll(els => els.map(e => { const [l, m, p] = ['.weather-label', 'svg', '.weather-pop'].map(s => e.querySelector(s)!.getBoundingClientRect()); return { labelLeft: l.right <= m.left, middle: Math.abs((l.top + l.bottom) - (m.top + m.bottom)) / 2, below: p.top - m.bottom, side: Math.abs((p.left + p.right) - (m.left + m.right)) / 2 }; }));
+    for (const p of parts) {
+      expect(p.labelLeft).toBe(true);
+      expect(p.middle).toBeLessThanOrEqual(1);
+      expect(p.below).toBeGreaterThanOrEqual(0);
+      expect(p.below).toBeLessThanOrEqual(8);
+      expect(p.side).toBeLessThanOrEqual(7);
+    }
+    await swipe(page, -200);
+    await expect(img('朝 くもり 降水確率20%、夜 雪')).toBeVisible();
+    await expect(weatherBox(page).locator('.weather-pop')).toHaveText(['20%']);
+    await swipe(page, -200);
+    await expect(img('夜 晴れ 降水確率0%')).toBeVisible();
+    await expect(weatherBox(page).locator('.weather-label')).toHaveText(['夜']);
+    await swipe(page, -200);
+    await expect(heading(page)).toHaveText('12月17日');
+    await expect(weatherBox(page)).toHaveCount(0);
+  });
+
+  test('以前の形（1日ごと）で保存された予報は捨てて、取得し直す', async ({ page }) => {
+    await page.clock.setFixedTime(at('2026-12-14'));
+    await open(page);
+    await expect.poll(async () => typeof (await weatherRecord(page) as { fetchedAt?: number } | undefined)?.fetchedAt).toBe('number');
+    await weatherRecord(page, { fetchedAt: at('2026-12-14').getTime() - HOUR, days: { '2026-12-14': { code: 3, rain: 20 } } });
+    const calls = await stub(page, [['2026-12-14', 0, 5]]);
+    await page.reload();
+    await openDay(page, '2026-12-14');
+    await expect(page.locator('.page').getByRole('img', { name: '朝 晴れ 降水確率5%、夜 晴れ 降水確率5%', exact: true })).toBeVisible();
+    expect(calls.count).toBe(1);
   });
 
   test('CSP で許可している通信先は、同じ公開場所と https://api.open-meteo.com だけ', async ({ page }) => {
@@ -2448,6 +2489,15 @@ test.describe('天気予報', () => {
           [...el.children].every(e => { const r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect().right <= el.getBoundingClientRect().right + 0.5; }));
         expect(fits).toBe(true);
         for (const b of await page.locator('.page .day-jump').all()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44); // 押しやすい大きさ
+        // 降水確率は、ほかの部品・ヘッダーの下の線・となりの降水確率と重ならない
+        const pops = await page.locator('.page .day-head').evaluate(el => {
+          const box = (e: Element) => e.getBoundingClientRect(), pops = [...el.querySelectorAll('.weather-pop')].map(box);
+          const title = document.createRange(); title.selectNodeContents(el.querySelector('.date-weekday')!);
+          return { count: pops.length, inside: pops.every(p => p.bottom <= box(el).bottom), apart: pops[1].left - pops[0].right, title: pops[0].left - title.getBoundingClientRect().right, weekdayInside: title.getBoundingClientRect().bottom <= box(el).bottom };
+        });
+        expect(pops).toMatchObject({ count: 2, inside: true, weekdayInside: true });
+        expect(pops.apart).toBeGreaterThanOrEqual(3);
+        expect(pops.title).toBeGreaterThanOrEqual(3);
         // 1行に収まる（すべての部品の上下の中央がそろう）
         const middles = await page.locator('.page .day-head > *').evaluateAll(els => els.map(e => { const r = e.getBoundingClientRect(); return (r.top + r.bottom) / 2; }));
         expect(Math.max(...middles) - Math.min(...middles)).toBeLessThanOrEqual(2);
@@ -3669,7 +3719,7 @@ test.describe('次の時刻までの残り時間', () => {
     await expect(remain(page)).toHaveText('あと1:29');
   });
 
-  for (const width of [320, 390, 412]) test(`幅 ${width}px：日付・天気・残り時間・ボタンが重ならず、日付が切れない。文字は降水確率と同じ`, async ({ page }) => {
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：日付・天気・残り時間・ボタンが重ならず、日付が切れない。降水確率の文字は残り時間より小さい`, async ({ page }) => {
     await page.setViewportSize({ width, height: 700 });
     await page.route(WEATHER_API, route => fulfillForecast(route, forecast([[D, 95, 100]])));
     await page.clock.setFixedTime(at('00:00:00'));
@@ -3689,7 +3739,9 @@ test.describe('次の時刻までの残り時間', () => {
     await expect(page.locator('.page .day-weather')).toBeVisible();
     await check(['header-title', 'day-weather', 'day-remain', 'day-jumps']);
     const font = (selector: string) => page.locator(`.page ${selector}`).evaluate(el => { const c = getComputedStyle(el); return [c.color, c.fontSize, c.fontWeight]; });
-    expect(await font('.day-remain')).toEqual(await font('.weather-pop'));
+    const [remainFont, popFont] = [await font('.day-remain'), await font('.weather-part:first-child .weather-pop')];
+    expect([popFont[0], popFont[2]]).toEqual([remainFont[0], remainFont[2]]);
+    expect(parseFloat(popFont[1])).toBeLessThan(parseFloat(remainFont[1]));
     await page.getByRole('tab', { name: 'カレンダー' }).click();
     await page.locator('.page [aria-label^="2026-12-20"]').click();
     await check(['back-button', 'header-title', 'day-weather', 'day-remain']);

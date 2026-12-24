@@ -690,24 +690,28 @@ textarea.text {
 .ten-day-row.is-today .ten-day-date { color: var(--accent-text) !important; font-weight: 700; }
 /* 日別画面：スワイプを受け付ける範囲を画面の下端まで広げる。縦のスクロールだけをブラウザーに任せる */
 .day-detail { flex: 1 0 auto; padding: 0 20px calc(30px + env(safe-area-inset-bottom)); touch-action: pan-y; }
-.day-head { display: flex; align-items: center; gap: 12px; min-height: 76px; padding: 14px 0; border-bottom: 1px solid var(--s-line); }
+/* ヘッダー：日付・天気のマーク・残り時間・ボタンを同じ高さにそろえ、曜日と降水確率はそのすぐ下に出す（下の余白がその場所） */
+.day-head { display: flex; align-items: center; gap: 12px; min-height: 82px; padding: 10px 0 28px; border-bottom: 1px solid var(--s-line); }
 .back-button { margin-left: -10px; }
 .header-title { flex: none; }
 .header-title h1 { font-size: 21px; font-weight: 650; letter-spacing: .035em; }
-/* 天気（日別画面のヘッダーの日付のすぐ右）：マークと降水確率。日付の文字より少し小さい */
-.day-weather { flex: none; display: flex; align-items: center; gap: 4px; color: var(--s-muted); }
-.day-weather svg { flex: none; }
+/* 天気（日別画面のヘッダーの日付のすぐ右）：朝と夜の2つ。「朝」「夜」・マークと、マークのすぐ下に降水確率 */
+.day-weather { flex: none; display: flex; align-items: center; gap: 8px; }
+.weather-part { display: grid; grid-template: 20px 0 / auto 20px; align-items: center; column-gap: 2px; color: var(--s-muted); }
+.weather-part svg { width: 100%; height: auto; }
+.weather-label { font-size: 11px; line-height: 1; color: var(--s-muted); }
+.weather-pop { grid-area: 2 / 1 / 3 / 3; align-self: start; justify-self: end; min-width: 20px; margin-top: 5px; text-align: center; line-height: 1; white-space: nowrap; color: var(--s-text); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .weather-sunny { color: var(--weather-sun); }
 .weather-rain { color: var(--s-saturday); }
-/* 降水確率と、今日の次の時刻までの残り時間（天気のすぐ右）は、同じ文字の色・大きさ */
-.day-weather .weather-pop, .day-remain { color: var(--s-text); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+/* 今日の次の時刻までの残り時間（天気のすぐ右） */
+.day-remain { color: var(--s-text); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .day-remain { flex: none; white-space: nowrap; }
 /* 「今日」「翌日 ›」：ヘッダーの右端。控えめな灰色の文字に小さな枠。押せる範囲は高さ 44px */
 .day-jumps { display: flex; align-items: center; gap: 2px; margin-left: auto; margin-right: -6px; }
 .sch .day-jump { flex: none; padding: 0 3px; border: 0; background: transparent; color: var(--s-muted); font-size: 12px; white-space: nowrap; }
 .day-jump > span { display: block; padding: 4px 9px; border: 1px solid var(--s-line); border-radius: 14px; line-height: 1.4; }
 .sch .day-jump-today { color: var(--s-text); } /* 「今日に戻る」：カレンダーの「今月に戻る」と同じ色（枠は同じ --s-line） */
-.date-weekday { display: block; margin-top: 4px; font-size: 12px; color: var(--s-muted); letter-spacing: .04em; }
+.date-weekday { display: block; height: 18px; line-height: 18px; margin: 2px 0 -20px; font-size: 12px; color: var(--s-muted); letter-spacing: .04em; }
 .day-meta { display: flex; align-items: center; gap: 8px; padding: 25px 0 23px; border-bottom: 1px solid var(--s-line); }
 .day-title { flex: 1; min-width: 0; width: 0; border: 0; background: transparent; border-radius: 0; font-size: 22px !important; font-weight: 550; padding: 0; line-height: 1.5; }
 .add-time { font-size: 24px !important; font-weight: 400; }
@@ -813,8 +817,13 @@ textarea.text {
   .screen-body.manager, .screen-body.preset-detail { padding-left: 14px; padding-right: 14px; }
   .day-detail { padding-left: 14px; padding-right: 14px; }
   .header-title h1 { font-size: 19px; }
-  .day-head { gap: 8px; }
-  .day-weather .weather-pop, .day-remain { font-size: 14px; }
+  .day-head { gap: 6px; }
+  .day-remain { font-size: 14px; }
+  /* 天気を少し小さくして、日付が切れないようにする */
+  .day-weather { gap: 5px; }
+  .weather-part { grid-template-columns: auto 18px; column-gap: 1px; }
+  .weather-label { font-size: 10px; }
+  .weather-pop { min-width: 18px; font-size: 11px; }
   .day-jump > span { padding: 4px 7px; }
   .sch .day-jump-today { padding: 0 2px; font-size: 11px; } /* 「今日に戻る」だけ少し小さく（「翌日 ›」は変えない） */
   .day-jump-today > span { padding: 4px 6px; }

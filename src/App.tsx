@@ -19,7 +19,7 @@ import {
   minutesToNext, chosenStartTab, openStartTab, setStartTab, startTabChoices, type Cash, type CashKind, type CashMonth, type CashRecord,
 } from './model';
 import { addImage, cleanupOldImages, countImages, deleteImage, hasImages, listImages, loadBackupNotice, loadBalance, loadData, loadWeather, openAppDatabase, saveBackupNotice, type BackupNotice, persistBalance, persistData, requestPersistence, saveWeather, setImageOrder, setImageTitle, type AppDatabase } from './storage';
-import { fetchWeather, validWeather, WEATHER_DAYS_AHEAD, WEATHER_NAME, weatherKind, weatherStale, type Weather, type WeatherDay, type WeatherKind } from './weather';
+import { fetchWeather, validWeather, WEATHER_DAYS_AHEAD, WEATHER_NAME, WEATHER_PARTS, weatherStale, type Weather, type WeatherKind } from './weather';
 import { Autosave } from './autosave';
 import { hasLayers, requestBack, startBackHandling, useBackLayer } from './backstack';
 import { appVersion, UpdateFooter, versionNotice, type UpdateTone } from './update';
@@ -85,15 +85,15 @@ function WeatherMark({ kind }: { kind: WeatherKind }) {
     {kind === 'thunder' && <><path d={CLOUD} transform={SMALL_CLOUD} /><path d="M12.8 15.2 9.4 20.4h2.5l-1 3.6 4.4-5.8h-2.6l1.2-3z" /></>}
   </svg>;
 }
-/** その日の天気（マーク1つと降水確率）。今日〜3日先で、予報が保存されている日だけ出す。タップしても何も起きない。 */
+/** その日の朝と夜の天気（マークと、その下に降水確率）。今日〜3日先で、予報が保存されている時間帯だけ出す。タップしても何も起きない。 */
 function DayWeather({ date, today, weather }: { date: string; today: string; weather: Weather | null }) {
-  const day: WeatherDay | undefined = date >= today && date <= shiftDay(today, WEATHER_DAYS_AHEAD) ? weather?.days[date] : undefined;
-  const kind = day ? weatherKind(day.code) : null;
-  if (!day || !kind) return null;
-  const label = day.rain === null ? WEATHER_NAME[kind] : `${WEATHER_NAME[kind]}　降水確率${day.rain}%`;
-  return <div className={`day-weather weather-${kind}`} role="img" aria-label={label}>
-    <WeatherMark kind={kind} />{day.rain !== null && <span className="weather-pop">{day.rain}%</span>}
-  </div>;
+  const day = date >= today && date <= shiftDay(today, WEATHER_DAYS_AHEAD) ? weather?.days[date] : undefined;
+  const parts = WEATHER_PARTS.flatMap(({ key, label }) => { const part = day?.[key]; return part ? [{ key, label, ...part }] : []; });
+  if (!parts.length) return null;
+  const name = parts.map(p => `${p.label} ${WEATHER_NAME[p.kind]}${p.rain === null ? '' : ` 降水確率${p.rain}%`}`).join('、');
+  return <div className="day-weather" role="img" aria-label={name}>{parts.map(p => <div key={p.key} className={`weather-part weather-${p.kind}`}>
+    <span className="weather-label">{p.label}</span><WeatherMark kind={p.kind} />{p.rain !== null && <span className="weather-pop">{p.rain}%</span>}
+  </div>)}</div>;
 }
 
 const errorText = (error: unknown) => (error as DOMException)?.name === 'QuotaExceededError' ? '保存容量が不足しています。入力内容は保持しています。' : '保存できませんでした。入力内容は保持しています。';
@@ -1697,6 +1697,7 @@ const CHANGELOG: readonly ChangelogDay[] = [
   { date: '2026.12.25', items: [
     'カレンダーに、指定した日まであと何日かを表示するカウントダウンを付けました',
     'カウントダウンに指定した日には、カレンダーに星のマークが付きます',
+    '天気を、朝（6〜8時）と夜（18〜20時）の通勤時間帯の2つで表示するようにしました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {

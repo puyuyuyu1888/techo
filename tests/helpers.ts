@@ -2,9 +2,13 @@ import { expect, test as base, type Page, type Route } from '@playwright/test';
 
 /* ---------- 天気予報：テストでは本物のサービス（Open-Meteo）を呼ばず、作り物の応答を返す ---------- */
 export const WEATHER_API = 'https://api.open-meteo.com/**';
-export type Forecast = { daily: { time: string[]; weather_code: number[]; precipitation_probability_max: (number | null)[] } };
-export const forecast = (days: [string, number, number | null][]): Forecast =>
-  ({ daily: { time: days.map(d => d[0]), weather_code: days.map(d => d[1]), precipitation_probability_max: days.map(d => d[2]) } });
+export type Forecast = { hourly: { time: string[]; weather_code: (number | null)[]; precipitation_probability: (number | null)[] } };
+/** 日付・天気コード・降水確率（1日中同じ）。夜だけ変えるときは、4・5番目に12時からの天気コード・降水確率を書く。 */
+export type ForecastDay = [string, number | null, number | null, (number | null)?, (number | null)?];
+export const forecast = (days: ForecastDay[]): Forecast => {
+  const hours = days.flatMap(([date, code, rain, code2 = code, rain2 = rain]) => Array.from({ length: 24 }, (_, h) => ({ time: `${date}T${String(h).padStart(2, '0')}:00`, code: h < 12 ? code : code2, rain: h < 12 ? rain : rain2 })));
+  return { hourly: { time: hours.map(h => h.time), weather_code: hours.map(h => h.code), precipitation_probability: hours.map(h => h.rain) } };
+};
 export const fulfillForecast = (route: Route, body: Forecast) =>
   route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify(body) });
 /** すべてのテストで、天気予報の通信には空の予報を返す（各テストで page.route を足すと、そちらが優先される）。 */

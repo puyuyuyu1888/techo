@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseForecast, validWeather, WEATHER_INTERVAL_MS, WEATHER_PLACE, WEATHER_URL, weatherKind, weatherStale } from './weather';
+import { parseForecast, validWeather, WEATHER_INTERVAL_MS, WEATHER_PARTS, WEATHER_PLACE, WEATHER_URL, weatherKind, weatherStale } from './weather';
 
 describe('天気予報', () => {
   it('天気コードを5種類のマークにまとめる。どれにも当たらないコードは出さない', () => {
@@ -16,20 +16,44 @@ describe('天気予報', () => {
     expect(WEATHER_PLACE).toEqual({ latitude: 34.89, longitude: 136.94 });
     const url = new URL(WEATHER_URL);
     expect(url.origin + url.pathname).toBe('https://api.open-meteo.com/v1/forecast');
-    expect(Object.fromEntries(url.searchParams)).toEqual({ latitude: '34.89', longitude: '136.94', daily: 'weather_code,precipitation_probability_max', models: 'best_match', timezone: 'Asia/Tokyo', forecast_days: '4' });
+    expect(Object.fromEntries(url.searchParams)).toEqual({ latitude: '34.89', longitude: '136.94', hourly: 'weather_code,precipitation_probability', models: 'best_match', timezone: 'Asia/Tokyo', forecast_days: '4' });
   });
 
-  it('応答から日ごとの予報を作る。降水確率がない日は null、形が違えば null', () => {
-    const json = { daily: { time: ['2026-12-14', '2026-12-15', 'x', '2026-12-17'], weather_code: [61, 0, 1, null], precipitation_probability_max: [60.4, null, 3] } };
-    expect(parseForecast(json, 5)).toEqual({ fetchedAt: 5, days: { '2026-12-14': { code: 61, rain: 60 }, '2026-12-15': { code: 0, rain: null } } });
-    expect(parseForecast({ daily: { time: ['2026-12-14'], weather_code: [3] } }, 5)).toEqual({ fetchedAt: 5, days: { '2026-12-14': { code: 3, rain: null } } });
-    expect(parseForecast({}, 5)).toBeNull();
+  const D = '2026-12-14';
+  /** 1日分の1時間ごとの応答。hours は時刻ごとの [天気コード, 降水確率]。ほかの時刻はいちばん悪い天気（まとめに入らないことを確かめる）。 */
+  const hourly = (hours: Record<number, [unknown, unknown]>) => {
+    const all = Array.from({ length: 24 }, (_, h) => hours[h] ?? [99, 100]);
+    return { hourly: { time: all.map((_, h) => `${D}T${String(h).padStart(2, '0')}:00`), weather_code: all.map(a => a[0]), precipitation_probability: all.map(a => a[1]) } };
+  };
+
+  it('時間帯は朝6〜8時と夜18〜20時', () => {
+    expect(WEATHER_PARTS.map(p => [p.label, ...p.hours])).toEqual([['朝', 6, 7, 8], ['夜', 18, 19, 20]]);
+  });
+
+  it('3時間のうち、いちばん悪い天気と、いちばん高い降水確率にまとめる', () => {
+    expect(parseForecast(hourly({ 6: [0, 10], 7: [61, 60.4], 8: [3, 80], 18: [0, 0], 19: [1, 5], 20: [0, 10] }), 5))
+      .toEqual({ fetchedAt: 5, days: { [D]: { morning: { kind: 'rain', rain: 80 }, night: { kind: 'sunny', rain: 10 } } } });
+    const worst = (...codes: number[]) => parseForecast(hourly({ 6: [codes[0], 0], 7: [codes[1], 0], 8: [codes[2], 0] }), 5)!.days[D].morning!.kind;
+    expect([worst(71, 95, 61), worst(65, 71, 3), worst(3, 0, 51), worst(0, 1, 2), worst(0, 1, 0)]).toEqual(['thunder', 'snow', 'rain', 'cloudy', 'sunny']);
+  });
+
+  it('降水確率がなければ null（一部だけないときは、ある分のいちばん高い値）。予報がそろわない時間帯は作らない', () => {
+    expect(parseForecast(hourly({ 6: [0, null], 7: [0, null], 8: [0, null], 18: [0, null], 19: [0, 30], 20: [0, 20] }), 5)!.days[D])
+      .toEqual({ morning: { kind: 'sunny', rain: null }, night: { kind: 'sunny', rain: 30 } });
+    for (const bad of [null, 4]) expect(parseForecast(hourly({ 6: [0, 0], 7: [bad, 0], 8: [0, 0], 18: [0, 0], 19: [0, 0], 20: [0, 0] }), 5)!.days[D]).toEqual({ night: { kind: 'sunny', rain: 0 } });
+    // 時刻が途中までしかない応答
+    const short = { hourly: { time: [6, 7, 8, 18, 19].map(h => `${D}T${String(h).padStart(2, '0')}:00`), weather_code: [0, 0, 0, 0, 0] } };
+    expect(parseForecast(short, 5)!.days).toEqual({ [D]: { morning: { kind: 'sunny', rain: null } } });
+    expect(parseForecast({ hourly: { time: ['x'], weather_code: [0] } }, 5)).toEqual({ fetchedAt: 5, days: {} });
+    expect(parseForecast({ daily: { time: [D], weather_code: [0] } }, 5)).toBeNull();
     expect(parseForecast(null, 5)).toBeNull();
   });
 
-  it('保存してあった予報を確かめる', () => {
-    expect(validWeather({ fetchedAt: 1, days: { '2026-12-14': { code: 2, rain: 10 }, bad: { code: 1, rain: 1 }, '2026-12-15': { code: 'x', rain: 1 } } }))
-      .toEqual({ fetchedAt: 1, days: { '2026-12-14': { code: 2, rain: 10 } } });
+  it('保存してあった予報を確かめる。以前の形（1日ごと）は使わない', () => {
+    const good = { fetchedAt: 1, days: { [D]: { morning: { kind: 'rain', rain: 10 } }, '2026-12-15': { morning: { kind: 'sunny', rain: null }, night: { kind: 'snow', rain: 0 } } } };
+    expect(validWeather(good)).toEqual(good);
+    expect(validWeather({ fetchedAt: 1, days: {} })).toEqual({ fetchedAt: 1, days: {} });
+    for (const day of [{ code: 2, rain: 10 }, { morning: { kind: 'x', rain: 1 } }, { night: { kind: 'rain', rain: 101 } }, null]) expect(validWeather({ fetchedAt: 1, days: { [D]: day } })).toBeNull();
     expect(validWeather(undefined)).toBeNull();
     expect(validWeather({ days: {} })).toBeNull();
   });
