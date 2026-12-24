@@ -1701,6 +1701,7 @@ const CHANGELOG: readonly ChangelogDay[] = [
     'カウントダウンに指定した日には、カレンダーに星のマークが付きます',
     '天気を、朝（6〜8時）と夜（18〜20時）の通勤時間帯の2つで表示するようにしました',
     '予定のない日に、プリセットをすぐ読み込めるボタンを付けました',
+    '現金管理と残高確認の「前月以前」を、メニューの「前月以前の記録」に移しました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -1757,8 +1758,8 @@ function CashCheck({ checkedAt, today, preview, onToggle }: { checkedAt: number 
 function YenInput({ value, label, onChange, inputRef }: { value: string; label: string; onChange: (v: string) => void; inputRef?: Ref<HTMLInputElement> }) {
   return <div className="cash-input"><input ref={inputRef} aria-label={label} inputMode="numeric" enterKeyHint="done" autoComplete="off" value={value} onChange={e => onChange(e.target.value)} /><span>円</span></div>;
 }
-function CashView({ cash, today, preview, scrollKey, onStart, onAdd, onEdit, onPast, onCheck }: {
-  cash: Cash; today: string; preview: boolean; scrollKey: number; onStart: (start: number) => Promise<void>; onAdd: () => void; onEdit: (r: CashRecord) => void; onPast: () => void; onCheck: () => void;
+function CashView({ cash, today, preview, scrollKey, onStart, onAdd, onEdit, onCheck }: {
+  cash: Cash; today: string; preview: boolean; scrollKey: number; onStart: (start: number) => Promise<void>; onAdd: () => void; onEdit: (r: CashRecord) => void; onCheck: () => void;
 }) {
   const root = useRef<HTMLDivElement>(null), form = useRef<HTMLFormElement>(null);
   const [text, setText] = useState(''), { error, saving, run } = useSubmit();
@@ -1787,8 +1788,7 @@ function CashView({ cash, today, preview, scrollKey, onStart, onAdd, onEdit, onP
   return <div ref={root} className="cash">
     <CashMonthBlock summary={cashMonth(cash, today.slice(0, 7))} today={today} lastLabel="現在の残高" preview={preview} onEdit={onEdit}
       check={<CashCheck checkedAt={cash.checkedAt} today={today} preview={preview} onToggle={onCheck} />} />
-    <button type="button" className="cash-past-btn" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : onPast}>前月以前<Icon name="right" /></button>
-    <div className="cash-spacer" />
+    <div className="cash-spacer cash-spacer-tight" />
     <button type="button" className="fab" aria-label="出金・入金を記録" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : onAdd}><Icon name="add" size={28} /></button>
   </div>;
 }
@@ -1924,9 +1924,8 @@ function BalanceMonthCard({ balance, month, today, preview = false, onOpen }: { 
   </section>;
 }
 /** メイン画面：今月から、手動の入出金の最後の月までのカードだけを並べる。 */
-function BalanceView({ balance, today, preview, onPast, onAdd, onOpen }: { balance: Balance; today: string; preview: boolean; onPast: () => void; onAdd: () => void; onOpen: (card: BalanceCardState) => void }) {
+function BalanceView({ balance, today, preview, onAdd, onOpen }: { balance: Balance; today: string; preview: boolean; onAdd: () => void; onOpen: (card: BalanceCardState) => void }) {
   return <div className="cash">
-    <button type="button" className="cash-past-btn bal-past-btn" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : onPast}>前月以前<Icon name="right" /></button>
     {!balance.accounts.length && <p className="bal-guide">⋮ メニューの『最初の残高』から口座を登録してください</p>}
     {balanceMonths(balance, today).map(m => <BalanceMonthCard key={m} balance={balance} month={m} today={today} preview={preview} onOpen={onOpen} />)}
     <div className="cash-spacer" />
@@ -2115,14 +2114,12 @@ function InfoModal({ title, message, onClose }: { title: string; message: string
 type ViewContext = {
   data: Data;
   balance: Balance;
-  openBalancePast: () => void;
   openBalance: (card: BalanceCardState) => void;
   today: string;
   update: (fn: (d: Data) => Data) => void;
   cashScroll: number;
   saveCashStart: (start: number) => Promise<void>;
   openCash: (record: CashRecord | null) => void;
-  openCashPast: () => void;
   recScroll: number;
   titleEdit: { id: string; selectAll: boolean } | null;
   editTitle: (id: string) => void;
@@ -2170,9 +2167,9 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
     body = <RecurringView data={ctx.data} today={ctx.today} preview={preview} update={ctx.update} scrollKey={ctx.recScroll} />;
   } else if (tab.type === 'cash') {
     body = <CashView cash={ctx.data.cash} today={ctx.today} preview={preview} scrollKey={ctx.cashScroll} onStart={ctx.saveCashStart}
-      onAdd={() => ctx.openCash(null)} onEdit={r => ctx.openCash(r)} onPast={ctx.openCashPast} onCheck={() => ctx.updateData(d => toggleCashCheck(d))} />;
+      onAdd={() => ctx.openCash(null)} onEdit={r => ctx.openCash(r)} onCheck={() => ctx.updateData(d => toggleCashCheck(d))} />;
   } else if (tab.type === 'balance') {
-    body = <BalanceView balance={ctx.balance} today={ctx.today} preview={preview} onPast={ctx.openBalancePast} onOpen={ctx.openBalance}
+    body = <BalanceView balance={ctx.balance} today={ctx.today} preview={preview} onOpen={ctx.openBalance}
       onAdd={() => ctx.openBalance({ kind: 'record', isNew: true, value: { id: createId(), date: todayKey(), kind: 'out', amount: 0, item: '' } })} />;
   } else if (tab.type === 'today') {
     // 今日の日別画面（カレンダー・予定一覧から開く日別画面と同じデータ）。「翌日 ›」で翌日以降も表示できる（隣のタブとして見せるときは今日）
@@ -2743,7 +2740,6 @@ export default function App() {
   const ctx: ViewContext = {
     data: data!,
     balance,
-    openBalancePast: () => { blurActive(); setBalanceScreen('past'); },
     openBalance: setBalanceCard,
     today,
     update: fn => updateWith(fn),
@@ -2779,7 +2775,6 @@ export default function App() {
       flush();
       setCashEditor(record ? { mode: 'edit', record: { ...record } } : { mode: 'new', record: { id: createId(), date: todayKey(), kind: 'out', amount: 0, memo: '' } });
     },
-    openCashPast: () => { blurActive(); setCashPastOpen(true); },
     titleEdit,
     editTitle: id => setTitleEdit({ id, selectAll: false }),
     finishTitle: (id, text) => {
@@ -2938,8 +2933,12 @@ export default function App() {
       </>;
       case 'daily': return <MenuItem icon="edit" label="毎日の編集" onClick={() => openEditor('daily')} />;
       case 'recurring': return <MenuItem icon="edit" label="定期の編集" onClick={() => openEditor('recurring')} />;
-      case 'cash': return <MenuItem icon="edit" label="最初の残高を変更" onClick={() => openEditor('cash')} />;
+      case 'cash': return <>
+        <MenuItem icon="history" label="前月以前の記録" onClick={() => { closeMenu(); setCashPastOpen(true); }} />
+        <MenuItem icon="edit" label="最初の残高を変更" onClick={() => openEditor('cash')} />
+      </>;
       case 'balance': return <>
+        <MenuItem icon="history" label="前月以前の記録" onClick={() => { closeMenu(); setBalanceScreen('past'); }} />
         <MenuItem icon="balance" label="最初の残高" onClick={() => { closeMenu(); setBalanceScreen('accounts'); }} />
         <MenuItem icon="recurring" label="定期引き落とし" onClick={() => { closeMenu(); setBalanceScreen('rules'); }} />
       </>;

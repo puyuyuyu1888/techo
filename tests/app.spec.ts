@@ -768,7 +768,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '日曜日に、その週のバックアップがまだのときはお知らせを出し、すぐに書き出せるようにしました',
       '新しく始めたときに、バックアップのファイルから元に戻せるようにしました',
     ]);
-    await expect(history.locator('.changelog-day li')).toHaveCount(93);
+    await expect(history.locator('.changelog-day li')).toHaveCount(94);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
@@ -1457,7 +1457,7 @@ test.describe('現金管理', () => {
     await expect(now(page)).toHaveText('8,400円');
 
     // 前月以前：記録がある月だけ、新しい月から（10月は出ない）
-    await page.getByRole('button', { name: '前月以前' }).click();
+    await menuItem(page, '前月以前の記録');
     const past = page.getByRole('dialog', { name: '前月以前' });
     await expect(past.locator('.cash-month-name')).toHaveText(['2026年11月', '2026年9月', '2026年8月']);
     await expect(past.locator('.cash-month-row').first()).toContainText('月末の残高 8,500円');
@@ -1496,7 +1496,7 @@ test.describe('現金管理', () => {
     await expect(now(page)).toHaveText('6,400円');
 
     // 過去のデータを削除（キャンセルでは何も変わらない）
-    await page.getByRole('button', { name: '前月以前' }).click();
+    await menuItem(page, '前月以前の記録');
     await past.getByRole('button', { name: '過去のデータを削除' }).click();
     const confirm = page.getByRole('dialog', { name: '過去のデータを削除' });
     await expect(confirm).toContainText('8月〜11月の記録（2件）を削除します。今の残高は変わりません。元に戻せません。');
@@ -1587,7 +1587,7 @@ test.describe('現金管理', () => {
     await edit(0, card => card.getByLabel('日付').fill('2026-12-01'));
     await expect(page.locator('.page .cash-row')).toContainText('12/1');
     await expect(checkOn(page)).toBeVisible();
-    await page.getByRole('button', { name: '前月以前' }).click();
+    await menuItem(page, '前月以前の記録');
     const past = page.getByRole('dialog', { name: '前月以前' });
     await expect(past.locator('.cash-month-row')).toHaveCount(1);
     await expect(past.locator('.cash-check')).toHaveCount(0);    // 前月以前の画面には出さない
@@ -1653,14 +1653,13 @@ test.describe('現金管理', () => {
       expect(await checkButtonBox(page)).toEqual(before);        // 押しても位置が動かない
       const layout = await page.evaluate(() => {
         const text = (s: string) => { const range = document.createRange(); range.selectNodeContents(document.querySelector(`.page ${s}`)!); const r = range.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; };
-        const b = document.querySelector('.page .cash-check')!.getBoundingClientRect(), past = document.querySelector('.page .cash-past-btn')!.getBoundingClientRect();
-        return { yen: text('.cash-last-value'), date: text('.cash-check-date'), button: { l: b.left, r: b.right, t: b.top, b: b.bottom }, past: past.top, scroll: document.documentElement.scrollWidth };
+        const b = document.querySelector('.page .cash-check')!.getBoundingClientRect();
+        return { yen: text('.cash-last-value'), date: text('.cash-check-date'), button: { l: b.left, r: b.right, t: b.top, b: b.bottom }, scroll: document.documentElement.scrollWidth };
       });
       expect(layout.yen.r).toBeLessThanOrEqual(Math.min(layout.button.l, layout.date.l));
       expect(layout.button.t).toBeGreaterThanOrEqual(layout.yen.t - 10);
       expect(layout.button.b).toBeLessThanOrEqual(layout.yen.b + 10);
       expect(layout.date.t).toBeGreaterThanOrEqual(layout.button.b - 1);
-      expect(layout.date.b).toBeLessThanOrEqual(layout.past);
       expect(layout.date.r).toBeLessThanOrEqual(width);
       expect(layout.button.r - layout.button.l).toBeGreaterThanOrEqual(44);
       expect(layout.button.b - layout.button.t).toBeGreaterThanOrEqual(44);
@@ -1744,27 +1743,29 @@ test.describe('現金管理', () => {
     await page.waitForFunction(() => document.getAnimations().length === 0); // タブ切り替えの動きが終わるまで待つ
     const check = () => page.evaluate(() => {
       const r = (s: string) => document.querySelector(s)!.getBoundingClientRect();
-      const fab = r('.fab'), last = r('.page .cash-last'), btn = r('.cash-past-btn');
+      const fab = r('.fab'), last = r('.page .cash-last');
       const hit = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
       return {
         scroll: document.documentElement.scrollWidth <= window.innerWidth && window.innerWidth === window.visualViewport!.width,
         bottom: Math.abs(window.scrollY + window.innerHeight - document.documentElement.scrollHeight) <= 2 && window.scrollY > 0,
-        visible: last.top >= 0 && btn.bottom <= window.innerHeight,
-        overlap: hit(fab, last) || hit(fab, btn),
+        visible: last.top >= 0 && last.bottom <= window.innerHeight,
+        overlap: hit(fab, last),
+        gap: fab.top - last.bottom >= 0 && fab.top - last.bottom <= 16, // 余白は ＋ ボタンの分だけ
+        noButton: ![...document.querySelectorAll('.page button')].some(e => e.textContent!.includes('前月以前')),
         rows: [...document.querySelectorAll('.cash-row')].every(e => e.getBoundingClientRect().right <= window.innerWidth),
       };
     });
-    expect(await check()).toEqual({ scroll: true, bottom: true, visible: true, overlap: false, rows: true });
+    expect(await check()).toEqual({ scroll: true, bottom: true, visible: true, overlap: false, gap: true, noButton: true, rows: true });
     await expect(page.locator('.page .cash-row').first()).toHaveAttribute('aria-label', /999,999,999,999円/);
     // 前月以前の画面・入力カードも崩れない
-    await page.getByRole('button', { name: '前月以前' }).click();
+    await menuItem(page, '前月以前の記録');
     const past = page.getByRole('dialog', { name: '前月以前' });
     await expect(past.locator('.cash-month-row')).toHaveCount(1);
     await expect(page.locator('.screen.show')).toHaveCount(1);
     await page.waitForTimeout(400); // 横から出てくる動きが終わるのを待つ
     expect(await page.evaluate(() => [...document.querySelectorAll('.screen *')].every(e => e.getBoundingClientRect().right <= window.innerWidth + 0.5))).toBe(true);
     await page.goBack();
-    expect(await check()).toEqual({ scroll: true, bottom: true, visible: true, overlap: false, rows: true });
+    expect(await check()).toEqual({ scroll: true, bottom: true, visible: true, overlap: false, gap: true, noButton: true, rows: true });
     await page.getByRole('button', { name: '出金・入金を記録' }).tap();
     expect(await page.evaluate(() => [...document.querySelectorAll('dialog *')].every(e => e.getBoundingClientRect().right <= window.innerWidth + 0.5))).toBe(true);
   });
@@ -3180,7 +3181,18 @@ test.describe('メニューのカード', () => {
     await page.getByRole('tab', { name: '定期' }).click();
     await check(page, ['定期の編集']);
     await page.getByRole('tab', { name: '現金管理' }).click();
-    await check(page, ['最初の残高を変更']);
+    await check(page, ['前月以前の記録', '最初の残高を変更']);
+    await page.getByRole('tab', { name: '残高確認' }).click();
+    await check(page, ['前月以前の記録', '最初の残高', '定期引き落とし']);
+    // 過去の月がなくても押せて、「ありません」と出る
+    for (const name of ['現金管理', '残高確認']) {
+      await page.getByRole('tab', { name }).click();
+      await menuItem(page, '前月以前の記録');
+      await expect(page.getByRole('dialog', { name: '前月以前' }).getByText('前月以前の記録はありません')).toBeVisible();
+      await expect(card(page)).toHaveCount(0);
+      await page.goBack();
+      await expect(page.getByRole('dialog', { name: '前月以前' })).toHaveCount(0);
+    }
     await expect(page.locator('.titlebar button')).toHaveCount(0); // ペンのボタンはない
     await menuItem(page, '新規メモを作成');
     await expect(page.getByRole('textbox', { name: 'タイトル' })).toBeFocused();
@@ -3921,9 +3933,9 @@ test.describe('残高確認', () => {
     expect(await color(page, '.page .bal-mark:not(.past)')).toBe(await cssVar(page, '--accent-text'));
     expect(Number(await page.locator('.page .bal-row.done').first().evaluate(el => getComputedStyle(el).opacity))).toBeLessThan(1);
     expect(await page.locator('body').innerText()).not.toMatch(/[¥￥]/);
-    // 「前月以前」は今月のカードの上
-    const past = (await page.locator('.page .cash-past-btn').boundingBox())!, first = (await cards(page).first().boundingBox())!;
-    expect(past.y + past.height).toBeLessThanOrEqual(first.y);
+    // 「前月以前」ボタンはなく、今月のカードが一番上から始まる
+    await expect(page.locator('.page').getByRole('button', { name: '前月以前' })).toHaveCount(0);
+    expect(await page.locator('.page .cash').evaluate(el => el.firstElementChild!.matches('.bal-card[data-month="2026-12"]') && el.firstElementChild!.getBoundingClientRect().top - el.getBoundingClientRect().top)).toBe(0);
     // 一番下までスクロールしても、＋ ボタンとカードは重ならない
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     const fab = (await page.getByRole('button', { name: '入出金を追加' }).boundingBox())!, last = (await cards(page).last().boundingBox())!;
@@ -3932,7 +3944,7 @@ test.describe('残高確認', () => {
 
   test('「前月以前」で過去の月を見て直せる。過去のデータを削除しても、今月以降の残高は変わらず、登録は残り、繰越が出る', async ({ page }) => {
     await seed(page, FULL);
-    await page.getByRole('button', { name: '前月以前' }).click();
+    await menuItem(page, '前月以前の記録');
     const past = page.getByRole('dialog', { name: '前月以前' });
     await expect(past.locator('.cash-month-row')).toHaveText(['2026年11月月末の残高 117,000円', '2026年10月月末の残高 137,000円']);
     await past.locator('.cash-month-row').nth(1).click();
@@ -3980,7 +3992,7 @@ test.describe('残高確認', () => {
     await page.clock.setFixedTime(at('2027-01-10'));
     await page.reload();
     await expect(cards(page).locator('h2')).toHaveText(['2027年1月', '2027年2月']);
-    await page.getByRole('button', { name: '前月以前' }).click();
+    await menuItem(page, '前月以前の記録');
     await expect(past.locator('.cash-month-row')).toHaveText(['2026年12月月末の残高 116,000円']);
   });
 
@@ -3988,7 +4000,7 @@ test.describe('残高確認', () => {
     await seed(page);
     const menu = page.getByRole('dialog', { name: 'メニュー' });
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
-    await expect(menu.locator('.sheet-item, .menu-line')).toHaveText(['最初の残高', '定期引き落とし', '', '新規メモを作成', '新規リストを作成', 'タブの並び替え', '初めに開くタブを選ぶ', 'ゴミ箱', 'バックアップ']);
+    await expect(menu.locator('.sheet-item, .menu-line')).toHaveText(['前月以前の記録', '最初の残高', '定期引き落とし', '', '新規メモを作成', '新規リストを作成', 'タブの並び替え', '初めに開くタブを選ぶ', 'ゴミ箱', 'バックアップ']);
     await menu.getByRole('button', { name: '初めに開くタブを選ぶ' }).click();
     await menu.getByRole('radio', { name: '残高確認' }).click();
     await menu.getByRole('button', { name: 'メニューに戻る' }).click();
@@ -4080,7 +4092,7 @@ test.describe('残高確認', () => {
       await page.goBack(); await expect(dialog(page)).toHaveCount(0);
       await page.goBack(); await expect(screen).toHaveCount(0);
     }
-    await page.getByRole('button', { name: '前月以前' }).click();
+    await menuItem(page, '前月以前の記録');
     await page.waitForTimeout(350);
     expect(await fits('.screen')).toEqual(good);
     await page.locator('.cash-month-row').first().click();
