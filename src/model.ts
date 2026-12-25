@@ -91,11 +91,11 @@ export function initialData(): Data {
 }
 /** 予定のタイトル候補の初期値（予定アプリと同じ）。 */
 export const initialTitles = (): TitleOption[] => ['起床', '準備', '作業', '休憩', '食事', '移動', '就寝'].map((name, i) => ({ id: `title-${i}`, name }));
-/** 経過時間タイトルの候補の初期値。最初の3つは自動入力（ELAPSED_RULES）で使うため、決まった ID を付ける。 */
-export const ELAPSED_WALK = 'elapsed-walk', ELAPSED_TRAIN = 'elapsed-train', ELAPSED_SPARE = 'elapsed-spare';
+/** 経過時間タイトルの候補の初期値。自動入力（ELAPSED_RULES）で使うものは、決まった ID で結びつける。 */
+export const ELAPSED_WALK = 'elapsed-walk', ELAPSED_TRAIN = 'elapsed-train', ELAPSED_SPARE = 'elapsed-spare', ELAPSED_PREP = 'elapsed-prep';
 export const initialElapsedTitles = (): TitleOption[] => [
   { id: ELAPSED_WALK, name: '徒歩移動' }, { id: ELAPSED_TRAIN, name: '電車移動' }, { id: ELAPSED_SPARE, name: '予備' },
-  { id: 'elapsed-move', name: '移動' }, { id: 'elapsed-car', name: '車移動' }, { id: 'elapsed-wait', name: '待機' }, { id: 'elapsed-prep', name: '準備' },
+  { id: 'elapsed-move', name: '移動' }, { id: 'elapsed-car', name: '車移動' }, { id: 'elapsed-wait', name: '待機' }, { id: ELAPSED_PREP, name: '準備' },
 ];
 
 export function createId(): string {
@@ -839,6 +839,7 @@ export const ELAPSED_RULES: readonly ElapsedRule[] = [
   { start: { equals: '出発' }, end: { equals: '亀崎駅出発' }, titleId: ELAPSED_WALK },
   { start: { endsWith: '駅出発' }, end: { endsWith: '駅到着' }, titleId: ELAPSED_TRAIN },
   { start: { endsWith: '到着' }, end: { endsWith: '集合' }, titleId: ELAPSED_SPARE },
+  { start: { equals: '起床' }, end: { equals: '出発' }, titleId: ELAPSED_PREP },
 ];
 const matches = (title: string, m: TitleMatch) => 'equals' in m ? title === m.equals : title.endsWith(m.endsWith);
 /** 区間の前後の時刻のタイトルから、自動で入れる経過時間タイトルの選択肢を決める（なければ null）。削除した選択肢のルールは使わない。 */
@@ -865,6 +866,41 @@ export function fillElapsedTitles(data: Data, k: string, today: string): Data {
     if (id) fill.set(entry.id, id);
   });
   return fill.size ? setDay(data, k, { entries: entries.map(e => fill.has(e.id) ? { ...e, elapsedTitle: '', elapsedTitleId: fill.get(e.id)! } : e) }) : data;
+}
+
+/* ---------- 時刻の自動追加（アプリの決まり。設定画面はない） ---------- */
+/** when：きっかけの時刻の表示されるタイトル（ちょうど同じもの）。その minutesBefore 分前に、title の時刻を追加する。 */
+export type AutoEntryRule = { when: string; minutesBefore: number; title: string };
+/** 自動で追加した時刻も、次のルールのきっかけになる。ルールの追加・変更はここだけで行う。 */
+export const AUTO_ENTRY_RULES: readonly AutoEntryRule[] = [
+  { when: '亀崎駅出発', minutesBefore: 10, title: '出発' },
+  { when: '出発', minutesBefore: 90, title: '起床' },
+];
+/**
+ * 新しく追加した時刻（id）をきっかけに、ルールの時刻を追加する。新しく時刻を追加したときだけ呼ぶ。今日より前の日では何もしない。
+ * 同じタイトルの時刻がきっかけより前にあるとき、追加する時刻が埋まっているとき、前の日になるときは追加しない（続くルールも動かない）。
+ */
+export function addAutoEntries(data: Data, k: string, id: string, today: string): Data {
+  let trigger = data.days[k]?.entries.find(e => e.id === id);
+  if (k < today || !trigger) return data;
+  const used = new Set<AutoEntryRule>(), queue: Entry[] = [trigger]; // 同じルールは1回だけ（終わりなく続かないように）
+  while ((trigger = queue.shift())) {
+    const title = displayTitle(trigger, data.titles).trim(), from = absoluteTime(trigger);
+    for (const rule of AUTO_ENTRY_RULES) {
+      if (rule.when !== title || used.has(rule)) continue;
+      used.add(rule);
+      const at = from - rule.minutesBefore, entries = data.days[k].entries;
+      if (at < 0 || entries.some(e => absoluteTime(e) === at || absoluteTime(e) < from && displayTitle(e, data.titles).trim() === rule.title)) continue;
+      const option = activeTitles(data).find(t => t.name === rule.title), minutes = at % 1440;
+      const added: Entry = {
+        id: createId(), time: `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`, nextDay: at >= 1440,
+        freeTitle: option ? '' : rule.title, titleId: option?.id ?? null, elapsedTitle: '', elapsedTitleId: null,
+      };
+      data = saveEntry(data, k, added);
+      queue.push(added);
+    }
+  }
+  return data;
 }
 
 /** タイトル候補を追加・変更する（同じ名前は登録できない）。key で予定タイトル一覧と経過時間タイトル一覧を選ぶ。 */

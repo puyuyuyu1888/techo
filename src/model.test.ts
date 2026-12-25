@@ -9,7 +9,7 @@ import {
   allOccurrences, changeRule, commitDailyItem, dailyItemsOn, dailyPendingCount, dateLabel, deleteDailyItem, deleteRule, finishRule,
   isDailyChecked, moveDailyItem, newDailyItem, newRule, nthWeekday, occurrencesOf, recDueCount, ruleText, setDailyCheck, setDailyName,
   setRuleName, toggleOccurrence,
-  autoElapsedTitleId, elapsedDisplay, ELAPSED_RULES, ELAPSED_SPARE, ELAPSED_TRAIN, ELAPSED_WALK, fillElapsedTitles, hasElapsedTitle, initialElapsedTitles, withElapsedTitle,
+  autoElapsedTitleId, elapsedDisplay, ELAPSED_RULES, ELAPSED_PREP, addAutoEntries, ELAPSED_SPARE, ELAPSED_TRAIN, ELAPSED_WALK, fillElapsedTitles, hasElapsedTitle, initialElapsedTitles, withElapsedTitle,
   calendarDays, currentRow, displayTitle, formatElapsed, initialTitles, removeEntry, saveEntry, saveTitle, setDay, setElapsedTitle, timelineRows,
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup, emptyBalance,
@@ -585,7 +585,9 @@ describe('経過時間タイトル（自由入力・選択・自動入力）', (
   });
   it('自動入力のルール（表示されるタイトル全体で判断。上から順に最初に当てはまったもの）', () => {
     const list = initialElapsedTitles();
-    expect(ELAPSED_RULES).toHaveLength(3);
+    expect(ELAPSED_RULES).toHaveLength(4);
+    expect(autoElapsedTitleId('起床', '出発', list)).toBe(ELAPSED_PREP);
+    expect(autoElapsedTitleId('起床', '亀崎駅出発', list)).toBeNull();
     expect(autoElapsedTitleId('出発', '亀崎駅出発', list)).toBe(ELAPSED_WALK);
     expect(autoElapsedTitleId(' 出発 ', '亀崎駅出発', list)).toBe(ELAPSED_WALK);
     expect(autoElapsedTitleId('家を出発', '亀崎駅出発', list)).toBeNull();
@@ -611,6 +613,51 @@ describe('経過時間タイトル（自由入力・選択・自動入力）', (
     expect(fillElapsedTitles(d, '2026-12-14', '2026-12-15')).toBe(d);               // 過去の日
     expect(fillElapsedTitles(filled, '2026-12-14', '2026-12-14')).toBe(filled);     // 変わるものがなければそのまま
     expect(fillElapsedTitles(d, '2026-12-20', '2026-12-14')).toBe(d);               // 予定のない日
+  });
+  describe('時刻の自動追加', () => {
+    const K = '2026-12-14';
+    const add = (data: Data, e: Entry, today = K) => fillElapsedTitles(addAutoEntries(saveEntry(data, K, e), K, e.id, today), K, today);
+    const view = (data: Data) => [...day(data, K)].sort((a, b) => minutes(a) - minutes(b))
+      .map(e => `${e.nextDay ? '翌' : ''}${e.time} ${displayTitle(e, data.titles)}/${elapsedDisplay(e, data.elapsedTitles)}`);
+    const minutes = (e: Entry) => Number(e.time.slice(0, 2)) * 60 + Number(e.time.slice(3)) + (e.nextDay ? 1440 : 0);
+
+    it('亀崎駅出発→10分前に出発→90分前に起床と続く。選択肢があれば選択、なければ・削除済みなら自由入力', () => {
+      const d = add(initialData(), E('a', '7:00', ' 亀崎駅出発 '));
+      expect(view(d)).toEqual(['05:20 起床/準備', '06:50 出発/徒歩移動', '07:00  亀崎駅出発 /']);
+      expect(day(d, K).find(e => e.time === '05:20')).toMatchObject({ freeTitle: '', titleId: 'title-0', elapsedTitle: '', elapsedTitleId: ELAPSED_PREP });
+      expect(day(d, K).find(e => e.time === '06:50')).toMatchObject({ freeTitle: '出発', titleId: null });
+      expect(new Set(day(d, K).map(e => e.id)).size).toBe(3);
+      let t = saveTitle(removeTitle(initialData(), 'title-0'), { id: 'dep', name: '出発' });
+      t = add(t, E('a', '07:00', '亀崎駅', 'dep'));               // 自由入力＋選択
+      expect(day(t, K).find(e => e.time === '06:50')).toMatchObject({ freeTitle: '', titleId: 'dep' });
+      expect(day(t, K).find(e => e.time === '05:20')).toMatchObject({ freeTitle: '起床', titleId: null });
+      expect(view(add(initialData(), E('a', '08:00', '家を出発')))).toEqual(['08:00 家を出発/']);
+    });
+    it('追加しないとき：今日より前の日、同じタイトルが前にある、時刻が埋まっている、前の日になる。続くルールも動かない', () => {
+      expect(view(add(initialData(), E('a', '07:00', '亀崎駅出発'), '2026-12-15'))).toEqual(['07:00 亀崎駅出発/']);
+      const with1 = (e: Entry) => setDay(initialData(), K, { entries: [e] });
+      expect(view(add(with1(E('x', '06:00', '出発')), E('a', '07:00', '亀崎駅出発')))).toEqual(['06:00 出発/徒歩移動', '07:00 亀崎駅出発/']);
+      expect(view(add(with1(E('x', '06:50', '朝食')), E('a', '07:00', '亀崎駅出発')))).toEqual(['06:50 朝食/', '07:00 亀崎駅出発/']);
+      expect(view(add(with1(E('x', '05:00', '', 'title-0')), E('a', '07:00', '亀崎駅出発')))).toEqual(['05:00 起床/準備', '06:50 出発/徒歩移動', '07:00 亀崎駅出発/']);
+      expect(view(add(with1(E('x', '05:20', '朝食')), E('a', '07:00', '亀崎駅出発')))).toEqual(['05:20 朝食/', '06:50 出発/徒歩移動', '07:00 亀崎駅出発/']);
+      // 同じタイトルがきっかけより後にあるだけなら追加する
+      expect(view(add(with1(E('x', '20:00', '', 'title-0')), E('a', '08:00', '出発')))).toEqual(['06:30 起床/準備', '08:00 出発/', '20:00 起床/']);
+      expect(view(add(initialData(), E('a', '01:00', '出発')))).toEqual(['01:00 出発/']);
+      expect(view(add(initialData(), E('a', '01:30', '出発')))).toEqual(['00:00 起床/準備', '01:30 出発/']);
+      expect(view(add(initialData(), E('a', '00:05', '亀崎駅出発')))).toEqual(['00:05 亀崎駅出発/']);
+    });
+    it('翌日の時刻：計算した時刻が翌日の範囲なら翌日の印を付け、その日の範囲なら付けない', () => {
+      const N = { nextDay: true };
+      expect(view(add(initialData(), E('a', '01:00', '亀崎駅出発', null, N)))).toEqual(['23:20 起床/準備', '翌00:50 出発/徒歩移動', '翌01:00 亀崎駅出発/']);
+      expect(view(add(initialData(), E('a', '00:10', '亀崎駅出発', null, N)))).toEqual(['22:30 起床/準備', '翌00:00 出発/徒歩移動', '翌00:10 亀崎駅出発/']);
+      // 同じ時刻でも翌日の印が違えば別の時刻
+      expect(view(add(setDay(initialData(), K, { entries: [E('x', '00:50', '夜食')] }), E('a', '01:00', '亀崎駅出発', null, N))))
+        .toEqual(['00:50 夜食/', '23:20 起床/準備', '翌00:50 出発/徒歩移動', '翌01:00 亀崎駅出発/']);
+    });
+    it('間に追加したときは、今ある経過時間タイトルを前半に残し、後半は空欄から自動入力する', () => {
+      const d = setDay(initialData(), K, { entries: [E('x', '04:00', '夜勤', null, { elapsedTitle: '自分で' }), E('y', '09:00', '会社')] });
+      expect(view(add(d, E('a', '07:00', '亀崎駅出発')))).toEqual(['04:00 夜勤/自分で', '05:20 起床/準備', '06:50 出発/徒歩移動', '07:00 亀崎駅出発/', '09:00 会社/']);
+    });
   });
 });
 

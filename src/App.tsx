@@ -9,7 +9,7 @@ import {
   newRule, occKey, occurrencesOf, recDueCount, ruleText, sameSet, setDailyCheck, setDailyName, setRuleName, finishRule, todayKey, toggleOccurrence,
   type Data, type ListChild, type ListTab, type MemoTab, type Tab, type TrashEntry, type UserTab, type UserTabType,
   calendarDays, currentRow, dayLabel, displayTitle, dowOfKey, emptyDay, formatElapsed, hasSchedule, parseKey, pointTime, removeEntry, saveEntry,
-  saveTitle, setDay, setElapsedTitle, shiftDay, timelineRows, type Entry, type TitleOption, elapsedDisplay, hasElapsedTitle, fillElapsedTitles, withElapsedTitle, type TitleListKey,
+  saveTitle, setDay, setElapsedTitle, shiftDay, timelineRows, type Entry, type TitleOption, elapsedDisplay, hasElapsedTitle, fillElapsedTitles, addAutoEntries, withElapsedTitle, type TitleListKey,
   activeTitles, applyPreset, buildAiReview, clearEntries, findPreset, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries,
   removePreset, removeTitle, renamePreset, savePreset, setPresetEntries, upsertEntry, type Preset,
   backupFilename, parseBackup, serializeBackup,
@@ -1703,6 +1703,10 @@ const CHANGELOG: readonly ChangelogDay[] = [
     '予定のない日に、プリセットをすぐ読み込めるボタンを付けました',
     '現金管理と残高確認の「前月以前」を、メニューの「前月以前の記録」に移しました',
   ] },
+  { date: '2026.12.26', items: [
+    '「亀崎駅出発」を入れると10分前に「出発」を、「出発」を入れると90分前に「起床」を、自動で追加するようにしました',
+    '「起床」と「出発」の間の経過時間に、「準備」が自動で入るようにしました',
+  ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
   const body = useRef<HTMLDivElement>(null);
@@ -3109,8 +3113,12 @@ export default function App() {
       onSave={async (entry, created) => {
         let next = dataRef.current!;
         for (const option of created) next = saveTitle(next, option);
+        const date = entryEditor.date, now = todayKey();
+        next = saveEntry(next, date, entry);
+        // 新しく追加したときだけ、決まった時刻（出発・起床）も一緒に追加する（今日より前の日は除く）
+        if (entryEditor.mode === 'new') next = addAutoEntries(next, date, entry.id, now);
         // 時刻を追加・変更したら、タイトルが空の経過時間に自動で入れる（今日より前の日は除く）
-        await commitNow(fillElapsedTitles(saveEntry(next, entryEditor.date, entry), entryEditor.date, todayKey()));
+        await commitNow(fillElapsedTitles(next, date, now));
         setEntryEditor(null);
       }}
       onDelete={async () => {
