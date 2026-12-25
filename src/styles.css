@@ -724,6 +724,8 @@ textarea.text {
 .sch .day-jump { flex: none; padding: 0 3px; border: 0; background: transparent; color: var(--s-muted); font-size: 12px; white-space: nowrap; }
 .day-jump > span { display: block; padding: 4px 9px; border: 1px solid var(--s-line); border-radius: 14px; line-height: 1.4; }
 .sch .day-jump-today { color: var(--s-text); } /* 「今日に戻る」：カレンダーの「今月に戻る」と同じ色（枠は同じ --s-line） */
+/* 「過去 2」「隠す」：形は「翌日 ›」と同じ。＋ と押し間違えないよう間を空ける */
+.day-past { margin-right: 4px; }
 .date-weekday { display: block; height: 18px; line-height: 18px; margin: 2px 0 -20px; font-size: 12px; color: var(--s-muted); letter-spacing: .04em; }
 .day-meta { display: flex; align-items: center; gap: 8px; padding: 25px 0 23px; border-bottom: 1px solid var(--s-line); }
 .day-title { flex: 1; min-width: 0; width: 0; border: 0; background: transparent; border-radius: 0; font-size: 22px !important; font-weight: 550; padding: 0; line-height: 1.5; }

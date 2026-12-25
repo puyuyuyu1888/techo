@@ -768,7 +768,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '日曜日に、その週のバックアップがまだのときはお知らせを出し、すぐに書き出せるようにしました',
       '新しく始めたときに、バックアップのファイルから元に戻せるようにしました',
     ]);
-    await expect(history.locator('.changelog-day li')).toHaveCount(103);
+    await expect(history.locator('.changelog-day li')).toHaveCount(104);
     await expect(entriesOn('2026.12.26')).toHaveText([
       '「亀崎駅出発」を入れると10分前に「出発」を、「出発」を入れると90分前に「起床」を、自動で追加するようにしました',
       '「起床」と「出発」の間の経過時間に、「準備」が自動で入るようにしました',
@@ -779,6 +779,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '日付の画面に、持ち物などをメモできるチェックリストを付けました（時刻を入力するカードの下の「リスト追加」から作れます）',
       'チェックリストは、その日の2日後以降にアプリを開いたとき、自動で削除されます',
       'プリセットにチェックリストも保存できるようにしました',
+      '「今日の予定」で、過ぎた予定を直前のもの以外隠し、「過去」ボタンで表示できるようにしました',
     ]);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
@@ -5353,6 +5354,152 @@ test.describe('日ごとのチェックリスト', () => {
     await expect(page.locator('.screen .checklist .text')).toHaveCount(2);
     await page.waitForFunction(() => document.getAnimations().length === 0);
     expect(await fits('.screen .checklist, .screen .checklist *')).toBe(true);
+    expect(errors).toEqual([]);
+  });
+});
+
+/* ---------- 「今日の予定」タブで、過ぎた予定を隠す（2026-12-26） ---------- */
+test.describe('過ぎた予定を隠す', () => {
+  const D = '2026-12-20', NEXT = '2026-12-21';
+  const E = (time: string, freeTitle: string, nextDay = false) => ({ id: `${time}${nextDay}`, time, nextDay, freeTitle, titleId: null, elapsedTitle: '', elapsedTitleId: null });
+  const DAY = [E('08:00', '起床'), E('09:00', '家'), E('10:00', '駅'), E('12:00', '会社'), E('00:30', '帰宅', true)];
+  const at = (time: string) => new Date(`${D}T${time}+09:00`);
+  const times = (page: Page) => page.locator('.page .entry-content .entry-title');
+  const elapsed = (page: Page) => page.locator('.page .elapsed-row');
+  const button = (page: Page) => page.locator('.page .day-past');
+  const heading = (page: Page) => page.locator('.page .day-head h1');
+  const ALL = ['起床', '家', '駅', '会社', '帰宅'];
+  async function seed(page: Page, time: string, entries: object[] = DAY) {
+    await page.clock.setFixedTime(at(time));
+    await open(page);
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await expect.poll(() => savedActive(page)).toBe('daily');
+    const data = await savedData(page);
+    data.days = { [D]: { title: '旅行', entries, checklist: [{ id: 'c', text: '傘', done: false }] }, [NEXT]: { title: '', entries: DAY } };
+    data.presets = [{ id: 'p', name: '通勤', entries: DAY.map(({ id: _i, ...e }) => e) }];
+    data.activeId = 'today';
+    await page.evaluate(async value => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('techo-v1', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+      await new Promise<void>((resolve, reject) => { const tx = db.transaction('app', 'readwrite'); tx.objectStore('app').put(value, 'data'); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); });
+      db.close();
+    }, data);
+    await page.reload();
+    await expect(activeTab(page)).toHaveText('今日の予定');
+  }
+  const comeBack = async (page: Page, time: string) => {
+    await page.clock.setFixedTime(at(time));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  };
+
+  test('直前の時刻より上の時刻と経過時間を順に隠す。最初の時刻より前は隠さず、最後の時刻を過ぎたら最後だけ。件数も合う', async ({ page }) => {
+    await seed(page, '07:59:00');
+    for (const [time, rows, gaps, label] of [
+      ['07:59:00', ALL, 4, null], ['08:00:00', ALL, 4, null], ['08:59:59', ALL, 4, null],
+      ['09:00:00', ALL.slice(1), 3, '過去 1'], ['11:59:00', ALL.slice(2), 2, '過去 2'],
+      ['12:00:00', ALL.slice(3), 1, '過去 3'], ['23:59:00', ALL.slice(3), 1, '過去 3'], // 翌日 0:30 はまだ先
+    ] as const) {
+      await comeBack(page, time);
+      await expect(times(page)).toHaveText([...rows]);
+      await expect(elapsed(page)).toHaveCount(gaps);
+      if (label) await expect(button(page)).toHaveText(label); else await expect(button(page)).toHaveCount(0);
+    }
+    await expect(page.locator('.page .timeline-row').nth(1).locator('.current-icon')).toBeVisible(); // 「▶」は直前の時刻のすぐ下
+    await expect(page.locator('.page .day-remain')).toHaveText('あと0:31');
+    await expect(page.locator('.page .checklist')).toContainText('傘');
+    expect((await savedData(page)).days[D].entries).toHaveLength(5); // データは変えない
+    await seed(page, '13:00:00', DAY.slice(0, 4));
+    await expect(times(page)).toHaveText(['会社']);
+    await expect(elapsed(page)).toHaveCount(0);
+    await expect(button(page)).toHaveText('過去 3');
+  });
+
+  test('開いたまま分が変わると、過ぎた予定が隠れる', async ({ page }) => {
+    await seed(page, '08:30:00');
+    await page.clock.install({ time: at('09:59:30') });
+    await page.reload();
+    await expect(times(page)).toHaveText(ALL.slice(1));
+    await page.clock.runFor(40000);
+    await expect(times(page)).toHaveText(ALL.slice(2));
+    await expect(button(page)).toHaveText('過去 2');
+  });
+
+  test('「過去」で表示し「隠す」で戻す。時刻が過ぎても表示のまま。タブを移る・開き直すと隠れる。ほかの画面では隠れない', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await seed(page, '10:30:00');
+    await button(page).tap();
+    await expect(button(page)).toHaveText('隠す');
+    await expect(times(page)).toHaveText(ALL);
+    await expect(elapsed(page)).toHaveCount(4);
+    await comeBack(page, '12:30:00');
+    await expect(page.locator('.page .day-remain')).toHaveText('あと12:00');
+    await expect(times(page)).toHaveText(ALL);
+    await button(page).tap();
+    await expect(button(page)).toHaveText('過去 3');
+    await expect(times(page)).toHaveText(ALL.slice(3));
+    // 隠れていてもコピーには入る
+    await menuItem(page, 'AI確認用コピー');
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('起床');
+    // 翌日は全部。今日に戻っても表示の状態は変わらない
+    await button(page).tap();
+    await page.getByRole('button', { name: '翌日', exact: true }).tap();
+    await expect(heading(page)).toHaveText('12月21日');
+    await expect(times(page)).toHaveText(ALL);
+    await expect(button(page)).toHaveCount(0);
+    await page.getByRole('button', { name: '今日に戻る' }).tap();
+    await expect(heading(page)).toHaveText('12月20日');
+    await expect(button(page)).toHaveText('隠す');
+    // カレンダー・予定一覧から開いた今日は全部
+    for (const tab of ['カレンダー', '予定一覧']) {
+      await page.getByRole('tab', { name: tab }).click();
+      await page.locator('.page').getByRole('button', { name: tab === 'カレンダー' ? new RegExp(`^${D}`) : /旅行/ }).first().click();
+      await expect(heading(page)).toHaveText('12月20日');
+      await expect(times(page)).toHaveText(ALL);
+      await expect(button(page)).toHaveCount(0);
+    }
+    await page.getByRole('tab', { name: '今日の予定' }).click();
+    await expect(button(page)).toHaveText('過去 3');
+    await expect(times(page)).toHaveText(ALL.slice(3));
+    await button(page).tap();
+    await expect(times(page)).toHaveText(ALL);
+    await page.reload();
+    await expect(button(page)).toHaveText('過去 3');
+    // プリセットの編集画面も全部
+    await menuItem(page, 'プリセット管理');
+    await page.getByRole('button', { name: 'プリセットの編集' }).click();
+    await page.getByRole('button', { name: '通勤を編集' }).click();
+    await expect(page.getByRole('dialog', { name: '通勤' }).locator('.entry-content')).toHaveCount(5);
+    await page.goBack(); await page.goBack(); await page.goBack();
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    // 全削除は、隠れている予定も消す
+    await menuItem(page, 'この日の予定を全削除');
+    await page.locator('dialog[open]').getByRole('button', { name: /削除/ }).last().click();
+    await expect(button(page)).toHaveCount(0);
+    await expect.poll(async () => (await savedData(page)).days[D].entries).toEqual([]);
+  });
+
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：見た目が「翌日 ›」と同じで、タイトル・「過去」・＋ が重ならない`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    page.on('pageerror', e => errors.push(String(e)));
+    await page.setViewportSize({ width, height: 780 });
+    await seed(page, '23:50:00', [...Array.from({ length: 12 }, (_, i) => E(`${String(i + 6).padStart(2, '0')}:00`, `予定${i}`)), E('00:30', '帰宅', true)]);
+    await expect(button(page)).toHaveText('過去 11');
+    const look = (sel: string) => page.locator(sel).evaluate(e => {
+      const pick = (el: Element) => { const s = getComputedStyle(el); return [s.color, s.fontSize, s.fontWeight, s.padding, s.border, s.borderRadius, s.backgroundColor, s.lineHeight, el.getBoundingClientRect().height]; };
+      return [pick(e), pick(e.firstElementChild!)];
+    });
+    for (const text of ['過去 11', '隠す']) {
+      await expect(button(page)).toHaveText(text);
+      expect(await look('.page .day-past')).toEqual(await look('.page .day-jump[aria-label="翌日"]'));
+      const [t, b, p] = await Promise.all([page.locator('.page').getByLabel('日付タイトル'), button(page), page.locator('.page .add-time')].map(async l => (await l.boundingBox())!));
+      expect(t.width).toBeGreaterThanOrEqual(140);
+      expect(t.x + t.width).toBeLessThanOrEqual(b.x);
+      expect(p.x - (b.x + b.width)).toBeGreaterThanOrEqual(8);
+      expect(Math.min(b.width, b.height, p.width, p.height)).toBeGreaterThanOrEqual(44);
+      expect(p.x + p.width).toBeLessThanOrEqual(width);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      await button(page).tap();
+    }
     expect(errors).toEqual([]);
   });
 });

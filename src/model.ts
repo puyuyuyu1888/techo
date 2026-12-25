@@ -1142,6 +1142,12 @@ export function currentRow(k: string, entries: readonly Entry[], now: Date): str
   const start = sorted.find((e, i) => sorted[i + 1] && absoluteTime(e) < cur && cur < absoluteTime(sorted[i + 1]));
   return start ? `elapsed:${start.id}` : undefined;
 }
+/** 「今日の予定」タブで隠す時刻：今日の、直前の時刻（今ちょうどを含む、過ぎた中で一番新しい時刻）より前のもの。 */
+export function pastEntries(k: string, entries: readonly Entry[], now: Date): Entry[] {
+  if (k !== todayKey(now)) return [];
+  const cur = now.getHours() * 60 + now.getMinutes(), latest = Math.max(...entries.map(absoluteTime).filter(t => t <= cur));
+  return entries.filter(e => absoluteTime(e) < latest);
+}
 /** 今日の、今より後の一番近い時刻までの残り（分。分の単位で比べる）。今日でない・もう時刻がないなら null。 */
 export function minutesToNext(k: string, entries: readonly Entry[], now: Date): number | null {
   if (k !== todayKey(now)) return null;

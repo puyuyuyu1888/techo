@@ -8,7 +8,7 @@ import {
   dailyItemsOn, dailyPendingCount, dateLabel, daysBefore, deleteDailyItem, deleteRule, isDailyChecked, moveDailyItem, moveRule, newDailyItem,
   newRule, occKey, occurrencesOf, recDueCount, ruleText, sameSet, setDailyCheck, setDailyName, setRuleName, finishRule, todayKey, toggleOccurrence,
   type Data, type ListChild, type ListTab, type MemoTab, type Tab, type TrashEntry, type UserTab, type UserTabType,
-  calendarDays, currentRow, dayLabel, displayTitle, dowOfKey, emptyDay, formatElapsed, hasSchedule, parseKey, pointTime, removeEntry, saveEntry,
+  calendarDays, currentRow, pastEntries, dayLabel, displayTitle, dowOfKey, emptyDay, formatElapsed, hasSchedule, parseKey, pointTime, removeEntry, saveEntry,
   saveTitle, setDay, setElapsedTitle, shiftDay, timelineRows, type Entry, type TitleOption, elapsedDisplay, hasElapsedTitle, fillElapsedTitles, addAutoEntries, withElapsedTitle, type TitleListKey,
   activeTitles, applyPreset, buildAiReview, clearEntries, findPreset, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries,
   removePreset, removeTitle, renamePreset, savePreset, setPresetEntries, upsertEntry, type Preset,
@@ -995,11 +995,11 @@ function ElapsedContent({ title, minutes, preview, onEdit }: { title: string; mi
   return <button type="button" className="elapsed-content" aria-label={`${title}${duration}を編集`} tabIndex={preview ? -1 : undefined}
     onClick={preview ? undefined : onEdit}><span className="entry-title">{title}</span><span className="entry-duration">{duration}</span></button>;
 }
-/** 時刻・経過時間の一覧。今日の画面では、現在時刻にあたる行に「▶」を付ける。 */
-function Timeline({ entries, titles, elapsedTitles, active, preview, onEdit, onEditElapsed }: {
-  entries: Entry[]; titles: TitleOption[]; elapsedTitles: TitleOption[]; active?: string; preview: boolean; onEdit: (id: string) => void; onEditElapsed: (id: string) => void;
+/** 時刻・経過時間の一覧。今日の画面では、現在時刻にあたる行に「▶」を付ける。hidden の時刻と、そのすぐ下の経過時間の行は出さない。 */
+function Timeline({ entries, titles, elapsedTitles, active, hidden = [], preview, onEdit, onEditElapsed }: {
+  entries: Entry[]; titles: TitleOption[]; elapsedTitles: TitleOption[]; active?: string; hidden?: Entry[]; preview: boolean; onEdit: (id: string) => void; onEditElapsed: (id: string) => void;
 }) {
-  return <div className="timeline">{timelineRows(entries).map(row => {
+  return <div className="timeline">{timelineRows(entries).filter(row => !hidden.some(e => e.id === row.entry.id)).map(row => {
     const key = `${row.kind}:${row.entry.id}`, title = displayTitle(row.entry, titles);
     return <div key={key} className={`timeline-row ${row.kind}-row`}>
       <span className="current-slot" aria-label={active === key ? '現在の予定' : undefined}>{active === key && <span className="current-icon">▶</span>}</span>
@@ -1058,10 +1058,11 @@ function Checklist({ items, checks, preview = false, change }: {
 /**
  * 日別画面。左右スワイプで日付を移る（左で翌日、右で前日）。戻る操作で開いたときの画面に戻る。
  * 「今日の予定」タブ（from が 'today'）では、← を出さず、左右スワイプはタブの移動（この画面では受け取らない）にする。
+ * 「今日の予定」タブの今日では、過ぎた時刻を直前のもの以外隠し、「過去」ボタンで表示する（pastShown。タブを移ると隠した状態に戻る）。
  * ヘッダーの右端：今日以外の日を表示しているときは「今日」、「今日の予定」タブでは「翌日 ›」も出す。
  */
-function DayView({ data, date, today, from, preview, db, imageVersion, weather, update, flush, onBack, onMove, onToday, onAddTime, onLoadPreset, onEditTime, onEditElapsed, onImageCount }: {
-  data: Data; date: string; today: string; from: SchedTab | 'today'; preview: boolean; db: AppDatabase | null; imageVersion: number; weather: Weather | null;
+function DayView({ data, date, today, from, preview, db, imageVersion, weather, pastShown = false, onPast, update, flush, onBack, onMove, onToday, onAddTime, onLoadPreset, onEditTime, onEditElapsed, onImageCount }: {
+  data: Data; date: string; today: string; from: SchedTab | 'today'; preview: boolean; db: AppDatabase | null; imageVersion: number; weather: Weather | null; pastShown?: boolean; onPast?: (show: boolean) => void;
   update: (fn: (d: Data) => Data, immediate?: boolean) => void; flush: () => void;
   onBack: () => void; onMove: (delta: number) => void; onToday: () => void; onAddTime: () => void; onLoadPreset: () => void; onEditTime: (id: string) => void; onEditElapsed: (id: string) => void; onImageCount?: (n: number) => void;
 }) {
@@ -1091,6 +1092,7 @@ function DayView({ data, date, today, from, preview, db, imageVersion, weather, 
   const canSwipe = () => !document.querySelector('dialog[open]') && !keyboardOpen();
   const day = data.days[date] ?? emptyDay(), { m, d } = parseKey(date);
   const active = currentRow(date, day.entries, now), remain = date === today ? minutesToNext(date, day.entries, now) : null;
+  const past = from === 'today' && date === today ? pastEntries(date, day.entries, now) : [];
   return <section ref={ref} className="sch day-detail" aria-label="日別予定"
     onPointerDown={!daySwipe ? undefined : e => {
       start.current = !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0) || e.clientX < EDGE || e.clientX > window.innerWidth - EDGE ||
@@ -1126,12 +1128,14 @@ function DayView({ data, date, today, from, preview, db, imageVersion, weather, 
     </header>
     <div className="day-meta">
       <DayTitle key={date} initial={day.title} readOnly={preview} onChange={title => update(x => setDay(x, date, { title }), false)} onFlush={flush} />
+      {past.length > 0 && <button type="button" className="day-jump day-past" tabIndex={preview ? -1 : undefined}
+        onClick={preview ? undefined : () => { blurActive(); onPast?.(!pastShown); }}><span>{pastShown ? '隠す' : `過去 ${past.length}`}</span></button>}
       <button type="button" className="icon-button add-time" aria-label="時刻を追加" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : onAddTime}>＋</button>
     </div>
     <div className="schedule-area">
       {/* 時刻が1件もない今日・未来の日で、プリセットがあるときだけ */}
       {!day.entries.length && date >= today && data.presets.length > 0 && <div className="empty-day"><button type="button" className="today-button" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : onLoadPreset}>プリセットを読み込む</button></div>}
-      <Timeline key={date} entries={day.entries} titles={data.titles} elapsedTitles={data.elapsedTitles} active={active} preview={preview} onEdit={onEditTime} onEditElapsed={onEditElapsed} />
+      <Timeline key={date} entries={day.entries} titles={data.titles} elapsedTitles={data.elapsedTitles} active={active} hidden={pastShown ? [] : past} preview={preview} onEdit={onEditTime} onEditElapsed={onEditElapsed} />
       {!!day.checklist?.length && <Checklist key={`checklist:${date}`} items={day.checklist} checks preview={preview} change={(fn, immediate) => update(x => changeChecklist(x, date, fn), immediate)} />}
       {!preview && db && <DayImages key={`images:${date}`} db={db} date={date} version={imageVersion} onCount={date === today ? onImageCount : undefined} />}
     </div>
@@ -1782,6 +1786,7 @@ const CHANGELOG: readonly ChangelogDay[] = [
     '日付の画面に、持ち物などをメモできるチェックリストを付けました（時刻を入力するカードの下の「リスト追加」から作れます）',
     'チェックリストは、その日の2日後以降にアプリを開いたとき、自動で削除されます',
     'プリセットにチェックリストも保存できるようにしました',
+    '「今日の予定」で、過ぎた予定を直前のもの以外隠し、「過去」ボタンで表示できるようにしました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -2221,6 +2226,7 @@ type ViewContext = {
   moveDay: (from: SchedTab, delta: number) => void;
   todayTabDay: string;
   /** 「今日の予定」タブの表示日を delta 日進める（0 なら今日に戻す）。 */
+  pastShown: boolean; showPast: (show: boolean) => void;
   moveTodayTab: (delta: number) => void;
   openEntry: (date: string, id: string | null) => void;
   openPresetLoad: () => void;
@@ -2255,7 +2261,7 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
   } else if (tab.type === 'today') {
     // 今日の日別画面（カレンダー・予定一覧から開く日別画面と同じデータ）。「翌日 ›」で翌日以降も表示できる（隣のタブとして見せるときは今日）
     const day = preview ? ctx.today : ctx.todayTabDay;
-    body = <DayView data={ctx.data} date={day} today={ctx.today} from="today" preview={preview} db={ctx.db} imageVersion={ctx.imageVersion} weather={ctx.weather} update={ctx.updateData} flush={ctx.flush}
+    body = <DayView data={ctx.data} date={day} today={ctx.today} from="today" preview={preview} db={ctx.db} imageVersion={ctx.imageVersion} weather={ctx.weather} pastShown={ctx.pastShown} onPast={ctx.showPast} update={ctx.updateData} flush={ctx.flush}
       onBack={() => {}} onMove={delta => ctx.moveTodayTab(delta)} onToday={() => ctx.moveTodayTab(0)} onAddTime={() => ctx.openEntry(day, null)} onLoadPreset={ctx.openPresetLoad} onEditTime={id => ctx.openEntry(day, id)} onEditElapsed={id => ctx.openElapsed(day, id)} onImageCount={n => ctx.setTodayImages(n > 0)} />;
   } else if (tab.type === 'calendar' || tab.type === 'agenda') {
     const from = tab.type, day = ctx.dayOpen[from];
@@ -2445,6 +2451,7 @@ export default function App() {
   const [todayImages, setTodayImages] = useState(false);
   // 「今日の予定」タブで表示している日（null は今日。保存しない。今日より前の日にはならない）
   const [todayShown, setTodayShown] = useState<string | null>(null);
+  const [pastShownOn, setPastShownOn] = useState<string | null>(null); // 「今日の予定」タブで「過去」を押して、過ぎた予定を表示している日（保存しない）
   const [weather, setWeather] = useState<Weather | null>(null);
   const dayOpenRef = useRef(dayOpen);
   dayOpenRef.current = dayOpen;
@@ -2666,6 +2673,7 @@ export default function App() {
       return;
     }
     blurActive(); // 入力中の内容を確定・保存し、キーボードを閉じる
+    setPastShownOn(null);
     setTodayShown(null); // 「今日の予定」タブは、ほかのタブから戻ってきたら今日の表示にする
     // カレンダーは毎回今月、予定一覧は毎回今日の位置から（日別画面を開いたままのタブは日別画面のまま）
     if (id === 'calendar' && !dayOpenRef.current.calendar) setCalMonth(monthOf(todayKey()));
@@ -2854,6 +2862,7 @@ export default function App() {
     openDay: (from, k) => { blurActive(); setDayOpen(cur => ({ ...cur, [from]: k })); window.scrollTo(0, 0); },
     moveDay: (from, delta) => setDayOpen(cur => cur[from] ? { ...cur, [from]: shiftDay(cur[from]!, delta) } : cur),
     todayTabDay,
+    pastShown: pastShownOn === today, showPast: show => setPastShownOn(show ? today : null),
     moveTodayTab: delta => { setTodayShown(delta === 0 ? null : shiftDay(todayTabDay, delta)); window.scrollTo(0, 0); },
     setTodayImages,
     weather,

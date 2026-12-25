@@ -10,7 +10,7 @@ import {
   isDailyChecked, moveDailyItem, newDailyItem, newRule, nthWeekday, occurrencesOf, recDueCount, ruleText, setDailyCheck, setDailyName,
   setRuleName, toggleOccurrence,
   autoElapsedTitleId, elapsedDisplay, ELAPSED_RULES, ELAPSED_PREP, addAutoEntries, changeChecklist, commitCheck, dropEmptyChecks, dropOldChecklists, hasSchedule, insertCheck, setPresetChecklist, toggleCheck, type CheckItem, ELAPSED_SPARE, ELAPSED_TRAIN, ELAPSED_WALK, fillElapsedTitles, hasElapsedTitle, initialElapsedTitles, withElapsedTitle,
-  calendarDays, currentRow, displayTitle, formatElapsed, initialTitles, removeEntry, saveEntry, saveTitle, setDay, setElapsedTitle, timelineRows,
+  calendarDays, currentRow, pastEntries, displayTitle, formatElapsed, initialTitles, removeEntry, saveEntry, saveTitle, setDay, setElapsedTitle, timelineRows,
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup, emptyBalance,
   accountsTotal, balanceClosing, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, balanceRuleDate, clearBalancePast, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule,
@@ -971,4 +971,18 @@ describe('日ごとのチェックリスト', () => {
     for (const bad of [null, [{ id: 'a', text: '傘' }], ['傘']]) expect(() => validateData({ ...d, days: { [K]: { title: '', entries: [], checklist: bad } } })).toThrow();
     for (const bad of [null, [1]]) expect(() => validateData({ ...d, presets: [{ ...d.presets[0], checklist: bad }] })).toThrow();
   });
+});
+
+it('「今日の予定」で隠す時刻：直前の時刻（ちょうどを含む）より前だけ。翌日の印・最後の時刻の後・今日以外', () => {
+  const E = (time: string, nextDay = false): Entry => ({ id: time, time, nextDay, freeTitle: '', titleId: null, elapsedTitle: '', elapsedTitleId: null });
+  const entries = [E('00:30', true), E('12:00'), E('08:00'), E('10:00')], K = '2026-12-26';
+  const past = (h: number, m: number, list = entries, k = K) => pastEntries(k, list, new Date(2026, 11, 26, h, m)).map(e => e.id).sort();
+  expect(past(7, 59)).toEqual([]);
+  expect(past(8, 0)).toEqual([]);
+  expect(past(9, 59)).toEqual([]);
+  expect(past(10, 0)).toEqual(['08:00']);
+  expect(past(12, 0)).toEqual(['08:00', '10:00']);
+  expect(past(23, 59)).toEqual(['08:00', '10:00']); // 翌日 0:30 はまだ先
+  expect(past(23, 59, [])).toEqual([]);
+  expect(past(12, 0, entries, '2026-12-27')).toEqual([]);
 });
