@@ -759,7 +759,7 @@ textarea.text {
 .modal-header .icon-button { margin-right: -8px; }
 .modal.has-footer { box-shadow: none; border-radius: 0; }
 .modal.has-footer > section { border-radius: 18px; box-shadow: 0 15px 80px var(--s-shadow); }
-.modal-footer { display: flex; justify-content: flex-end; padding-top: 10px; }
+.modal-footer { display: flex; justify-content: flex-end; gap: 10px; padding-top: 10px; }
 .confirm-text { font-size: 15px; line-height: 1.7; overflow-wrap: anywhere; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
 .field-error { font-size: 13px; color: var(--red); margin-top: 12px; line-height: 1.6; }
@@ -804,6 +804,13 @@ textarea.text {
 .empty-presets { padding: 16px 4px; }
 .screen-body.preset-detail { padding: 0 20px 120px; }
 .preset-meta-space { flex: 1; }
+/* 日ごとのチェックリスト（行の形はリストタブと同じ） */
+.checklist { margin-top: 18px; }
+.checklist-head { margin: 0 4px 8px; font-size: 13px; color: var(--s-muted); }
+.checklist .text { padding-right: 16px; }
+.checklist.plain .text { padding-left: 16px; }
+.sch .checklist-add { display: block; width: 100%; min-height: 48px; padding: 0 16px; border-top: 1px solid var(--line); text-align: left; color: var(--text-sub); font-size: 15px; }
+.sch .checklist-add:active { background: rgba(255, 255, 255, .05); }
 /* 日ごとの画像：1枚ずつ縦に並べ、画面の横幅の90%で中央に表示する。縦横比を保ち、切り取らず、小さい画像は引き伸ばさない */
 .day-images { display: flex; flex-direction: column; align-items: center; gap: 12px; margin-top: 16px; }
 .day-image { display: block; max-width: min(90vw, 432px); width: auto; height: auto; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-user-drag: none; }

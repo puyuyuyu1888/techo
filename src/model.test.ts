@@ -9,7 +9,7 @@ import {
   allOccurrences, changeRule, commitDailyItem, dailyItemsOn, dailyPendingCount, dateLabel, deleteDailyItem, deleteRule, finishRule,
   isDailyChecked, moveDailyItem, newDailyItem, newRule, nthWeekday, occurrencesOf, recDueCount, ruleText, setDailyCheck, setDailyName,
   setRuleName, toggleOccurrence,
-  autoElapsedTitleId, elapsedDisplay, ELAPSED_RULES, ELAPSED_PREP, addAutoEntries, ELAPSED_SPARE, ELAPSED_TRAIN, ELAPSED_WALK, fillElapsedTitles, hasElapsedTitle, initialElapsedTitles, withElapsedTitle,
+  autoElapsedTitleId, elapsedDisplay, ELAPSED_RULES, ELAPSED_PREP, addAutoEntries, changeChecklist, commitCheck, dropEmptyChecks, dropOldChecklists, hasSchedule, insertCheck, setPresetChecklist, toggleCheck, type CheckItem, ELAPSED_SPARE, ELAPSED_TRAIN, ELAPSED_WALK, fillElapsedTitles, hasElapsedTitle, initialElapsedTitles, withElapsedTitle,
   calendarDays, currentRow, displayTitle, formatElapsed, initialTitles, removeEntry, saveEntry, saveTitle, setDay, setElapsedTitle, timelineRows,
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup, emptyBalance,
@@ -908,5 +908,67 @@ describe('カウントダウン', () => {
     for (const bad of [null, { date: 'x', name: '' }, { date: T }]) expect(() => validateData({ ...base, countdown: bad })).toThrow();
     for (const bad of [null, {}, [{ date: T, name: '' }], [C('a', 'x')], [C('a', T), C('a', T)]]) expect(() => validateData({ ...base, countdowns: bad })).toThrow();
     expect(isUntouched(d, emptyBalance())).toBe(false);
+  });
+});
+
+describe('日ごとのチェックリスト', () => {
+  const K = '2026-12-25';
+  const I = (id: string, text: string, done = false): CheckItem => ({ id, text, done });
+  const E = (id: string, time: string): Entry => ({ id, time, nextDay: false, freeTitle: '予定', titleId: null, elapsedTitle: '', elapsedTitleId: null });
+  const put = (d: Data, k: string, ...items: CheckItem[]) => changeChecklist(d, k, () => items);
+  const shown = (d: Data, k = K) => d.days[k]?.checklist?.map(i => `${i.done ? '✓' : ''}${i.text}`);
+  it('追加・確定・チェック。最後の項目を消すとチェックリストも日の記録もなくなる', () => {
+    let list = insertCheck(insertCheck([], 'a'), 'b');
+    list = insertCheck(list, 'c', 'a');
+    expect(list.map(i => i.id)).toEqual(['a', 'c', 'b']);
+    expect(commitCheck([I('a', ' 傘\n '), I('b', ' ')], 'a')).toEqual([I('a', '傘'), I('b', ' ')]);
+    expect(commitCheck([I('a', '傘'), I('b', ' ')], 'b')).toEqual([I('a', '傘')]);
+    expect(toggleCheck(toggleCheck([I('a', '傘')], 'a'), 'a')).toEqual([I('a', '傘')]);
+    const d = put(initialData(), K, I('a', '傘', true));
+    expect(shown(d)).toEqual(['✓傘']);
+    expect(put(d, K)).toEqual(initialData());
+    expect(setDay(put(setDay(initialData(), K, { title: '旅行' }), K, I('a', '傘')), K, { title: '' }).days[K].checklist).toHaveLength(1);
+    expect(shown(dropEmptyChecks(put(d, K, I('a', '傘'), I('b', '')))!)).toEqual(['傘']);
+    expect(dropEmptyChecks(d)).toBe(d);
+  });
+  it('「今日の予定」タブの条件には入れ、カレンダーの点・AI確認用コピー・全削除には関係しない', () => {
+    const d = put(initialData(), K, I('a', '傘'));
+    expect([dayHasSchedule(d, K), hasSchedule(d, K), isUntouched(d, emptyBalance())]).toEqual([true, false, false]);
+    const both = setDay(d, K, { entries: [E('e', '08:00')] });
+    expect(shown(clearEntries(both, K))).toEqual(['傘']);
+    expect(buildAiReview(K, both.days[K].entries, both.titles, both.elapsedTitles)).not.toContain('傘');
+  });
+  it('前日より前の日のチェックリストだけを消す（予定は残す）', () => {
+    let d = setDay(initialData(), '2026-12-23', { title: '古い日' });
+    for (const k of ['2026-12-22', '2026-12-23', '2026-12-24', K]) d = put(d, k, I('a', '傘'));
+    const next = dropOldChecklists(d, '2026-12-24');
+    expect(Object.keys(next.days).sort()).toEqual(['2026-12-23', '2026-12-24', '2026-12-25']);
+    expect(next.days['2026-12-23']).toEqual({ title: '古い日', entries: [] });
+    expect(dropOldChecklists(next, '2026-12-24')).toBe(next);
+  });
+  it('プリセット：文字だけを保存し、未チェックで入れる。上書き・追加・チェックリストなし・古い日', () => {
+    const src = put(setDay(initialData(), K, { entries: [E('e', '08:00')] }), K, I('a', '傘', true), I('b', '財布'));
+    let d = savePreset(src, K, '通勤', 'p');
+    expect(d.presets[0].checklist).toEqual(['傘', '財布']);
+    expect(() => savePreset(put(initialData(), K, I('a', '傘')), K, 'x')).toThrow('この日には予定がありません。');
+    const T = '2026-12-30', load = (x: Data, mode: 'add' | 'replace', on = true) => applyPreset(x, T, 'p', mode, on).data;
+    expect(shown(load(d, 'add'), T)).toEqual(['傘', '財布']);
+    const has = put(d, T, I('x', '財布', true), I('y', '本'));
+    expect(shown(load(has, 'add'), T)).toEqual(['✓財布', '本', '傘']);
+    expect(shown(load(has, 'replace'), T)).toEqual(['傘', '財布']);
+    expect(shown(load(has, 'replace', false), T)).toEqual(['✓財布', '本']);
+    const plain = setPresetChecklist(has, 'p', [I('a', ' ')]);
+    expect(plain.presets[0]).not.toHaveProperty('checklist');
+    expect(shown(load(plain, 'replace'), T)).toEqual(['✓財布', '本']);
+    d = setPresetChecklist(d, 'p', [I('a', ' 鍵 '), I('b', '')]);
+    expect(d.presets[0].checklist).toEqual(['鍵']);
+    expect(savePreset(setDay(d, K, { checklist: [] }), K, '通勤').presets).toEqual([{ id: 'p', name: '通勤', entries: d.presets[0].entries }]); // 同じ名前で上書き
+  });
+  it('保存・バックアップに含まれ、ない古い形も読める。形の違うものは読まない', () => {
+    const d = savePreset(put(setDay(initialData(), K, { entries: [E('e', '08:00')] }), K, I('a', '傘', true)), K, '通勤', 'p');
+    expect(parseBackup(serializeBackup(d)).data).toEqual(d);
+    expect(validateData(JSON.parse(JSON.stringify(setDay(initialData(), K, { title: 'x' })))).days[K]).toEqual({ title: 'x', entries: [] });
+    for (const bad of [null, [{ id: 'a', text: '傘' }], ['傘']]) expect(() => validateData({ ...d, days: { [K]: { title: '', entries: [], checklist: bad } } })).toThrow();
+    for (const bad of [null, [1]]) expect(() => validateData({ ...d, presets: [{ ...d.presets[0], checklist: bad }] })).toThrow();
   });
 });

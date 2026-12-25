@@ -768,7 +768,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '日曜日に、その週のバックアップがまだのときはお知らせを出し、すぐに書き出せるようにしました',
       '新しく始めたときに、バックアップのファイルから元に戻せるようにしました',
     ]);
-    await expect(history.locator('.changelog-day li')).toHaveCount(100);
+    await expect(history.locator('.changelog-day li')).toHaveCount(103);
     await expect(entriesOn('2026.12.26')).toHaveText([
       '「亀崎駅出発」を入れると10分前に「出発」を、「出発」を入れると90分前に「起床」を、自動で追加するようにしました',
       '「起床」と「出発」の間の経過時間に、「準備」が自動で入るようにしました',
@@ -776,6 +776,9 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       'カウントダウンを5つまで作れるようにし、近い順に表示するようにしました',
       'カウントダウンの表示を、名前と日付を左、残りの日数を右に置いて見やすくしました',
       'カウントダウンの表示をタップして、日付や名前を直せるようにしました',
+      '日付の画面に、持ち物などをメモできるチェックリストを付けました（時刻を入力するカードの下の「リスト追加」から作れます）',
+      'チェックリストは、その日の2日後以降にアプリを開いたとき、自動で削除されます',
+      'プリセットにチェックリストも保存できるようにしました',
     ]);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
@@ -4989,6 +4992,367 @@ test.describe('空の日のプリセットのボタン', () => {
     expect(box.y).toBeGreaterThanOrEqual(meta.y + meta.height);
     expect(await loadButton(page).evaluate(el => el.scrollWidth <= el.clientWidth && el.getClientRects().length === 1)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    expect(errors).toEqual([]);
+  });
+});
+
+/* ---------- 日ごとのチェックリスト（2026-12-26） ---------- */
+test.describe('日ごとのチェックリスト', () => {
+  const T = '2026-12-15';
+  const at = (date: string) => new Date(`${date}T10:00:00+09:00`);
+  const list = (page: Page) => page.locator('.page .checklist');
+  const texts = (page: Page) => list(page).locator('.row .text');
+  const box = (page: Page) => page.getByRole('textbox', { name: '項目', exact: true });
+  const ring = (page: Page, name: string) => list(page).getByRole('checkbox', { name, exact: true });
+  const entryCard = (page: Page) => page.getByRole('dialog', { name: '新規時刻入力' });
+  const listButton = (page: Page) => entryCard(page).getByRole('button', { name: 'リスト追加' });
+  const E = (id: string, time: string, freeTitle: string) => ({ id, time, nextDay: false, freeTitle, titleId: null, elapsedTitle: '', elapsedTitleId: null });
+  const I = (text: string, done = false) => ({ id: text, text, done });
+  const saved = async (page: Page, date = T) => ((await savedData(page)).days[date]?.checklist ?? []).map((i: { text: string; done: boolean }) => `${i.done ? '✓' : ''}${i.text}`);
+  const openDay = async (page: Page, date = T) => {
+    await page.getByRole('tab', { name: 'カレンダー' }).click();
+    const back = page.getByRole('button', { name: 'カレンダーに戻る' });
+    if (await back.isVisible()) await back.click();
+    await page.getByRole('button', { name: new RegExp(`^${date}`) }).click();
+  };
+  const addCard = async (page: Page) => { await page.getByRole('button', { name: '時刻を追加' }).click(); await expect(entryCard(page)).toBeVisible(); };
+  /** 保存データを差し替えて開き直す。 */
+  async function begin(page: Page, change: (data: any) => void = () => {}, date = T) {
+    await page.clock.setFixedTime(at(date));
+    await open(page);
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await expect.poll(() => savedActive(page)).toBe('daily');
+    const data = await savedData(page);
+    change(data);
+    await store(page, 'data', data);
+    await page.reload();
+    await expect(page.getByRole('tablist')).toBeVisible();
+  }
+  const store = (page: Page, key: string, value?: unknown) => page.evaluate(async ([key, value]) => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('techo-v1', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+    await new Promise<void>((resolve, reject) => { const tx = db.transaction('app', 'readwrite'), s = tx.objectStore('app'); if (value === undefined) s.delete(key as string); else s.put(value, key as string); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); });
+    db.close();
+  }, [key, value] as const);
+  const marker = (page: Page) => page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('techo-v1', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+    const value = await new Promise(resolve => { const r = db.transaction('app').objectStore('app').get('cleanup:checklists'); r.onsuccess = () => resolve(r.result ?? null); });
+    db.close(); return value;
+  });
+
+  test('「リスト追加」で作るとすぐ入力でき、追加（＋・改行）・修正・チェック・削除ができる。全部チェックしても残り、最後の項目を消すとなくなる', async ({ page }) => {
+    await begin(page, d => { d.days[T] = { title: '', entries: [E('a', '08:00', '家')] }; });
+    await openDay(page);
+    await expect(list(page)).toHaveCount(0);
+    await addCard(page);
+    const image = entryCard(page).getByRole('button', { name: '画像追加' });
+    const [l, i] = [(await listButton(page).boundingBox())!, (await image.boundingBox())!];
+    expect(l.x + l.width).toBeLessThan(i.x);
+    expect([l.y, l.height]).toEqual([i.y, i.height]);
+    await listButton(page).tap();
+    await expect(entryCard(page)).toHaveCount(0);
+    await expect(box(page)).toBeFocused();
+    await expect(list(page)).toContainText('チェックリスト');
+    await page.keyboard.type('傘');
+    await page.keyboard.press('Enter');
+    await expect(box(page)).toHaveValue('');
+    await expect(box(page)).toBeFocused();
+    await page.keyboard.type('財布');
+    await list(page).getByRole('button', { name: '項目を追加' }).tap();
+    await expect(box(page)).toBeFocused();
+    await expect(box(page)).toHaveValue('');
+    await page.keyboard.type('鍵');
+    // 途中の項目で改行すると、すぐ下に入る
+    await texts(page).filter({ hasText: '傘' }).tap();
+    await expect(box(page)).toHaveValue('傘');
+    await page.keyboard.type('（折りたたみ）');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('本');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');                            // 空のまま改行：入力を終える
+    await expect(box(page)).toHaveCount(0);
+    await expect(texts(page)).toHaveText(['傘（折りたたみ）', '本', '財布', '鍵']);
+    // 時刻の下に出る
+    expect((await list(page).boundingBox())!.y).toBeGreaterThan((await page.locator('.page .timeline').boundingBox())!.y);
+    // チェックしても、その場に薄い文字で残る
+    await ring(page, '本').tap();
+    await expect(ring(page, '本')).toHaveAttribute('aria-checked', 'true');
+    await expect(texts(page)).toHaveText(['傘（折りたたみ）', '本', '財布', '鍵']);
+    const color = (n: number) => texts(page).nth(n).evaluate(e => getComputedStyle(e).color);
+    expect(await color(1)).not.toBe(await color(0));
+    expect(await list(page).locator('.row.done .check svg').evaluate(e => getComputedStyle(e).color)).toBe('rgb(165, 143, 240)');
+    await expect.poll(() => saved(page)).toEqual(['傘（折りたたみ）', '✓本', '財布', '鍵']);
+    await ring(page, '本').tap();
+    await expect(ring(page, '本')).toHaveAttribute('aria-checked', 'false');
+    for (const name of ['傘（折りたたみ）', '本', '財布', '鍵']) await ring(page, name).tap();
+    await expect(list(page).locator('.row.done')).toHaveCount(4);
+    // 開き直しても残る。すでにあるので「リスト追加」は出ない。「今日の予定」タブでも同じもの
+    await expect.poll(() => saved(page)).toEqual(['✓傘（折りたたみ）', '✓本', '✓財布', '✓鍵']);
+    await page.reload();
+    await page.getByRole('tab', { name: '今日の予定' }).click();
+    await expect(texts(page)).toHaveText(['傘（折りたたみ）', '本', '財布', '鍵']);
+    await addCard(page);
+    await expect(image).toBeVisible();
+    await expect(listButton(page)).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(entryCard(page)).toHaveCount(0);
+    // 文字を空にして確定すると消える。最後の1つを消すとチェックリストがなくなり、また作れる
+    for (let n = 4; n > 0; n--) {
+      await texts(page).first().tap();
+      await box(page).fill('');
+      await page.locator('.page .day-head h1').tap();
+      await expect(texts(page)).toHaveCount(n - 1);
+    }
+    await expect(list(page)).toHaveCount(0);
+    await expect.poll(async () => (await savedData(page)).days[T]).not.toHaveProperty('checklist');
+    await addCard(page);
+    await expect(listButton(page)).toBeVisible();
+    // 何も入力せずに終えると、作らなかったことになる
+    await listButton(page).tap();
+    await expect(box(page)).toBeFocused();
+    await page.locator('.page .day-head h1').tap();
+    await expect(list(page)).toHaveCount(0);
+  });
+
+  test('「リスト追加」は前日・今日・未来の日に出て、前々日以前には出ない。入力の途中で閉じても文字は残り、空の項目は残らない', async ({ page }) => {
+    await begin(page);
+    for (const [date, n] of [['2026-12-13', 0], ['2026-12-14', 1], ['2026-12-20', 1]] as const) {
+      await openDay(page, date);
+      await addCard(page);
+      await expect(listButton(page)).toHaveCount(n);
+      await page.keyboard.press('Escape');
+      await expect(entryCard(page)).toHaveCount(0);
+    }
+    await addCard(page);
+    await listButton(page).tap();
+    await expect(box(page)).toBeFocused();
+    await page.keyboard.type('水筒');
+    await page.reload();                                           // 確定する前に閉じた
+    await openDay(page, '2026-12-20');
+    await expect(texts(page)).toHaveText(['水筒']);
+    await list(page).getByRole('button', { name: '項目を追加' }).tap();
+    await expect(box(page)).toBeFocused();
+    await page.reload();
+    await openDay(page, '2026-12-20');
+    await expect(texts(page)).toHaveText(['水筒']);
+    // 入力したまま日付を移っても確定する
+    await texts(page).first().tap();
+    await page.keyboard.type('2本');
+    await swipe(page, -200, 0, { x: 300, y: 600 });
+    await expect(page.locator('.page .day-head h1')).toHaveText('12月21日');
+    await expect(list(page)).toHaveCount(0);
+    await expect.poll(() => saved(page, '2026-12-20')).toEqual(['水筒2本']);
+  });
+
+  test('前日より前の日のチェックリストを1日1回だけ自動で消す。予定は残し、失敗しても知らせず、次に開いたときにまた試す', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.addInitScript(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (this: IDBObjectStore, value: unknown, key?: IDBValidKey) {
+        if (key === 'data' && localStorage.getItem('test-fail') === '1') throw new DOMException('full', 'QuotaExceededError');
+        return put.call(this, value, key);
+      };
+    });
+    await begin(page);
+    await expect.poll(() => marker(page)).toBe(T);
+    const data = await savedData(page);
+    data.days = { '2026-12-12': { title: '', entries: [], checklist: [I('古い')] }, '2026-12-13': { title: '前々日', entries: [E('a', '08:00', '家')], checklist: [I('古い')] },
+      '2026-12-14': { title: '', entries: [], checklist: [I('前日')] }, [T]: { title: '', entries: [], checklist: [I('今日')] }, '2026-12-16': { title: '', entries: [], checklist: [I('明日')] } };
+    const left = async () => Object.entries((await savedData(page)).days).filter(([, d]) => (d as { checklist?: unknown }).checklist).map(([k]) => k).sort();
+    // 今日はもう行ったので消えない
+    await store(page, 'data', data);
+    await page.reload();
+    await expect(page.getByRole('tablist')).toBeVisible();
+    await page.waitForTimeout(1200);
+    expect(await left()).toEqual(['2026-12-12', '2026-12-13', '2026-12-14', T, '2026-12-16']);
+    // まだ行っていないとき：保存に失敗したら何も知らせず、記録も残さない
+    await store(page, 'cleanup:checklists');
+    await page.evaluate(() => localStorage.setItem('test-fail', '1'));
+    await page.reload();
+    await expect(page.getByRole('tablist')).toBeVisible();
+    await page.waitForTimeout(1200);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    expect(await marker(page)).toBeNull();
+    expect(await left()).toHaveLength(5);
+    await page.evaluate(() => localStorage.removeItem('test-fail'));
+    await page.reload();
+    await expect.poll(left).toEqual(['2026-12-14', T, '2026-12-16']);
+    await expect.poll(() => marker(page)).toBe(T);
+    expect((await savedData(page)).days['2026-12-13']).toEqual({ title: '前々日', entries: [E('a', '08:00', '家')] });
+    // 日が変わるとまた行う
+    await page.clock.setFixedTime(at('2026-12-16'));
+    await page.reload();
+    await expect.poll(left).toEqual([T, '2026-12-16']);
+    expect(errors).toEqual([]);
+  });
+
+  test('プリセット：項目の文字だけを保存し、未チェックで入る。上書き・追加・空の日のボタン。チェックリストのない古いプリセットもそのまま使える', async ({ page }) => {
+    await begin(page, d => {
+      d.days[T] = { title: '', entries: [E('a', '08:00', '家')], checklist: [I('傘', true), I('財布')] };
+      d.days['2026-12-17'] = { title: '', entries: [E('b', '09:00', '会社')], checklist: [I('財布', true), I('本')] };
+      d.days['2026-12-18'] = { title: '', entries: [], checklist: [I('財布', true), I('本')] };
+      const { id: _i, ...old } = E('', '10:00', '昔の');
+      d.presets = [{ id: 'old', name: '古い型', entries: [old] }];
+    });
+    const manager = (page: Page) => page.getByRole('dialog', { name: 'プリセット管理' }), loader = page.getByRole('dialog', { name: 'プリセット読み込み' });
+    const load = async (name: string, mode?: string) => {
+      await menuItem(page, 'プリセット管理');
+      await manager(page).getByRole('button', { name: 'プリセット読み込み' }).click();
+      await loader.getByRole('button', { name: `${name}を読み込む` }).click();
+      if (mode) await loader.getByRole('button', { name: mode, exact: true }).click();
+      await expect(loader).toHaveCount(0);
+    };
+    await openDay(page);
+    await menuItem(page, 'プリセット管理');
+    await manager(page).getByRole('button', { name: 'プリセット作成' }).click();
+    const create = page.getByRole('dialog', { name: 'プリセット作成' });
+    await create.getByLabel('プリセット名').fill('通勤');
+    await create.getByRole('button', { name: '保存' }).click();
+    await expect(create).toHaveCount(0);
+    expect((await savedData(page)).presets.map((p: { checklist?: string[] }) => p.checklist)).toEqual([undefined, ['傘', '財布']]);
+    // 空の日のボタンから
+    await openDay(page, '2026-12-16');
+    await page.getByRole('button', { name: 'プリセットを読み込む' }).click();
+    await loader.getByRole('button', { name: '通勤を読み込む' }).click();
+    await expect(texts(page)).toHaveText(['傘', '財布']);
+    await expect(list(page).locator('.row.done')).toHaveCount(0);
+    // 追加：後ろに足す（同じ文字は足さない。チェックはそのまま）
+    await openDay(page, '2026-12-17');
+    await load('通勤', '追加');
+    await expect(texts(page)).toHaveText(['財布', '本', '傘']);
+    await expect(list(page).locator('.row.done')).toHaveText(['財布']);
+    // 古いプリセットの上書きでは、チェックリストは変わらない
+    await load('古い型', '上書き');
+    await expect(page.locator('.page .entry-content')).toHaveText(['10:00昔の']);
+    await expect(texts(page)).toHaveText(['財布', '本', '傘']);
+    await load('通勤', '上書き');
+    await expect(texts(page)).toHaveText(['傘', '財布']);
+    await expect(list(page).locator('.row.done')).toHaveCount(0);
+    // 時刻がなくチェックリストだけの日：聞かずに後ろに足す。プリセットは作れない
+    await openDay(page, '2026-12-18');
+    await menuItem(page, 'プリセット管理');
+    await expect(manager(page).getByRole('button', { name: 'プリセット作成' })).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await load('通勤');
+    await expect(texts(page)).toHaveText(['財布', '本', '傘']);
+  });
+
+  test('プリセット編集画面：○ なしで表示し、追加・修正・削除をすぐ保存する。「リスト追加」はないときだけ出る', async ({ page }) => {
+    await begin(page, d => { const { id: _i, ...e } = E('', '10:00', '家'); d.presets = [{ id: 'p', name: '通勤', entries: [e] }]; });
+    await page.getByRole('tab', { name: 'カレンダー' }).click();
+    const edit = page.getByRole('dialog', { name: '通勤' }), rows = edit.locator('.checklist .row .text'), now = async () => (await savedData(page)).presets[0].checklist;
+    const openPreset = async () => { await menuItem(page, 'プリセット管理'); await page.getByRole('dialog', { name: 'プリセット管理' }).getByRole('button', { name: '通勤を編集' }).click(); };
+    await openPreset();
+    await expect(edit.locator('.checklist')).toHaveCount(0);
+    await edit.getByRole('button', { name: '時刻を追加' }).click();
+    await expect(entryCard(page).getByRole('button', { name: '画像追加' })).toHaveCount(0);
+    await listButton(page).tap();
+    await expect(box(page)).toBeFocused();
+    await page.keyboard.type('傘');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('財布');
+    await expect.poll(now).toEqual(['傘', '財布']);
+    await edit.getByRole('button', { name: '項目を追加' }).tap();
+    await page.keyboard.type('鍵');
+    await rows.first().tap();
+    await box(page).fill('折りたたみ傘');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+    await expect(rows).toHaveText(['折りたたみ傘', '財布', '鍵']);
+    await expect(edit.getByRole('checkbox')).toHaveCount(0);
+    await rows.nth(1).tap();
+    await box(page).fill('');
+    await page.keyboard.press('Enter');
+    await expect.poll(now).toEqual(['折りたたみ傘', '鍵']);
+    // 時刻を足してもチェックリストは残る。すでにあるので「リスト追加」は出ない
+    await edit.getByRole('button', { name: '時刻を追加' }).click();
+    await expect(listButton(page)).toHaveCount(0);
+    await entryCard(page).getByLabel('時刻', { exact: true }).fill('11:00');
+    await entryCard(page).getByLabel('自由入力タイトル').fill('会社');
+    await entryCard(page).getByRole('button', { name: '決定' }).click();
+    await expect(edit.locator('.entry-content')).toHaveCount(2);
+    await expect.poll(now).toEqual(['折りたたみ傘', '鍵']);
+    // 入力の途中で戻っても残る
+    await rows.nth(1).tap();
+    await page.keyboard.type('束');
+    await edit.getByRole('button', { name: '戻る' }).click();
+    await expect(edit).toHaveCount(0);
+    await page.goBack();
+    await openPreset();
+    await expect(rows).toHaveText(['折りたたみ傘', '鍵束']);
+    for (let n = 2; n > 0; n--) { await rows.first().tap(); await box(page).fill(''); await page.keyboard.press('Enter'); await expect(rows).toHaveCount(n - 1); }
+    await expect(edit.locator('.checklist')).toHaveCount(0);
+    await expect.poll(now).toBeUndefined();
+  });
+
+  test('チェックリストだけの今日：「今日の予定」タブが出て、カレンダーの点は付かない。全削除で残り、AI確認用コピーに入らない。バックアップで戻せる', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await begin(page, d => { d.days[T] = { title: '', entries: [], checklist: [I('傘', true), I('財布')] }; });
+    expect(await tabNames(page)).toContain('今日の予定');
+    await page.getByRole('tab', { name: 'カレンダー' }).click();
+    await expect(page.locator('.page .calendar-day.is-today')).toHaveAttribute('aria-label', `${T} 今日`);
+    await expect(page.locator('.page .calendar-day.is-today .event-dot.visible')).toHaveCount(0);
+    await openDay(page);
+    await addCard(page);
+    await entryCard(page).getByLabel('時刻', { exact: true }).fill('08:00');
+    await entryCard(page).getByLabel('自由入力タイトル').fill('家');
+    await entryCard(page).getByRole('button', { name: '決定' }).click();
+    await menuItem(page, 'AI確認用コピー');
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('08:00　家');
+    expect(await page.evaluate(() => navigator.clipboard.readText())).not.toContain('財布');
+    await menuItem(page, 'この日の予定を全削除');
+    await page.locator('dialog[open]').getByRole('button', { name: /削除/ }).last().click();
+    await expect(page.locator('.page .entry-content')).toHaveCount(0);
+    await expect(texts(page)).toHaveText(['傘', '財布']);
+    await menuItem(page, 'バックアップ');
+    const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'エクスポート' }).click()]);
+    const chunks: Buffer[] = [];
+    for await (const c of await download.createReadStream()) chunks.push(c as Buffer);
+    const backup = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    expect(backup.data.days[T].checklist.map((i: { text: string; done: boolean }) => [i.text, i.done])).toEqual([['傘', true], ['財布', false]]);
+    const load = async (data: unknown) => {
+      await page.getByLabel('バックアップのファイル').setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ ...backup, data })) });
+      await page.locator('dialog[open]').getByRole('button', { name: '置き換える' }).click();
+      await expect(page.locator('dialog[open]')).toHaveCount(0);
+    };
+    await load({ ...backup.data, days: { [T]: { title: '古い形', entries: [] } } });
+    await openDay(page);
+    await expect(page.getByLabel('日付タイトル')).toHaveValue('古い形');
+    await expect(list(page)).toHaveCount(0);
+    await load(backup.data);
+    await openDay(page);
+    await expect(texts(page)).toHaveText(['傘', '財布']);
+    await expect(list(page).locator('.row.done')).toHaveText(['傘']);
+  });
+
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：ボタン・チェックリストが崩れない`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    page.on('pageerror', e => errors.push(String(e)));
+    await page.setViewportSize({ width, height: 780 });
+    const long = 'とても長い持ち物の名前'.repeat(5);
+    await begin(page, d => {
+      d.days[T] = { title: '出張', entries: [E('a', '08:00', '家'), E('b', '09:00', '駅')], checklist: [I('傘', true), I(long), I('W'.repeat(60))] };
+      const { id: _i, ...e } = E('', '10:00', '家');
+      d.presets = [{ id: 'p', name: '通勤', entries: [e], checklist: ['傘', long] }];
+    });
+    const fits = (sel: string) => page.evaluate(sel => document.documentElement.scrollWidth <= innerWidth &&
+      [...document.querySelectorAll(sel)].every(e => { const r = e.getBoundingClientRect(); return r.width === 0 || (r.left >= -0.5 && r.right <= innerWidth + 0.5); }), sel);
+    await openDay(page);
+    await expect(texts(page)).toHaveCount(3);
+    expect(await fits('.page .checklist, .page .checklist *')).toBe(true);
+    await openDay(page, '2026-12-16');
+    await addCard(page);
+    expect(await fits('dialog[open] *')).toBe(true);
+    await listButton(page).tap();
+    await box(page).fill(long);
+    expect(await fits('.page .checklist, .page .checklist *')).toBe(true);
+    await menuItem(page, 'プリセット管理');
+    await page.getByRole('button', { name: 'プリセットの編集' }).click();
+    await page.getByRole('button', { name: '通勤を編集' }).click();
+    await expect(page.locator('.screen .checklist .text')).toHaveCount(2);
+    await page.waitForFunction(() => document.getAnimations().length === 0);
+    expect(await fits('.screen .checklist, .screen .checklist *')).toBe(true);
     expect(errors).toEqual([]);
   });
 });

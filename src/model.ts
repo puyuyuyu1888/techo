@@ -53,10 +53,12 @@ export type TitleOption = { id: string; name: string; deleted?: true };
 // 経過時間タイトル（その時刻から次の時刻までの区間のタイトル）も、自由入力（elapsedTitle。以前からの名前のまま）と
 // 選択（elapsedTitleId。elapsedTitles の ID）を別々に持ち、区間の開始側の時刻に結びつける。
 export type Entry = { id: string; time: string; nextDay: boolean; freeTitle: string; titleId: string | null; elapsedTitle: string; elapsedTitleId: string | null };
-export type Day = { title: string; entries: Entry[] };
-// プリセットは時刻の予定だけを持つ（日付タイトル・画像は含めない）。entries には ID を保存しない。
+// checklist は、その日の持ち物などのチェックリスト（1日に1つ。項目がなければ持たない）。
+export type CheckItem = { id: string; text: string; done: boolean };
+export type Day = { title: string; entries: Entry[]; checklist?: CheckItem[] };
+// プリセットは時刻の予定と、チェックリストの項目の文字を持つ（日付タイトル・画像・チェックの状態は含めない）。entries には ID を保存しない。
 export type PresetEntry = Omit<Entry, 'id'>;
-export type Preset = { id: string; name: string; entries: PresetEntry[] };
+export type Preset = { id: string; name: string; entries: PresetEntry[]; checklist?: string[] };
 
 export type Data = {
   version: typeof DATA_VERSION;
@@ -149,12 +151,14 @@ function validTitles(x: unknown): x is TitleOption[] {
 const validEntryFields = (e: Record<string, unknown>) => isString(e.time) && TIME_RE.test(e.time) && typeof e.nextDay === 'boolean' &&
   isString(e.freeTitle) && (e.titleId === null || isString(e.titleId)) && isString(e.elapsedTitle) &&
   (e.elapsedTitleId === undefined || e.elapsedTitleId === null || isString(e.elapsedTitleId)); // 経過時間タイトルの選択がない（以前の）形も受け付ける
+const validChecklist = (x: unknown) => Array.isArray(x) && x.every(i => isObject(i) && isString(i.id) && isString(i.text) && typeof i.done === 'boolean');
 function validDays(x: unknown): x is Record<string, Day> {
   return isObject(x) && Object.entries(x).every(([k, d]) => isDateKey(k) && isObject(d) && isString(d.title) && Array.isArray(d.entries) &&
-    d.entries.every(e => isObject(e) && isString(e.id) && validEntryFields(e)));
+    d.entries.every(e => isObject(e) && isString(e.id) && validEntryFields(e)) && (d.checklist === undefined || validChecklist(d.checklist))); // チェックリストがない（以前の）形も受け付ける
 }
 function validPresets(x: unknown): x is Preset[] {
-  return Array.isArray(x) && x.every(p => isObject(p) && isString(p.id) && isString(p.name) && Array.isArray(p.entries) && p.entries.every(e => isObject(e) && validEntryFields(e)));
+  return Array.isArray(x) && x.every(p => isObject(p) && isString(p.id) && isString(p.name) && Array.isArray(p.entries) && p.entries.every(e => isObject(e) && validEntryFields(e)) &&
+    (p.checklist === undefined || (Array.isArray(p.checklist) && p.checklist.every(isString))));
 }
 
 export const CASH_MAX = 999_999_999_999; // 金額・残高の入力の上限（12けた）
@@ -258,10 +262,10 @@ export function neighborTab(data: Data, dir: 1 | -1, from = data.activeId, hidde
   for (let i = index + dir; i >= 0 && i < data.tabs.length; i += dir) if (!hidden(data.tabs[i])) return data.tabs[i];
   return null;
 }
-/** その日に、日付タイトルか時刻（予定）があるか（画像の有無は保存場所で別に調べる）。 */
+/** その日に、日付タイトル・時刻（予定）・チェックリストのどれかがあるか（「今日の予定」タブを出すかどうか。画像の有無は保存場所で別に調べる）。 */
 export function dayHasSchedule(data: Data, date: string): boolean {
   const day = data.days[date];
-  return !!day && (day.title.trim() !== '' || day.entries.length > 0);
+  return !!day && (day.title.trim() !== '' || day.entries.length > 0 || !!day.checklist?.length);
 }
 
 /* ---------- ユーザータブ（メモ・リスト）の作成・削除・ゴミ箱・並び替え（メモアプリと同じ） ---------- */
@@ -770,6 +774,7 @@ export function calendarDays(y: number, m: number): string[] {
   return Array.from({ length: count }, (_, i) => { const x = new Date(y, m - 1, 1 - offset + i); return dateKey(x.getFullYear(), x.getMonth() + 1, x.getDate()); });
 }
 /** カレンダーに点を付ける日（時刻または日付タイトルがある日）。 */
+/** カレンダーに予定の点を付ける日か（チェックリストだけの日には付けない）。 */
 export const hasSchedule = (data: Data, k: string) => !!data.days[k]?.entries.length || !!data.days[k]?.title.trim();
 export const emptyDay = (): Day => ({ title: '', entries: [] });
 
@@ -791,12 +796,13 @@ export const elapsedDisplay = (e: Entry, elapsedTitles: readonly TitleOption[]) 
 /** 経過時間タイトルがあるか（自由入力か選択のどちらか）。 */
 export const hasElapsedTitle = (e: Entry) => !!e.elapsedTitle.trim() || e.elapsedTitleId !== null;
 
-/** その日の日付タイトル・時刻を変える。何もない日になったら記録を消す。 */
+/** その日の日付タイトル・時刻・チェックリストを変える。何もない日になったら記録を消す。 */
 export function setDay(data: Data, k: string, patch: Partial<Day>): Data {
   if (!isDateKey(k)) throw new Error('日付が不正です。');
   const day = { ...(data.days[k] ?? emptyDay()), ...patch };
   const days = { ...data.days };
-  if (!day.title && !day.entries.length) delete days[k]; else days[k] = day;
+  if (!day.checklist?.length) delete day.checklist;
+  if (!day.title && !day.entries.length && !day.checklist) delete days[k]; else days[k] = day;
   return { ...data, days };
 }
 /** 時刻の追加・変更（予定アプリと同じルール）。経過時間タイトルは区間の開始側の予定に残す。 */
@@ -928,8 +934,33 @@ export function moveById<T extends { id: string }>(items: T[], id: string, targe
   return next;
 }
 
-/** その日の時刻をすべて削除する（翌日指定・経過時間タイトルを含む）。日付タイトルは残す。 */
+/** その日の時刻をすべて削除する（翌日指定・経過時間タイトルを含む）。日付タイトルとチェックリストは残す。 */
 export const clearEntries = (data: Data, k: string) => setDay(data, k, { entries: [] });
+
+/* ---------- 日ごとのチェックリスト（プリセットの編集画面でも同じ操作を使う） ---------- */
+export const setCheckText = (items: CheckItem[], id: string, text: string): CheckItem[] => items.map(i => i.id === id ? { ...i, text } : i);
+export const toggleCheck = (items: CheckItem[], id: string): CheckItem[] => items.map(i => i.id === id ? { ...i, done: !i.done } : i);
+/** 空の項目を足す。after があればそのすぐ下、なければ一番下。 */
+export function insertCheck(items: CheckItem[], id: string, after?: string): CheckItem[] {
+  const at = items.findIndex(i => i.id === after), next = [...items];
+  next.splice(at < 0 ? items.length : at + 1, 0, { id, text: '', done: false });
+  return next;
+}
+/** 項目の入力を確定する（前後の空白を除く）。空なら項目を消す。 */
+export const commitCheck = (items: CheckItem[], id: string): CheckItem[] =>
+  items.flatMap(i => i.id !== id ? [i] : cleanText(i.text) ? [{ ...i, text: cleanText(i.text) }] : []);
+export function changeChecklist(data: Data, k: string, fn: (items: CheckItem[]) => CheckItem[]): Data {
+  return setDay(data, k, { checklist: fn(data.days[k]?.checklist ?? []) });
+}
+/** 前日（keepFrom）より前の日のチェックリストを消す。日付タイトル・時刻は残す。 */
+export function dropOldChecklists(data: Data, keepFrom: string): Data {
+  return Object.keys(data.days).filter(k => k < keepFrom && data.days[k].checklist).reduce((d, k) => setDay(d, k, { checklist: [] }), data);
+}
+/** 入力の途中で閉じて残った、文字のない項目を消す（アプリを開いたとき）。 */
+export function dropEmptyChecks(data: Data): Data {
+  return Object.keys(data.days).filter(k => data.days[k].checklist?.some(i => !i.text.trim()))
+    .reduce((d, k) => changeChecklist(d, k, items => items.filter(i => i.text.trim())), data);
+}
 
 /* ---------- プリセット（予定アプリと同じ） ---------- */
 function presetName(name: string): string {
@@ -943,7 +974,22 @@ export function savePreset(data: Data, k: string, name: string, id = createId())
   const entries = sortedEntries(data.days[k]?.entries ?? []).map(({ id: _id, ...rest }) => ({ ...rest }));
   if (!entries.length) throw new Error('この日には予定がありません。');
   const trimmed = presetName(name), existing = data.presets.find(p => p.name === trimmed);
-  return { ...data, presets: existing ? data.presets.map(p => p.id === existing.id ? { ...p, entries } : p) : [...data.presets, { id, name: trimmed, entries }] };
+  const preset: Preset = { id: existing?.id ?? id, name: trimmed, entries }, checklist = checkTexts(data.days[k].checklist ?? []);
+  if (checklist.length) preset.checklist = checklist;
+  return { ...data, presets: existing ? data.presets.map(p => p.id === existing.id ? preset : p) : [...data.presets, preset] };
+}
+/** チェックリストの項目の文字だけ（文字のないものは除く）。 */
+const checkTexts = (items: readonly CheckItem[]) => items.map(i => cleanText(i.text)).filter(Boolean);
+/** プリセット編集画面用。画面を開いている間だけ使う ID を付ける。 */
+export const presetViewChecklist = (preset: Preset): CheckItem[] => (preset.checklist ?? []).map(text => ({ id: createId(), text, done: false }));
+/** 編集後のチェックリストをプリセットに保存する（文字だけ。1つもなければ持たない）。 */
+export function setPresetChecklist(data: Data, id: string, items: readonly CheckItem[]): Data {
+  const checklist = checkTexts(items);
+  return { ...data, presets: data.presets.map(p => {
+    if (p.id !== id) return p;
+    const { checklist: _old, ...rest } = p;
+    return checklist.length ? { ...rest, checklist } : rest;
+  }) };
 }
 export function renamePreset(data: Data, id: string, name: string): Data {
   const trimmed = presetName(name);
@@ -961,8 +1007,10 @@ export function setPresetEntries(data: Data, id: string, entries: readonly Entry
   return { ...data, presets: data.presets.map(p => p.id === id ? { ...p, entries: entries.map(({ id: _id, ...rest }) => ({ ...rest })) } : p) };
 }
 export const removePreset = (data: Data, id: string): Data => ({ ...data, presets: data.presets.filter(p => p.id !== id) });
-/** プリセットをその日に反映する。replace は時刻をすべて置き換え、add は同じ絶対時刻の予定を飛ばして追加する。 */
-export function applyPreset(data: Data, k: string, id: string, mode: 'replace' | 'add'): { data: Data; added: number; skipped: number } {
+/** プリセットをその日に反映する。replace は時刻をすべて置き換え、add は同じ絶対時刻の予定を飛ばして追加する。
+ * チェックリストがあれば未チェックで入れる：replace は置き換え、add は今の項目の後ろに足す（同じ文字の項目は足さない）。
+ * プリセットにチェックリストがないとき・withChecklist が false のとき（古い日）は、その日のチェックリストを変えない。 */
+export function applyPreset(data: Data, k: string, id: string, mode: 'replace' | 'add', withChecklist = true): { data: Data; added: number; skipped: number } {
   const preset = data.presets.find(p => p.id === id);
   if (!preset) throw new Error('プリセットが見つかりません。');
   const current = mode === 'replace' ? [] : data.days[k]?.entries ?? [], taken = new Set(current.map(absoluteTime)), added: Entry[] = [];
@@ -971,7 +1019,12 @@ export function applyPreset(data: Data, k: string, id: string, mode: 'replace' |
     taken.add(absoluteTime(e));
     added.push({ ...e, id: createId() });
   }
-  return { data: setDay(data, k, { entries: [...current, ...added] }), added: added.length, skipped: preset.entries.length - added.length };
+  const patch: Partial<Day> = { entries: [...current, ...added] };
+  if (withChecklist && preset.checklist?.length) {
+    const now = mode === 'replace' ? [] : data.days[k]?.checklist ?? [], texts = new Set(now.map(i => i.text));
+    patch.checklist = [...now, ...presetViewChecklist(preset).filter(i => !texts.has(i.text))];
+  }
+  return { data: setDay(data, k, patch), added: added.length, skipped: preset.entries.length - added.length };
 }
 
 /* ---------- AI確認用コピー（予定アプリと同じ文面。日付タイトル・内部IDは含めない） ---------- */
@@ -1293,7 +1346,7 @@ export function backupDue(now: Date, last: number | undefined): boolean {
 export function isUntouched(data: Data, balance: Balance): boolean {
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   return !data.tabs.some(isUserTab) && !data.trash.length && !data.daily.items.length && !data.recurring.rules.length && !data.presets.length && !data.countdowns?.length &&
-    !Object.values(data.days).some(d => d.title.trim() || d.entries.length) && data.cash.start === null && !data.cash.records.length &&
+    !Object.values(data.days).some(d => d.title.trim() || d.entries.length || d.checklist?.length) && data.cash.start === null && !data.cash.records.length &&
     !balance.accounts.length && !balance.records.length && !balance.rules.length && !balance.carry &&
     same(data.titles, initialTitles()) && same(data.elapsedTitles, initialElapsedTitles());
 }

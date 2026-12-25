@@ -239,6 +239,21 @@ export function cleanupOldImages(db: AppDatabase, today: string, keepFrom: strin
   });
 }
 
+/*
+ * 古いチェックリストの自動削除を最後に行った日（端末ごとの記録。バックアップには含まれない）。
+ * チェックリストは予定データの中にあるので、消すのはふつうの保存で行い、保存に成功してから今日の日付を記録する。
+ */
+const CHECKLIST_CLEANUP_KEY = 'cleanup:checklists';
+export async function checklistCleanupDue(db: AppDatabase, today: string): Promise<boolean> {
+  if (db.mode === 'memory') return false;
+  const last = db.mode === 'local' ? db.storage.getItem(`${STORAGE_NAME}:${CHECKLIST_CLEANUP_KEY}`) : await transaction<unknown>(db.db, 'readonly', store => store.get(CHECKLIST_CLEANUP_KEY));
+  return last !== today;
+}
+export async function recordChecklistCleanup(db: AppDatabase, today: string): Promise<void> {
+  if (db.mode === 'local') db.storage.setItem(`${STORAGE_NAME}:${CHECKLIST_CLEANUP_KEY}`, today);
+  else if (db.mode === 'indexeddb') await transaction(db.db, 'readwrite', store => { store.put(today, CHECKLIST_CLEANUP_KEY); });
+}
+
 /** 端末の空き容量が少なくなっても消されにくいように、ブラウザーに保存の継続を頼む（失敗しても何もしない）。 */
 export function requestPersistence(): void {
   const storage = navigator.storage;

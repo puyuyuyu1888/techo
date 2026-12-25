@@ -12,13 +12,14 @@ import {
   saveTitle, setDay, setElapsedTitle, shiftDay, timelineRows, type Entry, type TitleOption, elapsedDisplay, hasElapsedTitle, fillElapsedTitles, addAutoEntries, withElapsedTitle, type TitleListKey,
   activeTitles, applyPreset, buildAiReview, clearEntries, findPreset, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries,
   removePreset, removeTitle, renamePreset, savePreset, setPresetEntries, upsertEntry, type Preset,
+  changeChecklist, commitCheck, dropEmptyChecks, dropOldChecklists, insertCheck, presetViewChecklist, setCheckText, setPresetChecklist, toggleCheck, type CheckItem,
   backupFilename, parseBackup, serializeBackup,
   cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, toggleCashCheck,
   accountsTotal, BALANCE_YEARS, balanceClosing, balanceDateRange, balanceFromRange, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, clearBalancePast, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, type Countdown, backupDue, emptyBalance, isUntouched, isMonthKey,
   removeBalanceAccount, removeBalanceRecord, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule, type Balance, type BalanceAccount, type BalanceRecord, type BalanceRule,
   minutesToNext, chosenStartTab, openStartTab, setStartTab, startTabChoices, type Cash, type CashKind, type CashMonth, type CashRecord,
 } from './model';
-import { addImage, cleanupOldImages, countImages, deleteImage, hasImages, listImages, loadBackupNotice, loadBalance, loadData, loadWeather, openAppDatabase, saveBackupNotice, type BackupNotice, persistBalance, persistData, requestPersistence, saveWeather, setImageOrder, setImageTitle, type AppDatabase } from './storage';
+import { addImage, checklistCleanupDue, cleanupOldImages, recordChecklistCleanup, countImages, deleteImage, hasImages, listImages, loadBackupNotice, loadBalance, loadData, loadWeather, openAppDatabase, saveBackupNotice, type BackupNotice, persistBalance, persistData, requestPersistence, saveWeather, setImageOrder, setImageTitle, type AppDatabase } from './storage';
 import { fetchWeather, validWeather, WEATHER_DAYS_AHEAD, WEATHER_NAME, WEATHER_PARTS, weatherStale, type Weather, type WeatherKind } from './weather';
 import { Autosave } from './autosave';
 import { hasLayers, requestBack, startBackHandling, useBackLayer } from './backstack';
@@ -1012,6 +1013,49 @@ function Timeline({ entries, titles, elapsedTitles, active, preview, onEdit, onE
 }
 
 /**
+ * 日ごとのチェックリスト（リストタブより簡単な形）。checks が false なら ○ を出さない（プリセットの編集画面）。
+ * 「リスト追加」で作った直後（空の項目が1つだけ）は、その項目の入力から始める。
+ */
+function Checklist({ items, checks, preview = false, change }: {
+  items: CheckItem[]; checks: boolean; preview?: boolean; change: (fn: (items: CheckItem[]) => CheckItem[], immediate?: boolean) => void;
+}) {
+  const [editId, setEditId] = useState(() => !preview && items.length === 1 && !items[0].text ? items[0].id : null);
+  const session = useRef(editId); // 入力中の項目
+  /** 入力を確定する。空なら項目を消す。 */
+  const commit = () => {
+    const id = session.current;
+    if (id === null) return;
+    session.current = null;
+    change(list => commitCheck(list, id));
+  };
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+  useEffect(() => () => commitRef.current(), []); // 画面を閉じたら確定する
+  const begin = (id: string) => { session.current = id; setEditId(id); };
+  const startEdit = (id: string) => { if (session.current === id) return; commit(); begin(id); };
+  const endEdit = (id: string) => { if (session.current !== id) return; commit(); setEditId(null); };
+  const add = (after?: string) => { commit(); const id = createId(); change(list => insertCheck(list, id, after)); begin(id); };
+  return <section className={`checklist${checks ? '' : ' plain'}`} aria-label="チェックリスト">
+    <div className="checklist-head">チェックリスト</div>
+    <div className="card">
+      {items.map(item => <div key={item.id} className={`row${checks && item.done ? ' done' : ''}`}>
+        <div className="row-main">
+          {checks && <div className="check" role="checkbox" aria-checked={item.done} aria-label={item.text || '項目'} onClick={preview ? undefined : () => change(list => toggleCheck(list, item.id))}>
+            <div className="ring" /><Icon name="check" />
+          </div>}
+          {!preview && editId === item.id
+            ? <EditBox className="text" value={item.text} label="項目" enterKeyHint="next"
+              onText={text => { if (session.current === item.id) change(list => setCheckText(list, item.id, text), false); }}
+              onEnter={ta => { if (ta.value.trim()) add(item.id); else ta.blur(); }} onDone={() => endEdit(item.id)} />
+            : <div className="text" data-keep onClick={preview ? undefined : () => startEdit(item.id)}>{item.text}</div>}
+        </div>
+      </div>)}
+      <button type="button" className="checklist-add" data-keep tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : () => add()}>＋ 項目を追加</button>
+    </div>
+  </section>;
+}
+
+/**
  * 日別画面。左右スワイプで日付を移る（左で翌日、右で前日）。戻る操作で開いたときの画面に戻る。
  * 「今日の予定」タブ（from が 'today'）では、← を出さず、左右スワイプはタブの移動（この画面では受け取らない）にする。
  * ヘッダーの右端：今日以外の日を表示しているときは「今日」、「今日の予定」タブでは「翌日 ›」も出す。
@@ -1088,6 +1132,7 @@ function DayView({ data, date, today, from, preview, db, imageVersion, weather, 
       {/* 時刻が1件もない今日・未来の日で、プリセットがあるときだけ */}
       {!day.entries.length && date >= today && data.presets.length > 0 && <div className="empty-day"><button type="button" className="today-button" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : onLoadPreset}>プリセットを読み込む</button></div>}
       <Timeline key={date} entries={day.entries} titles={data.titles} elapsedTitles={data.elapsedTitles} active={active} preview={preview} onEdit={onEditTime} onEditElapsed={onEditElapsed} />
+      {!!day.checklist?.length && <Checklist key={`checklist:${date}`} items={day.checklist} checks preview={preview} change={(fn, immediate) => update(x => changeChecklist(x, date, fn), immediate)} />}
       {!preview && db && <DayImages key={`images:${date}`} db={db} date={date} version={imageVersion} onCount={date === today ? onImageCount : undefined} />}
     </div>
   </section>;
@@ -1170,8 +1215,9 @@ const saveErrorText = (error: unknown) => (error as DOMException)?.name === 'Quo
 
 /** 時刻の入力（新規・修正とも同じ形式）。保存に成功してから閉じる。削除は修正カード内で確認してから行う。 */
 type EntryEditorState = { date: string; mode: 'new' | 'edit'; entry: Entry };
-function EntryEditor({ state, data, onSave, onCancel, onDelete, onAddImages, deleteBlocked }: {
+function EntryEditor({ state, data, onSave, onCancel, onDelete, onAddList, onAddImages, deleteBlocked }: {
   state: EntryEditorState; data: Data; onSave: (entry: Entry, created: TitleOption[]) => Promise<void>; onCancel: () => void; onDelete: () => Promise<void>;
+  onAddList?: () => void; // 「リスト追加」：カードを閉じてチェックリストを作る（作れないときは渡さない）
   onAddImages?: (files: File[]) => Promise<void>;
   deleteBlocked?: string; // 削除できないときの理由（プリセットの最後の時刻など）。あれば確認画面に進まず、カード内に表示する
 }) {
@@ -1185,9 +1231,10 @@ function EntryEditor({ state, data, onSave, onCancel, onDelete, onAddImages, del
     try { await onAddImages(files); } catch (e) { setError((e as DOMException)?.name === 'QuotaExceededError' ? '保存容量が不足しています。' : (e as Error)?.message || '画像を保存できませんでした。'); }
     finally { setImageBusy(false); }
   };
-  const footer = state.mode === 'new' && onAddImages && !confirmDelete ? <>
-    <input ref={imageInput} type="file" accept="image/*" multiple hidden aria-label="画像を選択" onChange={e => { const files = Array.from(e.target.files ?? []); e.target.value = ''; void addImages(files); }} />
-    <button type="button" className="secondary image-add" disabled={saving || imageBusy} onClick={() => imageInput.current?.click()}>画像追加</button>
+  const footer = state.mode === 'new' && (onAddList || onAddImages) && !confirmDelete ? <>
+    {onAddList && <button type="button" className="secondary image-add" disabled={saving || imageBusy} onClick={onAddList}>リスト追加</button>}
+    {onAddImages && <><input ref={imageInput} type="file" accept="image/*" multiple hidden aria-label="画像を選択" onChange={e => { const files = Array.from(e.target.files ?? []); e.target.value = ''; void addImages(files); }} />
+    <button type="button" className="secondary image-add" disabled={saving || imageBusy} onClick={() => imageInput.current?.click()}>画像追加</button></>}
   </> : undefined;
   const patch = (values: Partial<Entry>) => setDraft(old => ({ ...old, ...values }));
   const createTitle = (name: string): string => {
@@ -1580,14 +1627,16 @@ function PresetManager({ data, onOpen, onAction, onBack }: { data: Data; onOpen:
     </div>
   </Screen>;
 }
-/** プリセット編集画面：日別画面と同じ部品で時刻を編集する（日付タイトル・画像・「▶」はない）。 */
-function PresetEditView({ name, entries, titles, elapsedTitles, onBack, onAdd, onEdit, onEditElapsed }: {
-  name: string; entries: Entry[]; titles: TitleOption[]; elapsedTitles: TitleOption[]; onBack: () => void; onAdd: () => void; onEdit: (id: string) => void; onEditElapsed: (id: string) => void;
+/** プリセット編集画面：日別画面と同じ部品で時刻とチェックリストを編集する（日付タイトル・画像・「▶」・チェックの ○ はない）。 */
+function PresetEditView({ name, entries, checklist, onChecklist, titles, elapsedTitles, onBack, onAdd, onEdit, onEditElapsed }: {
+  name: string; entries: Entry[]; checklist: CheckItem[]; onChecklist: (fn: (items: CheckItem[]) => CheckItem[], immediate?: boolean) => void;
+  titles: TitleOption[]; elapsedTitles: TitleOption[]; onBack: () => void; onAdd: () => void; onEdit: (id: string) => void; onEditElapsed: (id: string) => void;
 }) {
   return <Screen title={name} onBack={onBack}>
     <div className="screen-body sch preset-detail">
       <div className="day-meta preset-meta"><span className="preset-meta-space" /><button type="button" className="icon-button add-time" aria-label="時刻を追加" onClick={onAdd}>＋</button></div>
-      <div className="schedule-area"><Timeline entries={entries} titles={titles} elapsedTitles={elapsedTitles} preview={false} onEdit={onEdit} onEditElapsed={onEditElapsed} /></div>
+      <div className="schedule-area"><Timeline entries={entries} titles={titles} elapsedTitles={elapsedTitles} preview={false} onEdit={onEdit} onEditElapsed={onEditElapsed} />
+        {checklist.length > 0 && <Checklist items={checklist} checks={false} change={onChecklist} />}</div>
     </div>
   </Screen>;
 }
@@ -1730,6 +1779,9 @@ const CHANGELOG: readonly ChangelogDay[] = [
     'カウントダウンを5つまで作れるようにし、近い順に表示するようにしました',
     'カウントダウンの表示を、名前と日付を左、残りの日数を右に置いて見やすくしました',
     'カウントダウンの表示をタップして、日付や名前を直せるようにしました',
+    '日付の画面に、持ち物などをメモできるチェックリストを付けました（時刻を入力するカードの下の「リスト追加」から作れます）',
+    'チェックリストは、その日の2日後以降にアプリを開いたとき、自動で削除されます',
+    'プリセットにチェックリストも保存できるようにしました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -2352,10 +2404,11 @@ export default function App() {
   const [data, setData] = useState<Data | null>(null);
   const [storageError, setStorageError] = useState(''), [loadError, setLoadError] = useState(false), [notice, setNotice] = useState('');
   const db = useRef<AppDatabase | null>(null), saverRef = useRef<Autosave | null>(null);
+  const quietSave = useRef(false); // 古いチェックリストの自動削除の保存中（失敗しても知らせない）
   saverRef.current ??= new Autosave({
     save: async next => { await persistData(db.current!, next); },
     onSaved: () => setStorageError(''),
-    onError: error => setStorageError(errorText(error)),
+    onError: error => { if (!quietSave.current) setStorageError(errorText(error)); },
   });
   const saver = saverRef.current;
   const [menu, setMenu] = useState(false), [menuView, setMenuView] = useState<MenuView>('main');
@@ -2403,7 +2456,7 @@ export default function App() {
   const [imageVersion, setImageVersion] = useState(0);
   const [titlesOpen, setTitlesOpen] = useState<TitleListKey | null>(null), [presetsOpen, setPresetsOpen] = useState(false);
   // プリセット編集画面：開いている間だけ時刻に ID を付けて、日別画面と同じ部品で編集する
-  const [presetView, setPresetView] = useState<{ id: string; entries: Entry[] } | null>(null);
+  const [presetView, setPresetView] = useState<{ id: string; entries: Entry[]; checklist: CheckItem[] } | null>(null);
   const presetViewRef = useRef(presetView);
   presetViewRef.current = presetView;
   const [presetEditor, setPresetEditor] = useState<EntryEditorState | null>(null);
@@ -2461,7 +2514,7 @@ export default function App() {
       showBalance(loadedBalance.balance);
       setNotice(notices.join(''));
       const initial = saver.initialize(loaded.data);
-      let purged = openStartTab(purgeTrash(initial));
+      let purged = openStartTab(dropEmptyChecks(purgeTrash(initial)));
       // 開くタブ（前回のタブ）が「今日の予定」で、今日に何もなく非表示のときは、カレンダーから開く
       if (purged.activeId === 'today') {
         const now = todayKey(), images = !dayHasSchedule(purged, now) && await countImages(db.current, now).catch(() => 0);
@@ -2489,7 +2542,7 @@ export default function App() {
     return () => { window.removeEventListener('pagehide', leave); document.removeEventListener('visibilitychange', visibility); saver.stop(); };
   }, []);
 
-  // 古い画像の自動削除：アプリを開いて画面を表示した後、手のすいたときに1回だけ行う（その日すでに行っていれば何もしない）。
+  // 古い画像・チェックリストの自動削除：アプリを開いて画面を表示した後、手のすいたときに1回だけ行う（その日すでに行っていれば何もしない）。
   // 知らせは出さず、失敗しても何もしない（最後に消した日が更新されないので、次に開いたときにもう一度試す）。
   const cleanupStarted = useRef(false);
   useEffect(() => {
@@ -2499,6 +2552,17 @@ export default function App() {
     const run = () => {
       const now = todayKey();
       cleanupOldImages(target, now, daysBefore(now, 1)).then(cleaned => { if (cleaned) setImageVersion(v => v + 1); }, () => {});
+      void cleanupChecklists(target, now).catch(() => {});
+    };
+    // チェックリストは予定データの中にあるので、ふつうの保存で消す。保存できたときだけ、今日行ったことを記録する
+    const cleanupChecklists = async (target: AppDatabase, now: string) => {
+      if (!await checklistCleanupDue(target, now)) return;
+      quietSave.current = true;
+      try {
+        updateWith(d => dropOldChecklists(d, daysBefore(now, 1)));
+        await saver.flush();
+      } finally { quietSave.current = false; }
+      await recordChecklistCleanup(target, now);
     };
     if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(run, { timeout: 3000 });
     else window.setTimeout(run, 500);
@@ -2582,7 +2646,7 @@ export default function App() {
   }, [today]);
 
   /* ---------- 「今日の予定」タブの表示・非表示 ---------- */
-  // 今日に日付タイトル・時刻・画像のどれかがあるときだけ表示する。開いている間は（中身を消しても、0時を過ぎても）表示したまま。
+  // 今日に日付タイトル・時刻・チェックリスト・画像のどれかがあるときだけ表示する。開いている間は（中身を消しても、0時を過ぎても）表示したまま。
   // 非表示の間も、並び順の中の位置はそのまま覚えている（タブ列・スワイプで飛ばすだけ）。
   const showToday = !!data && (data.activeId === 'today' || dayHasSchedule(data, today) || todayImages);
   const hiddenTab = (tab: Tab) => tab.type === 'today' && !showToday;
@@ -2754,6 +2818,15 @@ export default function App() {
   // 「今日の予定」タブ：今日以外を表示しているときは、戻る操作で今日の表示に戻す（今日を表示しているときは何もしない）
   // （タブ切り替えのスワイプは止めない）
   useBackLayer(activeTab?.type === 'today' && todayTabDay !== today, () => { blurActive(); setTodayShown(null); window.scrollTo(0, 0); }, true);
+  /** プリセット編集画面のチェックリストを変える（変えるたびに保存する。保存するのは文字だけ）。 */
+  const changePresetChecklist = (fn: (items: CheckItem[]) => CheckItem[], immediate?: boolean) => {
+    const view = presetViewRef.current;
+    if (!view) return;
+    const checklist = fn(view.checklist);
+    presetViewRef.current = { ...view, checklist };
+    setPresetView(presetViewRef.current);
+    updateWith(d => setPresetChecklist(d, view.id, checklist), immediate);
+  };
   /** 予定を変えて、保存に成功するまで待つ（失敗したら元に戻して、カード内にエラーを出す）。 */
   const commitNow = async (next: Data) => {
     const prev = dataRef.current!;
@@ -3045,13 +3118,14 @@ export default function App() {
     {data && ruleDetail && <RuleDetail key={ruleDetail.id} data={data} today={today} ruleId={ruleDetail.id} isNew={ruleDetail.isNew} update={updateWith} onBack={closeRuleDetail} />}
     {data && titlesOpen && <TitleManager key={titlesOpen} data={data} kind={titlesOpen} update={updateWith} onBack={() => setTitlesOpen(null)} />}
     {data && presetsOpen && <PresetManager data={data} onAction={setPresetAction} onBack={() => setPresetsOpen(false)}
-      onOpen={preset => { flush(); setPresetView({ id: preset.id, entries: presetViewEntries(preset) }); }} />}
-    {data && presetView && <PresetEditView name={currentPreset?.name ?? ''} entries={presetView.entries} titles={data.titles} elapsedTitles={data.elapsedTitles}
+      onOpen={preset => { flush(); setPresetView({ id: preset.id, entries: presetViewEntries(preset), checklist: presetViewChecklist(preset) }); }} />}
+    {data && presetView && <PresetEditView name={currentPreset?.name ?? ''} entries={presetView.entries} checklist={presetView.checklist} onChecklist={changePresetChecklist} titles={data.titles} elapsedTitles={data.elapsedTitles}
       onBack={() => { flush(); setPresetView(null); setPresetEditor(null); setElapsedEditor(null); }}
       onAdd={() => { flush(); setPresetEditor({ date: '', mode: 'new', entry: { id: createId(), time: '', nextDay: false, freeTitle: '', titleId: null, elapsedTitle: '', elapsedTitleId: null } }); }}
       onEdit={id => { flush(); const entry = presetView.entries.find(e => e.id === id); if (entry) setPresetEditor({ date: '', mode: 'edit', entry: { ...entry } }); }}
       onEditElapsed={id => { flush(); const entry = presetView.entries.find(e => e.id === id); if (entry) setElapsedEditor({ target: 'preset', date: '', entry: { ...entry } }); }} />}
     {data && presetEditor && presetView && <EntryEditor key={presetEditor.entry.id} state={presetEditor} data={data} onCancel={() => setPresetEditor(null)}
+      onAddList={presetView.checklist.length ? undefined : () => { setPresetEditor(null); changePresetChecklist(list => insertCheck(list, createId())); }}
       deleteBlocked={presetView.entries.length <= 1 ? LAST_PRESET_ENTRY : undefined}
       onSave={async (entry, created) => {
         let next = dataRef.current!;
@@ -3082,7 +3156,7 @@ export default function App() {
       await commitNow(savePreset(dataRef.current!, activeDay, name)); setPresetDialog(null); setToast(`プリセット「${name.trim()}」を保存しました`);
     }} />}
     {data && presetDialog === 'load' && activeDay && <PresetLoad data={data} hasEntries={hasEntries} onCancel={() => setPresetDialog(null)} onApply={async (preset, mode) => {
-      const result = applyPreset(dataRef.current!, activeDay, preset.id, mode);
+      const result = applyPreset(dataRef.current!, activeDay, preset.id, mode, activeDay >= daysBefore(todayKey(), 1)); // 前々日以前の日にはチェックリストを入れない
       await commitNow(result.data); setPresetDialog(null);
       setToast(result.skipped ? `${result.added}件追加しました。${result.skipped}件は同じ時刻があるため飛ばしました` : `「${preset.name}」を読み込みました`);
     }} />}
@@ -3132,7 +3206,11 @@ export default function App() {
     {importing && <ImportConfirm onCancel={() => setImporting(null)} onConfirm={() => replaceAll(importing)} />}
     {info && <InfoModal title={info.title} message={info.message} onClose={() => setInfo(null)} />}
     {data && entryEditor && <EntryEditor key={entryEditor.entry.id} state={entryEditor} data={data} onCancel={() => setEntryEditor(null)}
-      // 前々日以前の日には画像を追加できない（古い画像は自動で削除するため）
+      // 前々日以前の日にはチェックリストと画像を追加できない（古いものは自動で削除するため）。チェックリストは1日に1つ
+      onAddList={entryEditor.date < daysBefore(today, 1) || data.days[entryEditor.date]?.checklist?.length ? undefined : () => {
+        setEntryEditor(null);
+        updateWith(d => changeChecklist(d, entryEditor.date, list => insertCheck(list, createId())));
+      }}
       onAddImages={entryEditor.date < daysBefore(today, 1) ? undefined : async files => {
         // 1枚ずつ保存し、失敗したらそこで止める（それまでに保存した画像は残す）
         try { for (const file of files) await addImage(db.current!, entryEditor.date, file, createId()); }
