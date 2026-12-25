@@ -169,7 +169,7 @@ test.describe('リストタブ', () => {
     expect(await texts(page)).toEqual(['卵', '牛乳']);
     await expect(activeTab(page).locator('.badge')).toHaveText('2');
     await page.reload();
-    expect(await texts(page)).toEqual(['卵', '牛乳']);
+    await expect.poll(() => texts(page)).toEqual(['卵', '牛乳']); // 読み込みが終わるまで待つ
   });
 
   test('入力中に別の項目をタップすると、キーボードを閉じずにその項目の入力に移る', async ({ page }) => {
@@ -746,7 +746,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
   test('メニューの項目と並び順。画面に関係する項目は、その画面のときだけ出す', async ({ page }) => {
     await open(page);
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
-    expect(await items(page)).toEqual(['予定タイトル一覧', '経過時間タイトル一覧', 'プリセット管理', 'カウントダウンの日付', '新規メモを作成', '新規リストを作成', 'タブの並び替え', '初めに開くタブを選ぶ', 'ゴミ箱', 'バックアップ']);
+    expect(await items(page)).toEqual(['予定タイトル一覧', '経過時間タイトル一覧', 'プリセット管理', 'カウントダウン', '新規メモを作成', '新規リストを作成', 'タブの並び替え', '初めに開くタブを選ぶ', 'ゴミ箱', 'バックアップ']);
     await page.goBack();
     await page.getByRole('button', { name: '2026-12-13 今日' }).click();
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
@@ -768,11 +768,14 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '日曜日に、その週のバックアップがまだのときはお知らせを出し、すぐに書き出せるようにしました',
       '新しく始めたときに、バックアップのファイルから元に戻せるようにしました',
     ]);
-    await expect(history.locator('.changelog-day li')).toHaveCount(97);
+    await expect(history.locator('.changelog-day li')).toHaveCount(100);
     await expect(entriesOn('2026.12.26')).toHaveText([
       '「亀崎駅出発」を入れると10分前に「出発」を、「出発」を入れると90分前に「起床」を、自動で追加するようにしました',
       '「起床」と「出発」の間の経過時間に、「準備」が自動で入るようにしました',
       'カウントダウンの星を、予定の印の場所に表示するようにしました',
+      'カウントダウンを5つまで作れるようにし、近い順に表示するようにしました',
+      'カウントダウンの表示を、名前と日付を左、残りの日数を右に置いて見やすくしました',
+      'カウントダウンの表示をタップして、日付や名前を直せるようにしました',
     ]);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
@@ -3352,7 +3355,7 @@ test.describe('メニューのカード', () => {
 
   test('タブ・画面ごとの項目が一番上に出て、境界線の下にアプリ全体の項目が出る。使えない項目は出さない', async ({ page }) => {
     await open(page);
-    await check(page, [...SCHED, 'カウントダウンの日付']);
+    await check(page, [...SCHED, 'カウントダウン']);
     await page.getByRole('tab', { name: '予定一覧' }).click();
     await check(page, SCHED);
     await page.locator('.ten-day-row.is-today button').click();
@@ -4530,31 +4533,44 @@ test.describe('カウントダウン', () => {
   const at = (date: string, time = '10:00:00') => new Date(`${date}T${time}+09:00`);
   const TODAY = '2026-12-25';
   const card = (page: Page) => page.locator('.page .countdown');
-  const editor = (page: Page) => page.getByRole('dialog', { name: 'カウントダウンの日付' });
+  const list = (page: Page) => page.getByRole('dialog', { name: 'カウントダウン', exact: true });
+  const editor = (page: Page) => page.getByRole('dialog', { name: /^カウントダウンの(追加|修正)$/ });
   const star = (page: Page) => page.locator('.page .countdown-star');
   const month = (page: Page) => page.locator('.page .month-navigation h2');
   async function begin(page: Page) { await page.clock.setFixedTime(at(TODAY)); await open(page); }
-  async function set(page: Page, date: string, name = '') {
-    await menuItem(page, 'カウントダウンの日付');
+  async function fill(page: Page, date: string, name = '') {
     await editor(page).getByLabel('日付', { exact: true }).fill(date);
     await editor(page).getByLabel('名前').fill(name);
     await editor(page).getByRole('button', { name: '決定' }).tap();
     await expect(editor(page)).toHaveCount(0);
   }
+  const back = async (page: Page) => { await page.goBack(); await expect(list(page)).toHaveCount(0); };
+  /** 一覧の ＋ から追加して、カレンダーに戻る。 */
+  async function add(page: Page, ...items: [string, string?][]) {
+    await menuItem(page, 'カウントダウン');
+    for (const [date, name] of items) { await list(page).getByRole('button', { name: 'カウントダウンを追加' }).click(); await fill(page, date, name); }
+    await back(page);
+  }
+  /** カレンダーの下のカード（n 番目）を直す。 */
+  async function change(page: Page, date: string, name = '', n = 0) { await card(page).nth(n).tap(); await fill(page, date, name); }
   /** カードの上から縦に指を動かす。 */
   async function swipeOn(page: Page, selector: string, dy: number) {
     const b = (await page.locator(selector).boundingBox())!;
     await swipe(page, 0, dy, { x: b.x + b.width / 2, y: b.y + b.height / 2 });
   }
 
-  test('設定するとカレンダーの下に出る。名前なし・当日・年が違うとき。設定は1つだけで置き換わり、「取り消す」で消える', async ({ page }) => {
+  test('一覧の画面で追加・修正・削除できる。5つあると ＋ が出ない。同じ日にも作れ、近い順（同じ日は作った順）に並ぶ', async ({ page }) => {
     await begin(page);
     await expect(card(page)).toHaveCount(0);
     await expect(star(page)).toHaveCount(0);
-    await menuItem(page, 'カウントダウンの日付');
+    await menuItem(page, 'カウントダウン');
+    await expect(list(page)).toContainText('カウントダウンはありません');
+    const plus = list(page).getByRole('button', { name: 'カウントダウンを追加' }), rows = list(page).locator('.countdown-row');
+    await plus.click();
+    await expect(editor(page)).toHaveAccessibleName('カウントダウンの追加');
     await expect(editor(page).getByLabel('日付', { exact: true })).toHaveValue(TODAY);
     await expect(editor(page).getByLabel('日付', { exact: true })).toHaveAttribute('min', TODAY);
-    await expect(editor(page).getByRole('button', { name: '取り消す' })).toHaveCount(0);
+    await expect(editor(page).getByRole('button', { name: '削除' })).toHaveCount(0);
     // 今日より前・空の日付は決定できない
     for (const bad of ['2026-12-24', '']) {
       await editor(page).getByLabel('日付', { exact: true }).fill(bad);
@@ -4562,43 +4578,116 @@ test.describe('カウントダウン', () => {
       await expect(editor(page)).toContainText('今日以降の日付を選んでください。');
     }
     await editor(page).getByRole('button', { name: 'キャンセル' }).click();
-    await expect(card(page)).toHaveCount(0);
-    await set(page, '2026-12-31', ' 旅行　');
-    await expect(card(page)).toHaveText('旅行まで あと6日（12月31日）');
-    expect((await savedData(page)).countdown).toEqual({ date: '2026-12-31', name: '旅行' });
-    const look = await card(page).evaluate(el => { const n = el.querySelector('strong')!, a = getComputedStyle(el), b = getComputedStyle(n); return { number: n.textContent, bigger: parseFloat(b.fontSize) > parseFloat(a.fontSize), bold: Number(b.fontWeight) >= 600, same: a.color === b.color, text: a.color === getComputedStyle(document.body).color }; });
-    expect(look).toEqual({ number: '6', bigger: true, bold: true, same: true, text: true });
-    const grid = (await page.locator('.page .calendar-grid').boundingBox())!, box = (await card(page).boundingBox())!;
-    expect(box.y).toBeGreaterThanOrEqual(grid.y + grid.height);
-    await page.reload();
-    await expect(card(page)).toHaveText('旅行まで あと6日（12月31日）');
-    await set(page, '2026-12-31');
-    await expect(card(page)).toHaveText('12月31日まで あと6日');
-    await set(page, '2027-01-06', '試験');
-    await expect(card(page)).toHaveText('試験まで あと12日（2027年1月6日）');
-    await set(page, '2027-01-06');
-    await expect(card(page)).toHaveText('2027年1月6日まで あと12日');
-    await set(page, TODAY, '旅行');
-    await expect(card(page)).toHaveText('旅行は今日です（12月25日）');
-    await set(page, TODAY);
-    await expect(card(page)).toHaveText('12月25日は今日です');
-    await menuItem(page, 'カウントダウンの日付');
-    await editor(page).getByRole('button', { name: '取り消す' }).tap();
+    await expect(rows).toHaveCount(0);
+    for (const [date, name] of [['2027-02-15', ' 旅行　'], ['2026-12-31', ''], ['2027-02-15', '試験'], [TODAY, '誕生日']]) { await plus.click(); await fill(page, date, name); }
+    await expect(plus).toBeVisible();
+    await plus.click(); await fill(page, '2026-12-31', '大みそか');
+    await expect(plus).toHaveCount(0);                             // 5つまで
+    await expect(rows).toHaveText(['12月25日（金）誕生日', '12月31日（木）', '12月31日（木）大みそか', '2月15日（月）旅行', '2月15日（月）試験']);
+    // 修正：開いた項目の値が入っていて、キャンセルでは変わらない。日付を変えると並びも変わる
+    await rows.nth(3).click();
+    await expect(editor(page)).toHaveAccessibleName('カウントダウンの修正');
+    await expect(editor(page).getByLabel('日付', { exact: true })).toHaveValue('2027-02-15');
+    await expect(editor(page).getByLabel('名前')).toHaveValue('旅行');
+    await editor(page).getByLabel('名前').fill('変えない');
+    await editor(page).getByRole('button', { name: 'キャンセル' }).click();
+    await rows.nth(3).click();
+    await fill(page, '2026-12-31', '帰省');
+    await expect(rows).toHaveText(['12月25日（金）誕生日', '12月31日（木）帰省', '12月31日（木）', '12月31日（木）大みそか', '2月15日（月）試験']);
+    // 削除（確認なし）。＋ がまた出る
+    await rows.nth(2).click();
+    await editor(page).getByRole('button', { name: '削除' }).tap();
     await expect(editor(page)).toHaveCount(0);
+    await expect(rows).toHaveCount(4);
+    await expect(plus).toBeVisible();
+    await back(page);
+    await expect(card(page)).toHaveText(['誕生日12月25日（金）今日です', '帰省12月31日（木）あと6日', '大みそか12月31日（木）あと6日', '試験2月15日（月）あと52日']);
+    await page.reload();
+    await expect(card(page)).toHaveCount(4);
+    expect((await savedData(page)).countdowns.map((c: { date: string; name: string }) => [c.date, c.name])).toEqual([['2026-12-31', '帰省'], ['2027-02-15', '試験'], [TODAY, '誕生日'], ['2026-12-31', '大みそか']]);
+  });
+
+  test('カードの形：左に星・名前・日付、右に日数。名前がなければ1行。当日は「今日です」。タップでそのカウントダウンの入力カードが開く', async ({ page }) => {
+    await begin(page);
+    await add(page, ['2027-02-14', '旅行'], ['2027-02-15']);
+    await expect(card(page)).toHaveText(['旅行2月14日（日）あと51日', '2月15日（月）まであと52日']);
+    await expect(page.locator('.page')).not.toContainText('2027');
+    const look = await card(page).first().evaluate(el => {
+      const r = (s: string) => el.querySelector(s)!.getBoundingClientRect(), css = (s: string) => getComputedStyle(el.querySelector(s)!);
+      const mark = r('.countdown-mark'), name = r('.countdown-name'), date = r('.countdown-date'), days = r('.countdown-days'), main = r('.countdown-main'), num = css('.countdown-days strong'), text = css('.countdown-name');
+      return { order: mark.right <= name.left && name.bottom <= date.top + 1 && main.right <= days.left, middle: Math.abs((days.top + days.bottom) / 2 - (main.top + main.bottom) / 2) < 1.5,
+        star: css('.countdown-mark').color, number: parseFloat(num.fontSize) > parseFloat(text.fontSize) * 1.4 && Number(num.fontWeight) >= 600,
+        same: css('.countdown-days').fontSize === text.fontSize, small: parseFloat(css('.countdown-date').fontSize) < parseFloat(text.fontSize), gray: css('.countdown-date').color !== text.color };
+    });
+    expect(look).toEqual({ order: true, middle: true, star: 'rgb(244, 143, 177)', number: true, same: true, small: true, gray: true });
+    const grid = (await page.locator('.page .calendar-grid').boundingBox())!, [one, two] = [(await card(page).nth(0).boundingBox())!, (await card(page).nth(1).boundingBox())!];
+    expect(one.y).toBeGreaterThanOrEqual(grid.y + grid.height);
+    expect(two.y - one.y - one.height).toBeGreaterThan(4);
+    await card(page).nth(1).tap();
+    await expect(editor(page).getByLabel('日付', { exact: true })).toHaveValue('2027-02-15');
+    await fill(page, TODAY);
+    await expect(card(page)).toHaveText(['12月25日（金）まで今日です', '旅行2月14日（日）あと51日']);
+    await card(page).nth(1).tap();
+    await expect(editor(page).getByLabel('名前')).toHaveValue('旅行');
+    await editor(page).getByRole('button', { name: '削除' }).tap();
+    await expect(card(page)).toHaveCount(1);
+    await card(page).tap();
+    await editor(page).getByRole('button', { name: '削除' }).tap();
     await expect(card(page)).toHaveCount(0);
     await expect(star(page)).toHaveCount(0);
-    expect(await savedData(page)).not.toHaveProperty('countdown');
+    expect(await savedData(page)).not.toHaveProperty('countdowns');
+  });
+
+  test('カードが多いときは、カードの部分だけがスクロールし、カレンダーは動かない', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 780 });
+    await begin(page);
+    await add(page, ...['27', '28', '29', '30', '31'].map((d): [string, string] => [`2026-12-${d}`, `予定${d}`]));
+    const area = page.locator('.page .countdowns'), top = () => page.locator('.page .calendar').evaluate(e => e.getBoundingClientRect().top);
+    const before = await top();
+    expect(await area.evaluate(e => e.scrollHeight > e.clientHeight && e.getBoundingClientRect().bottom <= innerHeight + 0.5)).toBe(true);
+    await expect(card(page).last()).not.toBeInViewport({ ratio: 0.9 });
+    const b = (await area.boundingBox())!;
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.wheel(0, 1000);
+    await expect(card(page).last()).toBeInViewport({ ratio: 1 });
+    expect(await top()).toBe(before);
+    await page.mouse.wheel(0, 1000);                               // 端まで来ても、カレンダーは動かない
+    expect(await top()).toBe(before);
+    expect(await page.evaluate(() => [...document.querySelectorAll('*')].filter(e => e.scrollTop > 0).map(e => e.className))).toEqual(['countdowns']);
+    await swipeOn(page, '.page .countdowns', -150);
+    await expect(month(page)).toHaveText('12月');
+    await expect(editor(page)).toHaveCount(0);
+  });
+
+  test('今までの1つだけの設定は、一覧の1つ目として引き継ぐ', async ({ page }) => {
+    await begin(page);
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await expect.poll(() => savedActive(page)).toBe('daily');
+    const data = { ...await savedData(page), countdown: { date: '2026-12-31', name: '旅行' } };
+    await page.evaluate(async value => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('techo-v1', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+      await new Promise<void>((resolve, reject) => { const tx = db.transaction('app', 'readwrite'); tx.objectStore('app').put(value, 'data'); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); });
+      db.close();
+    }, data);
+    await page.reload();
+    await page.getByRole('tab', { name: 'カレンダー' }).click();
+    await expect(card(page)).toHaveText(['旅行12月31日（木）あと6日']);
+    await add(page, ['2026-12-31', '大みそか']);
+    await expect(card(page)).toHaveText(['旅行12月31日（木）あと6日', '大みそか12月31日（木）あと6日']);
+    const saved = await savedData(page);
+    expect(saved).not.toHaveProperty('countdown');
+    expect(saved.countdowns).toHaveLength(2);
   });
 
   test('メニューの項目はカレンダーの月の表示だけ。カードもカレンダーのタブだけに出る', async ({ page }) => {
     await begin(page);
-    await set(page, '2026-12-31', '旅行');
+    await add(page, ['2026-12-31', '旅行']);
     const shown = async () => {
       await page.getByRole('button', { name: 'メニュー', exact: true }).click();
       const items = await page.getByRole('dialog', { name: 'メニュー' }).locator('.sheet-item, .menu-line').allInnerTexts();
       await page.goBack();
       await expect(page.getByRole('dialog', { name: 'メニュー' })).toHaveCount(0);
-      return items.indexOf('カウントダウンの日付') >= 0 && items.indexOf('カウントダウンの日付') < items.indexOf('');
+      return items.indexOf('カウントダウン') >= 0 && items.indexOf('カウントダウン') < items.indexOf('');
     };
     expect(await shown()).toBe(true);
     await page.getByRole('button', { name: /^2026-12-25 今日/ }).click();
@@ -4615,7 +4704,7 @@ test.describe('カウントダウン', () => {
 
   test('星は指定した日がある月の、その日のマスにだけ出る。今日の丸と一緒にも出る。色は星専用のピンク', async ({ page }) => {
     await begin(page);
-    await set(page, '2027-01-02', '初売り');
+    await add(page, ['2027-01-02', '初売り']);
     await expect(star(page)).toHaveCount(0);                       // 12月の表示の端に出る1月2日のマスには付けない
     await expect(page.getByRole('button', { name: '2027-01-02', exact: true })).toBeVisible();
     await swipe(page, 0, -200);
@@ -4626,20 +4715,21 @@ test.describe('カウントダウン', () => {
     await swipe(page, 0, -200);
     await expect(star(page)).toHaveCount(0);
     await page.getByRole('button', { name: '今月に戻る' }).click();
-    await set(page, TODAY);
+    await add(page, [TODAY], [TODAY, '同じ日']);
+    await expect(star(page)).toHaveCount(1);                       // 同じ日に2つあっても星は1つ
     await expect(page.locator('.calendar-day.is-today .countdown-star')).toHaveCount(1);
   });
 
   test('カードの上の上下スワイプでは月が切り替わらない。マスと、カードの下の空白では今までどおり切り替わる', async ({ page }) => {
     await begin(page);
-    await set(page, '2026-12-31', '旅行');
+    await add(page, ['2026-12-31', '旅行']);
     await swipeOn(page, '.page .countdown', -150);
     await expect(month(page)).toHaveText('12月');
     await swipeOn(page, '.page .countdown', 100);
     await expect(month(page)).toHaveText('12月');
     await swipeOn(page, '.page .calendar-grid', -150);
     await expect(month(page)).toHaveText('1月');
-    await expect(card(page)).toHaveText('旅行まで あと6日（12月31日）'); // ほかの月を見ていてもカードは出る
+    await expect(card(page)).toHaveText('旅行12月31日（木）あと6日'); // ほかの月を見ていてもカードは出る
     await swipeOn(page, '.page .calendar-rest', 150);
     await expect(month(page)).toHaveText('12月');
     // 左右のスワイプは、カードの上でもタブの移動
@@ -4651,62 +4741,66 @@ test.describe('カウントダウン', () => {
   test('0時を過ぎると日数が変わり、指定した日の翌日になると設定も表示も消える', async ({ page }) => {
     await page.clock.install({ time: at('2026-12-30', '23:59:30') });
     await open(page);
-    await set(page, '2026-12-31', '旅行');
-    await expect(card(page)).toHaveText('旅行まで あと1日（12月31日）');
+    await add(page, ['2026-12-31', '旅行']);
+    await expect(card(page)).toHaveText('旅行12月31日（木）あと1日');
     await page.clock.runFor(60_000);
-    await expect(card(page)).toHaveText('旅行は今日です（12月31日）');
+    await expect(card(page)).toHaveText('旅行12月31日（木）今日です');
     await page.clock.runFor(23 * 3600_000 + 58 * 60_000);          // 12月31日 23:58:30
-    await expect(card(page)).toHaveText('旅行は今日です（12月31日）');
+    await expect(card(page)).toHaveText('旅行12月31日（木）今日です');
     await page.clock.runFor(2 * 60_000);
     await expect(card(page)).toHaveCount(0);
     await expect(star(page)).toHaveCount(0);
-    await expect.poll(async () => 'countdown' in await savedData(page)).toBe(false);
+    await expect.poll(async () => 'countdowns' in await savedData(page)).toBe(false);
   });
 
   test('閉じている間に過ぎた設定は、開いたときに消える', async ({ page }) => {
     await begin(page);
-    await set(page, '2026-12-31', '旅行');
+    await add(page, ['2026-12-31', '旅行']);
     await page.clock.setFixedTime(at('2027-01-01', '00:00:05'));
     await page.reload();
     await expect(activeTab(page)).toHaveText('カレンダー');
     await expect(card(page)).toHaveCount(0);
-    await expect.poll(async () => 'countdown' in await savedData(page)).toBe(false);
+    await expect.poll(async () => 'countdowns' in await savedData(page)).toBe(false);
   });
 
   test('保存に失敗したら閉じずに知らせ、設定は変えない', async ({ page }) => {
     await begin(page);
-    await set(page, '2026-12-31', '旅行');
+    await add(page, ['2026-12-31', '旅行']);
     await page.evaluate(() => { IDBObjectStore.prototype.put = () => { throw new DOMException('full', 'QuotaExceededError'); }; });
-    await menuItem(page, 'カウントダウンの日付');
+    await card(page).tap();
     await expect(editor(page).getByLabel('名前')).toHaveValue('旅行');
     await editor(page).getByLabel('名前').fill('試験');
     await editor(page).getByRole('button', { name: '決定' }).click();
     await expect(editor(page).getByRole('alert')).toBeVisible();
-    await expect(card(page)).toHaveText('旅行まで あと6日（12月31日）');
+    await editor(page).getByRole('button', { name: '削除' }).click();
+    await expect(editor(page).getByRole('alert')).toBeVisible();
+    await expect(card(page)).toHaveText('旅行12月31日（木）あと6日');
   });
 
-  test('バックアップに含まれ、設定のない古いバックアップ・日付を過ぎたものは設定なしになる', async ({ page }) => {
+  test('バックアップに含まれ、1つだけの古い形・設定のない古いバックアップも読める。日付を過ぎたものは捨てる', async ({ page }) => {
     await begin(page);
-    await set(page, '2026-12-31', '旅行');
+    await add(page, ['2026-12-31', '旅行'], ['2026-12-31', '大みそか']);
     await menuItem(page, 'バックアップ');
     const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: 'エクスポート' }).click()]);
     const chunks: Buffer[] = [];
     for await (const c of await download.createReadStream()) chunks.push(c as Buffer);
     const backup = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    expect(backup.data.countdown).toEqual({ date: '2026-12-31', name: '旅行' });
-    const load = async (countdown?: object) => {
-      const { countdown: _c, ...data } = backup.data;
-      await page.getByLabel('バックアップのファイル').setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ ...backup, data: { ...data, ...(countdown && { countdown }) } })) });
+    expect(backup.data.countdowns.map((c: { date: string; name: string }) => [c.date, c.name])).toEqual([['2026-12-31', '旅行'], ['2026-12-31', '大みそか']]);
+    const load = async (extra: object) => {
+      const { countdowns: _c, ...data } = backup.data;
+      await page.getByLabel('バックアップのファイル').setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ ...backup, data: { ...data, ...extra } })) });
       await page.locator('dialog[open]').getByRole('button', { name: '置き換える' }).click();
       await expect(page.locator('dialog[open]')).toHaveCount(0);
     };
-    await load();
+    await load({});
     await expect(card(page)).toHaveCount(0);
-    await load(backup.data.countdown);
-    await expect(card(page)).toHaveText('旅行まで あと6日（12月31日）');
-    await load({ date: '2026-12-24', name: '過ぎた' });
+    await load({ countdowns: [...backup.data.countdowns, { id: 'old', date: '2026-12-24', name: '過ぎた' }] });
+    await expect(card(page)).toHaveText(['旅行12月31日（木）あと6日', '大みそか12月31日（木）あと6日']);
+    await load({ countdown: { date: '2026-12-31', name: '古い形' } });
+    await expect(card(page)).toHaveText(['古い形12月31日（木）あと6日']);
+    await load({ countdown: { date: '2026-12-24', name: '過ぎた' } });
     await expect(card(page)).toHaveCount(0);
-    expect(await savedData(page)).not.toHaveProperty('countdown');
+    expect(await savedData(page)).not.toHaveProperty('countdowns');
   });
 
   for (const width of [320, 390, 412]) test(`幅 ${width}px：カード・星・入力カードが崩れない。星は予定の点の代わりに同じ場所に出て、数字・今日の丸と重ならない`, async ({ page }) => {
@@ -4725,12 +4819,12 @@ test.describe('カウントダウン', () => {
     const center = (date: string, s: string) => cell(date).locator(s).evaluate(el => { const r = el.getBoundingClientRect(), c = el.closest('.calendar-day')!.getBoundingClientRect(); return [r.x + r.width / 2 - c.x, r.y + r.height / 2 - c.y]; });
     await expect(cell(TODAY).locator('.event-dot.visible')).toBeVisible();
     const dot = await center(TODAY, '.event-dot');
-    await set(page, '2026-12-30');                                 // 予定のない日にも星だけが出て、ほかの日の点はそのまま
+    await add(page, ['2026-12-30']);                                 // 予定のない日にも星だけが出て、ほかの日の点はそのまま
     await expect(cell('2026-12-30').locator('.countdown-star')).toBeVisible();
     await expect(cell('2026-12-30').locator('.event-dot')).toHaveCount(0);
     await expect(cell(TODAY).locator('.event-dot.visible')).toBeVisible();
     expect(await cells()).toEqual(before);
-    await set(page, TODAY);
+    await change(page, TODAY);
     await expect(cell('2026-12-30').locator('.countdown-star')).toHaveCount(0);
     await expect(cell(TODAY).locator('.countdown-star')).toBeVisible();
     await expect(cell(TODAY).locator('.event-dot')).toHaveCount(0); // 予定があっても点は出ない
@@ -4746,16 +4840,28 @@ test.describe('カウントダウン', () => {
     expect(gap.belowNumber).toBeGreaterThan(1);
     expect(gap.size).toBe(12);
     expect(gap.inside).toBe(true);
-    // 長い名前
-    for (const name of ['とても長い名前の予定'.repeat(5), 'W'.repeat(60)]) {
-      await set(page, '2030-12-31', name);
-      const fit = await card(page).evaluate(el => { const r = el.getBoundingClientRect(); return { inside: r.left >= 8 && r.right <= innerWidth - 8 && el.scrollWidth <= el.clientWidth, wide: document.documentElement.scrollWidth > innerWidth }; });
-      expect(fit).toEqual({ inside: true, wide: false });
-    }
-    await menuItem(page, 'カウントダウンの日付');
+    // 長い名前・名前なし・当日・4桁の日数でも、日数と重ならず、日付と日数は折り返さない
+    await change(page, '2030-12-31', 'とても長い名前の予定'.repeat(5));
+    await add(page, ['2030-12-31', 'W'.repeat(60)], ['2030-12-31'], [TODAY, 'とても長い名前の予定'.repeat(5)], [TODAY]);
+    const fits = await card(page).evaluateAll(els => els.map(el => {
+      const r = el.getBoundingClientRect(), main = el.querySelector('.countdown-main')!.getBoundingClientRect(), days = el.querySelector('.countdown-days')!.getBoundingClientRect();
+      const lines = [...el.querySelectorAll<HTMLElement>('.countdown-date, .countdown-only')].every(e => { const range = document.createRange(); range.selectNodeContents(e); const t = range.getBoundingClientRect(); return t.right <= days.left && t.height < 30; });
+      return r.left >= 8 && r.right <= innerWidth - 8 && el.scrollWidth <= el.clientWidth && main.right <= days.left && days.right <= r.right - 8 && days.height < 45 && r.height <= 100 && lines;
+    }));
+    expect(fits).toEqual([true, true, true, true, true]);
+    // 星は、1行目の文字と同じ高さ
+    const level = await card(page).evaluateAll(els => els.map(el => {
+      const star = el.querySelector('.countdown-mark svg')!.getBoundingClientRect(), text = el.querySelector('.countdown-name, .countdown-only')!, first = text.getClientRects()[0], line = parseFloat(getComputedStyle(text).lineHeight);
+      return Math.abs((star.top + star.bottom) / 2 - (text.matches('.countdown-only') ? (first.top + first.bottom) / 2 : first.top + line / 2)) < 2.5;
+    }));
+    expect(level).toEqual([true, true, true, true, true]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+    // 一覧の画面と入力カード
+    await menuItem(page, 'カウントダウン');
+    await page.waitForFunction(() => document.getAnimations().length === 0);
+    expect(await list(page).evaluate(el => [...el.querySelectorAll('.countdown-row, .countdown-row *')].every(e => { const r = e.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; }) && [...el.querySelectorAll('.countdown-row-date')].every(e => e.getBoundingClientRect().height < 30))).toBe(true);
+    await list(page).locator('.countdown-row').first().click();
     expect(await editor(page).evaluate(el => { const r = el.getBoundingClientRect(); return el.scrollWidth <= el.clientWidth && [...el.querySelectorAll('input, button')].every(e => { const b = e.getBoundingClientRect(); return b.left >= r.left && b.right <= r.right; }); })).toBe(true);
-    await page.goBack();
-    await set(page, '2026-12-31', '旅行');
     expect(errors).toEqual([]);
   });
 });

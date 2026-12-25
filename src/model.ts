@@ -71,9 +71,9 @@ export type Data = {
   days: Record<string, Day>;   // 日付（YYYY-MM-DD）ごとの予定
   presets: Preset[];           // 予定のプリセット
   cash: Cash;                  // 現金管理
-  countdown?: Countdown;       // カレンダーのカウントダウン（設定していなければ持たない。日付を過ぎたら消す）
+  countdowns?: Countdown[];    // カレンダーのカウントダウン（作った順。1つもなければ持たない。日付を過ぎたものは消す）
 };
-export type Countdown = { date: string; name: string }; // date は YYYY-MM-DD。name は空でもよい
+export type Countdown = { id: string; date: string; name: string }; // date は YYYY-MM-DD。name は空でもよい
 
 const FIXED_TYPES = new Set<string>(FIXED_TABS.map(t => t.type));
 export const isFixedType = (value: unknown): value is FixedTabType => typeof value === 'string' && FIXED_TYPES.has(value);
@@ -180,6 +180,8 @@ function normalizeTab<T extends Tab>(tab: T): T {
  * 保存データ・回復データを検証して、今の形にそろえる。形が違えば例外を投げる（データは変更しない）。
  * 足りない固定タブは末尾に足し、重複したタブは取り除き、開いているタブが見つからなければ初期のタブにする。
  */
+const validCountdown = (v: unknown) => isObject(v) && isDateKey(v.date) && isString(v.name);
+const validCountdowns = (v: unknown) => Array.isArray(v) && v.every(c => validCountdown(c) && isString(c.id) && c.id !== '') && new Set(v.map(c => c.id)).size === v.length;
 export function validateData(value: unknown): Data {
   if (!isObject(value) || value.version !== DATA_VERSION || !Array.isArray(value.tabs) || !value.tabs.every(validTab) ||
     !isString(value.activeId) || !Array.isArray(value.trash) ||
@@ -187,7 +189,7 @@ export function validateData(value: unknown): Data {
     (value.daily !== undefined && !validDaily(value.daily)) || (value.recurring !== undefined && !validRecurring(value.recurring)) ||
     (value.titles !== undefined && !validTitles(value.titles)) || (value.elapsedTitles !== undefined && !validTitles(value.elapsedTitles)) || (value.days !== undefined && !validDays(value.days)) ||
     (value.startTab !== undefined && !isString(value.startTab)) || (value.presets !== undefined && !validPresets(value.presets)) ||
-    (value.countdown !== undefined && !(isObject(value.countdown) && isDateKey(value.countdown.date) && isString(value.countdown.name))) || (value.cash !== undefined && !validCash(value.cash))) {
+    (value.countdown !== undefined && !validCountdown(value.countdown)) || (value.countdowns !== undefined && !validCountdowns(value.countdowns)) || (value.cash !== undefined && !validCash(value.cash))) {
     throw new Error('保存データの形式が正しくありません。');
   }
   // 毎日・定期のデータがない（段階2までに保存した）データは、空の毎日・定期で始める。
@@ -215,10 +217,11 @@ export function validateData(value: unknown): Data {
   for (const { type } of FIXED_TABS) if (!seen.has(type)) tabs.push({ id: type, type });
   const activeId = tabs.some(t => t.id === value.activeId) ? value.activeId : INITIAL_ACTIVE;
   const trash = (value.trash as TrashEntry[]).filter(e => !seen.has(e.tab.id)).map(e => ({ deletedAt: e.deletedAt, tab: normalizeTab(e.tab) }));
-  // カウントダウンの設定がない（2026-12-25 より前の）データは、設定なし
-  const countdown = value.countdown as Countdown | undefined;
+  // カウントダウンがない（2026-12-25 より前の）データは0件。1つだけの以前の形（countdown）は、一覧の1つ目として引き継ぐ
+  const single = value.countdown as { date: string; name: string } | undefined;
+  const countdowns = (value.countdowns as Countdown[] | undefined ?? (single ? [{ id: 'countdown-1', ...single }] : [])).map(({ id, date, name }) => ({ id, date, name }));
   // 「初めに開くタブ」の設定がない（以前の）データは、選んでいない状態
-  return { version: DATA_VERSION, tabs, activeId, ...(value.startTab === undefined ? {} : { startTab: value.startTab as string }), trash, daily, recurring, titles, elapsedTitles, days, presets, cash, ...(countdown && { countdown: { date: countdown.date, name: countdown.name } }) };
+  return { version: DATA_VERSION, tabs, activeId, ...(value.startTab === undefined ? {} : { startTab: value.startTab as string }), trash, daily, recurring, titles, elapsedTitles, days, presets, cash, ...(countdowns.length && { countdowns }) };
 }
 
 /* ---------- 操作 ---------- */
@@ -1289,26 +1292,33 @@ export function backupDue(now: Date, last: number | undefined): boolean {
 /** 利用者が入力したものが何もないか（初期のタイトル候補・タブの並び・開くタブの設定は数えない。ゴミ箱の中身は入力したものに数える）。 */
 export function isUntouched(data: Data, balance: Balance): boolean {
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-  return !data.tabs.some(isUserTab) && !data.trash.length && !data.daily.items.length && !data.recurring.rules.length && !data.presets.length && !data.countdown &&
+  return !data.tabs.some(isUserTab) && !data.trash.length && !data.daily.items.length && !data.recurring.rules.length && !data.presets.length && !data.countdowns?.length &&
     !Object.values(data.days).some(d => d.title.trim() || d.entries.length) && data.cash.start === null && !data.cash.records.length &&
     !balance.accounts.length && !balance.records.length && !balance.rules.length && !balance.carry &&
     same(data.titles, initialTitles()) && same(data.elapsedTitles, initialElapsedTitles());
 }
 
-/* ---------- カレンダーのカウントダウン（設定できる日付は1つだけ） ---------- */
-/** 設定する（前の設定は置き換える）。null なら取り消す。今日より前の日は設定できない。 */
-export function setCountdown(data: Data, value: Countdown | null, today: string): Data {
-  const { countdown: _old, ...rest } = data;
-  if (!value) return rest;
+/* ---------- カレンダーのカウントダウン ---------- */
+/** 作れるカウントダウンの数。 */
+export const COUNTDOWN_MAX = 5;
+const withCountdowns = (data: Data, list: Countdown[]): Data => { const { countdowns: _old, ...rest } = data; return list.length ? { ...rest, countdowns: list } : rest; };
+/** 追加・修正する（同じ ID があれば置き換え、なければ最後に足す）。今日より前の日は設定できない。 */
+export function saveCountdown(data: Data, value: Countdown, today: string): Data {
   if (!isDateKey(value.date) || value.date < today) throw new Error('今日以降の日付を選んでください。');
-  return { ...rest, countdown: { date: value.date, name: value.name.trim() } };
+  const list = data.countdowns ?? [], next = { id: value.id, date: value.date, name: value.name.trim() };
+  if (list.some(c => c.id === next.id)) return withCountdowns(data, list.map(c => c.id === next.id ? next : c));
+  if (list.length >= COUNTDOWN_MAX) throw new Error(`カウントダウンは${COUNTDOWN_MAX}つまでです。`);
+  return withCountdowns(data, [...list, next]);
 }
-/** 指定した日を過ぎていたら（翌日になったら）設定を消す。 */
-export const dropPastCountdown = (data: Data, today: string): Data => data.countdown && data.countdown.date < today ? setCountdown(data, null, today) : data;
-/** カードの文章。days は残りの日数（当日は null）で、before と after の間に目立たせて表示する。 */
-export function countdownText({ date, name }: Countdown, today: string): { before: string; days: number | null; after: string } {
-  const [y, m, d] = date.split('-').map(Number), [ty, tm, td] = today.split('-').map(Number);
-  const label = `${y === ty ? '' : `${y}年`}${m}月${d}日`, note = name ? `（${label}）` : '';
-  const days = Math.round((Date.UTC(y, m - 1, d) - Date.UTC(ty, tm - 1, td)) / 86_400_000);
-  return days === 0 ? { before: `${name || label}は今日です${note}`, days: null, after: '' } : { before: `${name || label}まで あと`, days, after: `日${note}` };
+export const removeCountdown = (data: Data, id: string): Data => withCountdowns(data, (data.countdowns ?? []).filter(c => c.id !== id));
+/** 指定した日を過ぎた（翌日になった）ものを消す。 */
+export const dropPastCountdowns = (data: Data, today: string): Data =>
+  data.countdowns?.some(c => c.date < today) ? withCountdowns(data, data.countdowns.filter(c => c.date >= today)) : data;
+/** 表示する順：日付が近い順。同じ日のものは作った順。過ぎたものは出さない。 */
+export const sortedCountdowns = (data: Data, today: string): Countdown[] =>
+  (data.countdowns ?? []).filter(c => c.date >= today).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+/** 指定した日まで、あと何日か（当日は0）。 */
+export function daysUntil(date: string, today: string): number {
+  const utc = (k: string) => { const { y, m, d } = parseKey(k); return Date.UTC(y, m - 1, d); };
+  return Math.round((utc(date) - utc(today)) / 86_400_000);
 }
