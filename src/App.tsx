@@ -856,8 +856,8 @@ function CalendarView({ data, today, month, preview, onMonth, onOpen }: {
       const has = hasSchedule(data, k), outside = parseKey(k).m !== month.m, star = !outside && countdown?.date === k;
       return <button key={k} type="button" className={`calendar-day ${weekdayClass(k)}${outside ? ' outside-month' : ''}${k === today ? ' is-today' : ''}`}
         aria-label={`${k}${k === today ? ' 今日' : ''}${has ? ' 予定あり' : ''}${star ? ' カウントダウンの日' : ''}`} tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : () => onOpen(k)}>
-        {star && <span className="countdown-star"><Icon name="star" size={12} /></span>}
-        <span className="day-number">{parseKey(k).d}</span><span className={`event-dot${has ? ' visible' : ''}`} aria-hidden="true" />
+        <span className="day-number">{parseKey(k).d}</span>
+        {star ? <span className="countdown-star"><Icon name="star" size={12} /></span> : <span className={`event-dot${has ? ' visible' : ''}`} aria-hidden="true" />}
       </button>;
     })}</div></div>
   </section>
@@ -1706,6 +1706,7 @@ const CHANGELOG: readonly ChangelogDay[] = [
   { date: '2026.12.26', items: [
     '「亀崎駅出発」を入れると10分前に「出発」を、「出発」を入れると90分前に「起床」を、自動で追加するようにしました',
     '「起床」と「出発」の間の経過時間に、「準備」が自動で入るようにしました',
+    'カウントダウンの星を、予定の印の場所に表示するようにしました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {

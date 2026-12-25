@@ -768,10 +768,11 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '日曜日に、その週のバックアップがまだのときはお知らせを出し、すぐに書き出せるようにしました',
       '新しく始めたときに、バックアップのファイルから元に戻せるようにしました',
     ]);
-    await expect(history.locator('.changelog-day li')).toHaveCount(96);
+    await expect(history.locator('.changelog-day li')).toHaveCount(97);
     await expect(entriesOn('2026.12.26')).toHaveText([
       '「亀崎駅出発」を入れると10分前に「出発」を、「出発」を入れると90分前に「起床」を、自動で追加するようにしました',
       '「起床」と「出発」の間の経過時間に、「準備」が自動で入るようにしました',
+      'カウントダウンの星を、予定の印の場所に表示するようにしました',
     ]);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
@@ -4708,7 +4709,7 @@ test.describe('カウントダウン', () => {
     expect(await savedData(page)).not.toHaveProperty('countdown');
   });
 
-  for (const width of [320, 390, 412]) test(`幅 ${width}px：カード・星・入力カードが崩れない。星は数字・今日の丸・予定の点と重ならない`, async ({ page }) => {
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：カード・星・入力カードが崩れない。星は予定の点の代わりに同じ場所に出て、数字・今日の丸と重ならない`, async ({ page }) => {
     const errors: string[] = [];
     page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
     page.on('pageerror', e => errors.push(String(e)));
@@ -4720,15 +4721,30 @@ test.describe('カウントダウン', () => {
     await page.getByRole('button', { name: /^2026-12-25 今日/ }).click();
     await page.getByLabel('日付タイトル').fill('予定');
     await page.goBack();
+    const cell = (date: string) => page.locator(`.page .calendar-day[aria-label^="${date}"]`);
+    const center = (date: string, s: string) => cell(date).locator(s).evaluate(el => { const r = el.getBoundingClientRect(), c = el.closest('.calendar-day')!.getBoundingClientRect(); return [r.x + r.width / 2 - c.x, r.y + r.height / 2 - c.y]; });
+    await expect(cell(TODAY).locator('.event-dot.visible')).toBeVisible();
+    const dot = await center(TODAY, '.event-dot');
+    await set(page, '2026-12-30');                                 // 予定のない日にも星だけが出て、ほかの日の点はそのまま
+    await expect(cell('2026-12-30').locator('.countdown-star')).toBeVisible();
+    await expect(cell('2026-12-30').locator('.event-dot')).toHaveCount(0);
+    await expect(cell(TODAY).locator('.event-dot.visible')).toBeVisible();
+    expect(await cells()).toEqual(before);
     await set(page, TODAY);
+    await expect(cell('2026-12-30').locator('.countdown-star')).toHaveCount(0);
+    await expect(cell(TODAY).locator('.countdown-star')).toBeVisible();
+    await expect(cell(TODAY).locator('.event-dot')).toHaveCount(0); // 予定があっても点は出ない
+    await expect(cell(TODAY)).toHaveClass(/is-today/);
     expect(await cells()).toEqual(before);                         // マスの数字の大きさ・位置は変わらない
+    const at2 = await center(TODAY, '.countdown-star');
+    expect(Math.abs(at2[0] - dot[0])).toBeLessThan(0.6);
+    expect(Math.abs(at2[1] - dot[1])).toBeLessThan(0.6);
     const gap = await page.locator('.calendar-day:has(.countdown-star)').evaluate(el => {
-      const box = (s: string) => el.querySelector(s)!.getBoundingClientRect(), cell = el.getBoundingClientRect(), star = box('.countdown-star'), num = box('.day-number'), dot = box('.event-dot.visible');
-      const cx = num.x + num.width / 2, cy = num.y + num.height / 2;
-      return { fromCircle: Math.hypot(cx - star.left, cy - star.bottom) - num.width / 2, aboveDot: dot.top - star.bottom, inside: star.left >= cell.left && star.right <= cell.right + 0.01 && star.top >= cell.top };
+      const box = (s: string) => el.querySelector(s)!.getBoundingClientRect(), cell = el.getBoundingClientRect(), star = box('.countdown-star'), num = box('.day-number');
+      return { belowNumber: star.top - num.bottom, size: star.width, inside: star.bottom <= cell.bottom && star.left >= cell.left && star.right <= cell.right };
     });
-    expect(gap.fromCircle).toBeGreaterThan(0);
-    expect(gap.aboveDot).toBeGreaterThan(0);
+    expect(gap.belowNumber).toBeGreaterThan(1);
+    expect(gap.size).toBe(12);
     expect(gap.inside).toBe(true);
     // 長い名前
     for (const name of ['とても長い名前の予定'.repeat(5), 'W'.repeat(60)]) {
