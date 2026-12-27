@@ -2,7 +2,7 @@
 export const DATA_VERSION = 1;
 
 // 固定タブ（削除・タイトル変更はできない）。今後増えたら FIXED_TABS の末尾に追加する。
-export type FixedTabType = 'calendar' | 'agenda' | 'daily' | 'recurring' | 'cash' | 'today' | 'balance';
+export type FixedTabType = 'calendar' | 'agenda' | 'daily' | 'recurring' | 'cash' | 'today' | 'balance' | 'ic';
 export const FIXED_TABS: readonly { type: FixedTabType; title: string }[] = [
   { type: 'calendar', title: 'カレンダー' },
   { type: 'agenda', title: '予定一覧' },
@@ -11,9 +11,10 @@ export const FIXED_TABS: readonly { type: FixedTabType; title: string }[] = [
   { type: 'cash', title: '現金管理' },
   { type: 'today', title: '今日の予定' }, // 今日に予定・日付タイトル・画像があるときだけタブ列に出す（並び順の位置は覚えておく）
   { type: 'balance', title: '残高確認' },
+  { type: 'ic', title: '交通IC' },
 ];
 // 初めて起動したときの並び順と、開くタブ。
-export const INITIAL_ORDER: readonly FixedTabType[] = ['agenda', 'calendar', 'daily', 'recurring', 'cash', 'today', 'balance'];
+export const INITIAL_ORDER: readonly FixedTabType[] = ['agenda', 'calendar', 'daily', 'recurring', 'cash', 'today', 'balance', 'ic'];
 export const INITIAL_ACTIVE: FixedTabType = 'calendar';
 
 // リストの項目は2階層まで（親項目と、その下の子項目）。
@@ -46,6 +47,12 @@ export type CashRecord = { id: string; date: string; kind: CashKind; amount: num
 // checkedAt は、財布の中身と「現在の残高」が合っていることを確かめた日時（照合していなければ持たない）。残高が変わったら外す。
 export type Cash = { start: number | null; records: CashRecord[]; checkedAt?: number };
 export const emptyCash = (): Cash => ({ start: null, records: [] });
+// 交通ICタブ。カードごとに、現金管理と同じ形（kind の out は利用、in はチャージ。checkedAt は使わない）で別々に持つ。
+export type IcCard = 'pasmo' | 'suica';
+export const IC_CARDS: readonly { id: IcCard; name: string }[] = [{ id: 'pasmo', name: 'PASMO' }, { id: 'suica', name: 'Suica' }];
+export const emptyIc = (): Record<IcCard, Cash> => ({ pasmo: emptyCash(), suica: emptyCash() });
+// 現金管理の計算・操作の対象：'cash' は現金管理、それ以外は交通ICのカード。
+export type CashKey = 'cash' | IcCard;
 
 // 予定（予定アプリと同じ形。日別画面のメモ欄は使わないので持たない）。
 // 自由入力タイトルと選択タイトル（titles の ID）は別々に持つ。経過時間の値は保存せず、時刻から計算する。
@@ -73,6 +80,7 @@ export type Data = {
   days: Record<string, Day>;   // 日付（YYYY-MM-DD）ごとの予定
   presets: Preset[];           // 予定のプリセット
   cash: Cash;                  // 現金管理
+  ic: Record<IcCard, Cash>;    // 交通IC
   countdowns?: Countdown[];    // カレンダーのカウントダウン（作った順。1つもなければ持たない。日付を過ぎたものは消す）
 };
 export type Countdown = { id: string; date: string; name: string }; // date は YYYY-MM-DD。name は空でもよい
@@ -88,7 +96,7 @@ export function tabTitle(tab: Tab): string {
 export function initialData(): Data {
   return {
     version: DATA_VERSION, tabs: INITIAL_ORDER.map(type => ({ id: type, type })), activeId: INITIAL_ACTIVE, trash: [],
-    daily: { items: [], checks: {} }, recurring: { rules: [], checks: {} }, titles: initialTitles(), elapsedTitles: initialElapsedTitles(), days: {}, presets: [], cash: emptyCash(),
+    daily: { items: [], checks: {} }, recurring: { rules: [], checks: {} }, titles: initialTitles(), elapsedTitles: initialElapsedTitles(), days: {}, presets: [], cash: emptyCash(), ic: emptyIc(),
   };
 }
 /** 予定のタイトル候補の初期値（予定アプリと同じ）。 */
@@ -171,6 +179,9 @@ function validCash(x: unknown): x is Cash {
     Number.isSafeInteger(r.amount) && (r.amount as number) >= 1 && isString(r.memo));
 }
 
+// どちらかのカードがなくても受け付ける（ないカードは空にする）。
+const validIc = (x: unknown) => isObject(x) && IC_CARDS.every(c => x[c.id] === undefined || validCash(x[c.id]));
+
 /** 親項目の子の一覧がなければ空の一覧にそろえる。 */
 function normalizeTab<T extends Tab>(tab: T): T {
   if (tab.type !== 'list') return tab;
@@ -193,7 +204,8 @@ export function validateData(value: unknown): Data {
     (value.daily !== undefined && !validDaily(value.daily)) || (value.recurring !== undefined && !validRecurring(value.recurring)) ||
     (value.titles !== undefined && !validTitles(value.titles)) || (value.elapsedTitles !== undefined && !validTitles(value.elapsedTitles)) || (value.days !== undefined && !validDays(value.days)) ||
     (value.startTab !== undefined && !isString(value.startTab)) || (value.presets !== undefined && !validPresets(value.presets)) ||
-    (value.countdown !== undefined && !validCountdown(value.countdown)) || (value.countdowns !== undefined && !validCountdowns(value.countdowns)) || (value.cash !== undefined && !validCash(value.cash))) {
+    (value.countdown !== undefined && !validCountdown(value.countdown)) || (value.countdowns !== undefined && !validCountdowns(value.countdowns)) || (value.cash !== undefined && !validCash(value.cash)) ||
+    (value.ic !== undefined && !validIc(value.ic))) {
     throw new Error('保存データの形式が正しくありません。');
   }
   // 毎日・定期のデータがない（段階2までに保存した）データは、空の毎日・定期で始める。
@@ -211,6 +223,9 @@ export function validateData(value: unknown): Data {
   // 現金管理がないデータ（古いバックアップなど）は空の現金管理。以前の「始まりの月」は捨てる（残高は変わらない）。
   const cash: Cash = value.cash ? { start: (value.cash as Cash).start, records: (value.cash as Cash).records } : emptyCash();
   if (value.cash && cash.start !== null && (value.cash as Cash).checkedAt !== undefined) cash.checkedAt = (value.cash as Cash).checkedAt; // ない（以前の）形は、照合していない状態
+  // 交通ICがない（2026-12-27 より前の）データは、両方のカードとも空
+  const ic = emptyIc(), savedIc = value.ic as Partial<Record<IcCard, Cash>> | undefined;
+  for (const { id } of IC_CARDS) if (savedIc?.[id]) ic[id] = { start: savedIc[id].start, records: savedIc[id].records };
   const seen = new Set<string>();
   const tabs: Tab[] = [];
   for (const tab of value.tabs as Tab[]) {
@@ -225,7 +240,7 @@ export function validateData(value: unknown): Data {
   const single = value.countdown as { date: string; name: string } | undefined;
   const countdowns = (value.countdowns as Countdown[] | undefined ?? (single ? [{ id: 'countdown-1', ...single }] : [])).map(({ id, date, name }) => ({ id, date, name }));
   // 「初めに開くタブ」の設定がない（以前の）データは、選んでいない状態
-  return { version: DATA_VERSION, tabs, activeId, ...(value.startTab === undefined ? {} : { startTab: value.startTab as string }), trash, daily, recurring, titles, elapsedTitles, days, presets, cash, ...(countdowns.length && { countdowns }) };
+  return { version: DATA_VERSION, tabs, activeId, ...(value.startTab === undefined ? {} : { startTab: value.startTab as string }), trash, daily, recurring, titles, elapsedTitles, days, presets, cash, ic, ...(countdowns.length && { countdowns }) };
 }
 
 /* ---------- 操作 ---------- */
@@ -1192,34 +1207,37 @@ export function cashPastMonths(cash: Cash, today: string): string[] {
 }
 /** 現在の残高（最初の残高とすべての記録から計算する）。 */
 export const cashBalance = (cash: Cash) => cash.records.reduce((sum, r) => sum + signed(r), cash.start ?? 0);
-/** 現金管理のデータを変えるときは必ずここを通す。前と後で現在の残高が違えば、照合を外す。 */
-function withCash(data: Data, change: Pick<Cash, 'start'> | Pick<Cash, 'records'> | Pick<Cash, 'start' | 'records'>): Data {
-  const cash: Cash = { ...data.cash, ...change };
-  if (cashBalance(cash) !== cashBalance(data.cash)) delete cash.checkedAt;
-  return { ...data, cash };
+/** 対象（現金管理か、交通ICのカード）のデータ。 */
+export const cashOf = (data: Data, key: CashKey): Cash => key === 'cash' ? data.cash : data.ic[key];
+/** 現金管理・交通ICのデータを変えるときは必ずここを通す。前と後で現在の残高が違えば、照合を外す。 */
+function withCash(data: Data, key: CashKey, change: Pick<Cash, 'start'> | Pick<Cash, 'records'> | Pick<Cash, 'start' | 'records'>): Data {
+  const before = cashOf(data, key), cash: Cash = { ...before, ...change };
+  if (cashBalance(cash) !== cashBalance(before)) delete cash.checkedAt;
+  return key === 'cash' ? { ...data, cash } : { ...data, ic: { ...data.ic, [key]: cash } };
 }
-/** 残高チェック：照合済みにして日時を記録する。照合済みなら取り消す。 */
+/** 残高チェック（現金管理だけ）：照合済みにして日時を記録する。照合済みなら取り消す。 */
 export function toggleCashCheck(data: Data, now = Date.now()): Data {
   if (data.cash.start === null) return data;
   const { checkedAt, ...cash } = data.cash;
   return { ...data, cash: checkedAt === undefined ? { ...cash, checkedAt: now } : cash };
 }
 /** 最初の残高（すべての記録より前の残高）を入れる。変えると、すべての残高が計算し直しになる。 */
-export function setCashStart(data: Data, start: number): Data {
+export function setCashStart(data: Data, start: number, key: CashKey = 'cash'): Data {
   if (!Number.isSafeInteger(start) || Math.abs(start) > CASH_MAX) throw new Error('金額を正しく入力してください。');
-  return withCash(data, { start });
+  return withCash(data, key, { start });
 }
 /** 記録を追加・修正する（同じ ID があれば置き換える）。日付は今日以前ならいつでもよい。 */
-export function saveCashRecord(data: Data, record: CashRecord, today: string): Data {
-  if (data.cash.start === null) throw new Error('先に最初の残高を入力してください。');
+export function saveCashRecord(data: Data, record: CashRecord, today: string, key: CashKey = 'cash'): Data {
+  const { start, records } = cashOf(data, key);
+  if (start === null) throw new Error('先に最初の残高を入力してください。');
   if (!isDateKey(record.date) || record.date > today) throw new Error('日付は今日までの日を選んでください。');
   if (!Number.isSafeInteger(record.amount) || record.amount < 1 || record.amount > CASH_MAX) throw new Error('金額は1円以上で入力してください。');
   const rec = { ...record, memo: record.memo.trim() };
-  const exists = data.cash.records.some(r => r.id === rec.id);
-  return withCash(data, { records: exists ? data.cash.records.map(r => r.id === rec.id ? rec : r) : [...data.cash.records, rec] });
+  const exists = records.some(r => r.id === rec.id);
+  return withCash(data, key, { records: exists ? records.map(r => r.id === rec.id ? rec : r) : [...records, rec] });
 }
-export function removeCashRecord(data: Data, id: string): Data {
-  return withCash(data, { records: data.cash.records.filter(r => r.id !== id) });
+export function removeCashRecord(data: Data, id: string, key: CashKey = 'cash'): Data {
+  return withCash(data, key, { records: cashOf(data, key).records.filter(r => r.id !== id) });
 }
 /** 「過去のデータを削除」で消える範囲（前月以前の記録がなければ null）。 */
 export function cashPastInfo(cash: Cash, today: string): { from: string; to: string; count: number } | null {
@@ -1229,10 +1247,10 @@ export function cashPastInfo(cash: Cash, today: string): { from: string; to: str
   return { from: months.at(-1)!, to: months[0], count: cash.records.filter(r => r.date < first).length };
 }
 /** 今月より前の記録をすべて消し、消す前の今月の月初の残高を新しい最初の残高にする（今の残高は変わらない）。 */
-export function clearCashPast(data: Data, today: string): Data {
-  const month = monthKeyOf(today), first = `${month}-01`;
-  if (data.cash.start === null || !data.cash.records.some(r => r.date < first)) return data;
-  return withCash(data, { start: cashOpening(data.cash, month), records: data.cash.records.filter(r => r.date >= first) });
+export function clearCashPast(data: Data, today: string, key: CashKey = 'cash'): Data {
+  const month = monthKeyOf(today), first = `${month}-01`, cash = cashOf(data, key);
+  if (cash.start === null || !cash.records.some(r => r.date < first)) return data;
+  return withCash(data, key, { start: cashOpening(cash, month), records: cash.records.filter(r => r.date >= first) });
 }
 
 /* ---------- 残高確認（現金管理とは別の機能。ほかのデータとは別のキーに保存する） ---------- */
@@ -1352,7 +1370,7 @@ export function backupDue(now: Date, last: number | undefined): boolean {
 export function isUntouched(data: Data, balance: Balance): boolean {
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   return !data.tabs.some(isUserTab) && !data.trash.length && !data.daily.items.length && !data.recurring.rules.length && !data.presets.length && !data.countdowns?.length &&
-    !Object.values(data.days).some(d => d.title.trim() || d.entries.length || d.checklist?.length) && data.cash.start === null && !data.cash.records.length &&
+    !Object.values(data.days).some(d => d.title.trim() || d.entries.length || d.checklist?.length) && [data.cash, ...Object.values(data.ic)].every(c => c.start === null && !c.records.length) &&
     !balance.accounts.length && !balance.records.length && !balance.rules.length && !balance.carry &&
     same(data.titles, initialTitles()) && same(data.elapsedTitles, initialElapsedTitles());
 }

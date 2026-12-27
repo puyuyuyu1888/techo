@@ -15,7 +15,7 @@ import {
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup, emptyBalance,
   accountsTotal, balanceClosing, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, balanceRuleDate, clearBalancePast, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule,
   validateBalance, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, backupDue, isUntouched, shiftMonth, type Balance, type BalanceRule,
-  cashMonth, cashOpening, cashPastInfo, cashPastMonths, clearCashPast, formatYen, parseYen, removeCashRecord, saveCashRecord, setCashStart, cashBalance, toggleCashCheck, type CashRecord,
+  cashOf, emptyCash, emptyIc, cashMonth, cashOpening, cashPastInfo, cashPastMonths, clearCashPast, formatYen, parseYen, removeCashRecord, saveCashRecord, setCashStart, cashBalance, toggleCashCheck, type CashRecord,
   chosenStartTab, inTodaySchedule, minutesToNext, openStartTab, setStartTab, startTabChoices, TODAY_LEAD_MIN,
 } from './model';
 
@@ -106,9 +106,9 @@ const list = (todo: ListItem[], done: ListItem[] = []): ListTab => ({ id: 'l', t
 const ids = (items: ListItem[]) => items.map(p => [p.id, ...p.children.map(c => c.id)].join(','));
 
 describe('初期データ', () => {
-  it('固定タブを「予定一覧・カレンダー・毎日・定期・現金管理・今日の予定・残高確認」の順に並べ、カレンダーを開く', () => {
+  it('固定タブを「予定一覧・カレンダー・毎日・定期・現金管理・今日の予定・残高確認・交通IC」の順に並べ、カレンダーを開く', () => {
     const data = initialData();
-    expect(data.tabs.map(tabTitle)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '今日の予定', '残高確認']);
+    expect(data.tabs.map(tabTitle)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '今日の予定', '残高確認', '交通IC']);
     expect(data.activeId).toBe('calendar');
     expect(data.trash).toEqual([]);
   });
@@ -140,7 +140,7 @@ describe('タブの操作', () => {
     expect(neighborTab(data, -1)?.id).toBe('agenda');
     expect(neighborTab(data, 1)?.id).toBe('daily');
     expect(neighborTab(setActive(data, 'agenda'), -1)).toBeNull();
-    expect(neighborTab(setActive(data, 'balance'), 1)).toBeNull();
+    expect(neighborTab(setActive(data, 'ic'), 1)).toBeNull();
     // 非表示のタブ（今日の予定）は飛ばす
     const hidden = (t: { type: string }) => t.type === 'today';
     expect(neighborTab(setActive(data, 'cash'), 1, undefined, hidden)?.id).toBe('balance');
@@ -166,7 +166,7 @@ describe('ユーザータブ', () => {
   it('新規作成は末尾に足して開く。初期タイトルは「新しいメモ」「新しいリスト」', () => {
     let data = createUserTab(initialData(), 'memo', 'm');
     data = createUserTab(data, 'list', 'l');
-    expect(data.tabs.map(tabTitle)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '今日の予定', '残高確認', '新しいメモ', '新しいリスト']);
+    expect(data.tabs.map(tabTitle)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '今日の予定', '残高確認', '交通IC', '新しいメモ', '新しいリスト']);
     expect(data.activeId).toBe('l');
   });
   it('タイトルは改行を空白にして前後の空白を取り、空なら初期タイトルに戻る。固定タブは変えない', () => {
@@ -179,7 +179,7 @@ describe('ユーザータブ', () => {
   });
   it('削除するとゴミ箱へ入り、同じ位置のタブを開く。固定タブは削除できない', () => {
     let data = createUserTab(createUserTab(initialData(), 'memo', 'a'), 'memo', 'b');
-    data = moveTab(moveTab(data, 8, 0), 7, 5); // b, 予定一覧, カレンダー, 毎日, 定期, 残高確認, 現金管理, 今日の予定, a
+    data = moveTab(moveTab(moveTab(data, 9, 0), 7, 5), 8, 5); // b, 予定一覧, カレンダー, 毎日, 定期, 交通IC, 残高確認, 現金管理, 今日の予定, a
     data = setActive(data, 'b');
     data = deleteTab(data, 'b', 1000);
     expect(data.activeId).toBe('agenda');
@@ -201,7 +201,7 @@ describe('ユーザータブ', () => {
   });
   it('固定タブも並び替えられる', () => {
     const data = moveTab(initialData(), 0, 3);
-    expect(data.tabs.map(t => t.id)).toEqual(['calendar', 'daily', 'recurring', 'agenda', 'cash', 'today', 'balance']);
+    expect(data.tabs.map(t => t.id)).toEqual(['calendar', 'daily', 'recurring', 'agenda', 'cash', 'today', 'balance', 'ic']);
     expect(neighborTab(data, -1)).toBeNull(); // カレンダーが左端になった
   });
   it('検証で、親項目の子の一覧がなければ空にそろえる', () => {
@@ -985,4 +985,36 @@ it('「今日の予定」で隠す時刻：直前の時刻（ちょうどを含�
   expect(past(23, 59)).toEqual(['08:00', '10:00']); // 翌日 0:30 はまだ先
   expect(past(23, 59, [])).toEqual([]);
   expect(past(12, 0, entries, '2026-12-27')).toEqual([]);
+});
+
+describe('交通IC', () => {
+  const R = (id: string, date: string, kind: 'out' | 'in', amount: number): CashRecord => ({ id, date, kind, amount, memo: '' });
+  const T = '2026-12-27';
+  it('カードごとに別々に計算し、現金管理やもう1枚のカードを変えない。過去のデータの削除も1枚だけ', () => {
+    let d = setCashStart(setCashStart(initialData(), 1000, 'pasmo'), 5000);
+    expect(d.ic).toEqual({ pasmo: { start: 1000, records: [] }, suica: emptyCash() });
+    expect(() => saveCashRecord(d, R('a', T, 'out', 1), T, 'suica')).toThrow('先に最初の残高を入力してください。');
+    d = setCashStart(d, 2000, 'suica');
+    d = saveCashRecord(d, R('a', '2026-11-05', 'out', 300), T, 'pasmo');
+    d = saveCashRecord(d, R('b', T, 'in', 3000), T, 'pasmo');
+    d = saveCashRecord(d, R('c', '2026-11-06', 'out', 200), T, 'suica');
+    const balances = (x: Data) => (['cash', 'pasmo', 'suica'] as const).map(k => cashBalance(cashOf(x, k)));
+    expect(balances(d)).toEqual([5000, 3700, 1800]);
+    const cleared = clearCashPast(d, T, 'pasmo');
+    expect(cleared.ic).toEqual({ pasmo: { start: 700, records: [R('b', T, 'in', 3000)] }, suica: d.ic.suica });
+    expect(balances(cleared)).toEqual([5000, 3700, 1800]);
+    expect(balances(removeCashRecord(d, 'b', 'pasmo'))).toEqual([5000, 700, 1800]);
+    expect(balances(removeCashRecord(d, 'b', 'suica'))).toEqual([5000, 3700, 1800]);
+    expect(cleared.cash).toBe(d.cash);
+    expect(parseBackup(serializeBackup(d)).data).toEqual(d);
+    expect(isUntouched(setCashStart(initialData(), 0, 'suica'), emptyBalance())).toBe(false);
+  });
+  it('データのない古い形・片方だけの形は空で補い、タブは一番右に足す。形が違えば読まない', () => {
+    const { ic: _ic, ...old } = initialData();
+    const read = validateData({ ...old, tabs: old.tabs.filter(t => t.type !== 'ic').reverse() });
+    expect(read.ic).toEqual(emptyIc());
+    expect(read.tabs.at(-1)).toEqual({ id: 'ic', type: 'ic' });
+    expect(validateData({ ...old, ic: { suica: { start: 5, records: [] } } }).ic).toEqual({ pasmo: emptyCash(), suica: { start: 5, records: [] } });
+    for (const bad of [null, { pasmo: { start: null, records: [R('a', T, 'out', 1)] } }, { suica: { start: 1, records: [{}] } }]) expect(() => validateData({ ...old, ic: bad })).toThrow();
+  });
 });

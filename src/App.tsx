@@ -17,7 +17,7 @@ import {
   cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, toggleCashCheck,
   accountsTotal, BALANCE_YEARS, balanceClosing, balanceDateRange, balanceFromRange, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, clearBalancePast, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, type Countdown, backupDue, emptyBalance, isUntouched, isMonthKey,
   removeBalanceAccount, removeBalanceRecord, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule, type Balance, type BalanceAccount, type BalanceRecord, type BalanceRule,
-  minutesToNext, chosenStartTab, openStartTab, setStartTab, startTabChoices, type Cash, type CashKind, type CashMonth, type CashRecord,
+  minutesToNext, chosenStartTab, openStartTab, setStartTab, startTabChoices, cashOf, IC_CARDS, type IcCard, type CashKey, type Cash, type CashKind, type CashMonth, type CashRecord,
 } from './model';
 import { addImage, checklistCleanupDue, cleanupOldImages, recordChecklistCleanup, countImages, deleteImage, hasImages, listImages, loadBackupNotice, loadBalance, loadData, loadWeather, openAppDatabase, saveBackupNotice, type BackupNotice, persistBalance, persistData, requestPersistence, saveWeather, setImageOrder, setImageTitle, type AppDatabase } from './storage';
 import { fetchWeather, validWeather, WEATHER_DAYS_AHEAD, WEATHER_NAME, WEATHER_PARTS, weatherStale, type Weather, type WeatherKind } from './weather';
@@ -52,6 +52,7 @@ const ICON = {
   daily: 'M17 7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h10c2.76 0 5-2.24 5-5s-2.24-5-5-5zm0 8c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3z',
   recurring: 'M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z',
   today: 'M19 4h-1V2h-2v2H8V2H6v2H5c-1.11 0-1.99.9-1.99 2L3 20a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V10h14v10zM9 14H7v-2h2v2zm4 0h-2v-2h2v2zm4 0h-2v-2h2v2z',
+  ic: 'M20 4H4c-1.11 0-1.99.89-1.99 2L2 18c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V6c0-1.11-.89-2-2-2zm0 14H4v-6h16v6zm0-10H4V6h16v2z',
   cash: 'M21 18v1c0 1.1-.9 2-2 2H5c-1.11 0-2-.9-2-2V5c0-1.1.89-2 2-2h14c1.1 0 2 .9 2 2v1h-9c-1.11 0-2 .9-2 2v8c0 1.1.89 2 2 2h9zm-9-2h10V8H12v8zm4-2.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z',
   edit: 'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z',
   chevronLeft: 'M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z',
@@ -1788,6 +1789,9 @@ const CHANGELOG: readonly ChangelogDay[] = [
     'プリセットにチェックリストも保存できるようにしました',
     '「今日の予定」で、過ぎた予定を直前のもの以外隠し、「過去」ボタンで表示できるようにしました',
   ] },
+  { date: '2026.12.27', items: [
+    'PASMO と Suica の残高を管理する「交通IC」タブを追加しました',
+  ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
   const body = useRef<HTMLDivElement>(null);
@@ -1801,7 +1805,11 @@ function Changelog({ onBack }: { onBack: () => void }) {
   </Screen>;
 }
 
-/* ---------- 現金管理タブ ---------- */
+/* ---------- 現金管理タブ（交通ICタブも、言葉とカード名を変えて同じ部品を使う） ---------- */
+/** 画面に出す言葉。card は交通ICのカード名（現金管理では空）。 */
+type CashWords = { card: string; out: string; in: string; example: string };
+const CASH_WORDS: CashWords = { card: '', out: '出金', in: '入金', example: '例：自販機' };
+const cashWords = (key: CashKey): CashWords => key === 'cash' ? CASH_WORDS : { card: IC_CARDS.find(c => c.id === key)!.name, out: '利用', in: 'チャージ', example: '例：電車' };
 /** 「12月」（今年でなければ「2025年12月」）。 */
 function cashMonthLabel(month: string, today: string, withYear = false): string {
   const [y, m] = month.split('-').map(Number);
@@ -1809,9 +1817,9 @@ function cashMonthLabel(month: string, today: string, withYear = false): string 
 }
 const Yen = ({ value, className = '' }: { value: number; className?: string }) =>
   <span className={`cash-yen ${className}${value < 0 ? ' minus' : ''}`}>{formatYen(value)}</span>;
-const kindLabel = (kind: CashKind) => kind === 'out' ? '出金' : '入金';
+const kindLabel = (kind: CashKind, words = CASH_WORDS) => words[kind];
 /** 1か月分の表示：月初の残高、記録（古い順）、最後の残高（今月は「現在の残高」、過去の月は「月末の残高」）。check は現在の残高の右に置く残高チェック。 */
-function CashMonthBlock({ summary, today, lastLabel, preview = false, onEdit, check }: { summary: CashMonth; today: string; lastLabel: string; preview?: boolean; onEdit: (r: CashRecord) => void; check?: ReactNode }) {
+function CashMonthBlock({ summary, words, today, lastLabel, preview = false, onEdit, check }: { summary: CashMonth; words: CashWords; today: string; lastLabel: string; preview?: boolean; onEdit: (r: CashRecord) => void; check?: ReactNode }) {
   const name = cashMonthLabel(summary.month, today);
   return <>
     <div className="cash-opening"><span>{name}の月初の残高</span><Yen value={summary.opening} /></div>
@@ -1819,10 +1827,10 @@ function CashMonthBlock({ summary, today, lastLabel, preview = false, onEdit, ch
       {summary.records.length ? summary.records.map(r => {
         const [, m, d] = r.date.split('-').map(Number);
         return <button key={r.id} type="button" className="cash-row" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : () => onEdit(r)}
-          aria-label={`${m}/${d}　${r.memo ? `${r.memo}　` : ''}${formatYen(r.amount)}　${kindLabel(r.kind)}`}>
+          aria-label={`${m}/${d}　${r.memo ? `${r.memo}　` : ''}${formatYen(r.amount)}　${kindLabel(r.kind, words)}`}>
           <span className="cash-date">{m}/{d}</span>
           <span className="cash-memo">{r.memo}</span>
-          <span className="cash-money"><span className="cash-yen">{formatYen(r.amount)}</span><span className={`cash-kind ${r.kind}`}>{kindLabel(r.kind)}</span></span>
+          <span className="cash-money"><span className="cash-yen">{formatYen(r.amount)}</span><span className={`cash-kind ${r.kind}`}>{kindLabel(r.kind, words)}</span></span>
         </button>;
       }) : <div className="cash-empty">{name}の記録はありません</div>}
     </div>
@@ -1843,8 +1851,9 @@ function CashCheck({ checkedAt, today, preview, onToggle }: { checkedAt: number 
 function YenInput({ value, label, onChange, inputRef }: { value: string; label: string; onChange: (v: string) => void; inputRef?: Ref<HTMLInputElement> }) {
   return <div className="cash-input"><input ref={inputRef} aria-label={label} inputMode="numeric" enterKeyHint="done" autoComplete="off" value={value} onChange={e => onChange(e.target.value)} /><span>円</span></div>;
 }
-function CashView({ cash, today, preview, scrollKey, onStart, onAdd, onEdit, onCheck }: {
-  cash: Cash; today: string; preview: boolean; scrollKey: number; onStart: (start: number) => Promise<void>; onAdd: () => void; onEdit: (r: CashRecord) => void; onCheck: () => void;
+/** onCheck がなければ、残高チェックは出さない（交通IC）。 */
+function CashView({ cash, words, today, preview, scrollKey, onStart, onAdd, onEdit, onCheck }: {
+  cash: Cash; words: CashWords; today: string; preview: boolean; scrollKey: number; onStart: (start: number) => Promise<void>; onAdd: () => void; onEdit: (r: CashRecord) => void; onCheck?: () => void;
 }) {
   const root = useRef<HTMLDivElement>(null), form = useRef<HTMLFormElement>(null);
   const [text, setText] = useState(''), { error, saving, run } = useSubmit();
@@ -1871,18 +1880,39 @@ function CashView({ cash, today, preview, scrollKey, onStart, onAdd, onEdit, onC
     </form>;
   }
   return <div ref={root} className="cash">
-    <CashMonthBlock summary={cashMonth(cash, today.slice(0, 7))} today={today} lastLabel="現在の残高" preview={preview} onEdit={onEdit}
-      check={<CashCheck checkedAt={cash.checkedAt} today={today} preview={preview} onToggle={onCheck} />} />
+    <CashMonthBlock summary={cashMonth(cash, today.slice(0, 7))} words={words} today={today} lastLabel="現在の残高" preview={preview} onEdit={onEdit}
+      check={onCheck && <CashCheck checkedAt={cash.checkedAt} today={today} preview={preview} onToggle={onCheck} />} />
     <div className="cash-spacer cash-spacer-tight" />
-    <button type="button" className="fab" aria-label="出金・入金を記録" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : onAdd}><Icon name="add" size={28} /></button>
+    <button type="button" className="fab" aria-label={`${words.out}・${words.in}を記録`} tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : onAdd}><Icon name="add" size={28} /></button>
   </div>;
+}
+/** 交通ICタブ：PASMO・Suica の切り替えと、選んでいるカードの現金管理と同じ画面。切り替えは、記録が多くても見えるよう、タブ列のすぐ下に留める。 */
+function IcView({ card, preview, onCard, children }: { card: IcCard; preview: boolean; onCard: (card: IcCard) => void; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const bar = document.querySelector('.tabbar-wrap');
+    if (preview || !bar) return;
+    // タブ列の高さは、バックアップのお知らせが出ると変わる
+    const place = () => { if (ref.current) ref.current.style.top = `${bar.getBoundingClientRect().height}px`; };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [preview]);
+  return <>
+    <div ref={ref} className="cash-kinds bal-every ic-cards" role="radiogroup" aria-label="カード">
+      {IC_CARDS.map(c => <button key={c.id} type="button" role="radio" aria-checked={card === c.id} className={card === c.id ? 'on' : ''} tabIndex={preview ? -1 : undefined}
+        onClick={preview ? undefined : () => onCard(c.id)}>{c.name}</button>)}
+    </div>
+    {children}
+  </>;
 }
 /** 出金・入金の入力カード（新規・修正とも同じ形式）。保存に成功してから閉じる。削除は修正カード内で確認してから行う。 */
 type CashEditorState = { mode: 'new' | 'edit'; record: CashRecord };
-function CashEditor({ state, cash, today, onSave, onDelete, onCancel }: {
-  state: CashEditorState; cash: Cash; today: string; onSave: (r: CashRecord) => Promise<void>; onDelete: () => Promise<void>; onCancel: () => void;
+function CashEditor({ state, words, today, onSave, onDelete, onCancel }: {
+  state: CashEditorState; words: CashWords; today: string; onSave: (r: CashRecord) => Promise<void>; onDelete: () => Promise<void>; onCancel: () => void;
 }) {
-  const { record } = state;
+  const { record } = state, of = words.card && `${words.card}の`;
   const [date, setDate] = useState(record.date), [kind, setKind] = useState<CashKind>(record.kind);
   const [amount, setAmount] = useState(state.mode === 'edit' ? String(record.amount) : ''), [memo, setMemo] = useState(record.memo);
   const [confirmDelete, setConfirmDelete] = useState(false), { error, saving, run } = useSubmit();
@@ -1891,7 +1921,7 @@ function CashEditor({ state, cash, today, onSave, onDelete, onCancel }: {
   const value = parseYen(amount);
   const dateOk = /^\d{4}-\d{2}-\d{2}$/.test(date) && date <= today;
   const ok = dateOk && value !== null && value >= 1;
-  return <Modal className="time-modal" title={confirmDelete ? '記録を削除' : state.mode === 'new' ? '出金・入金の記録' : '記録の修正'} busy={saving} onClose={onCancel}>
+  return <Modal className="time-modal" title={confirmDelete ? `${of}記録を削除` : state.mode === 'new' ? (of ? `${of}記録` : '出金・入金の記録') : `${of}記録の修正`} busy={saving} onClose={onCancel}>
     {confirmDelete ? <>
       <p className="confirm-text">この記録を削除しますか？</p>
       {error && <p className="field-error" role="alert">{error}</p>}
@@ -1902,12 +1932,12 @@ function CashEditor({ state, cash, today, onSave, onDelete, onCancel }: {
     </> : <form className="entry-editor cash-editor" aria-label={state.mode === 'edit' ? '記録の修正' : '記録の追加'} noValidate
       onSubmit={e => { e.preventDefault(); if (ok) void run(() => onSave({ ...record, date, kind, amount: value!, memo })); }}>
       <fieldset disabled={saving}>
-        <div className="cash-kinds" role="radiogroup" aria-label="出金・入金">
-          {(['out', 'in'] as const).map(k => <button key={k} type="button" role="radio" aria-checked={kind === k} className={`${k}${kind === k ? ' on' : ''}`} onClick={() => setKind(k)}>{kindLabel(k)}</button>)}
+        <div className="cash-kinds" role="radiogroup" aria-label={`${words.out}・${words.in}`}>
+          {(['out', 'in'] as const).map(k => <button key={k} type="button" role="radio" aria-checked={kind === k} className={`${k}${kind === k ? ' on' : ''}`} onClick={() => setKind(k)}>{kindLabel(k, words)}</button>)}
         </div>
         <label className="cash-field"><span>日付</span><input aria-label="日付" type="date" max={today} required value={date} onChange={e => setDate(e.target.value)} /></label>
         <label className="cash-field"><span>金額</span><YenInput inputRef={amountRef} value={amount} label="金額" onChange={setAmount} /></label>
-        <label className="cash-field"><span>内容</span><input aria-label="内容" placeholder="例：自販機" value={memo} onChange={e => setMemo(e.target.value)} /></label>
+        <label className="cash-field"><span>内容</span><input aria-label="内容" placeholder={words.example} value={memo} onChange={e => setMemo(e.target.value)} /></label>
         {!dateOk && <p className="field-error">日付は今日までの日を選んでください。</p>}
         <div className="editor-control-row">
           <button className="primary" type="submit" disabled={!ok}>決定</button>
@@ -1920,13 +1950,13 @@ function CashEditor({ state, cash, today, onSave, onDelete, onCancel }: {
   </Modal>;
 }
 /** 最初の残高の変更（⋮ メニューの「最初の残高を変更」）。 */
-function CashStartEditor({ cash, today, onSave, onCancel }: { cash: Cash; today: string; onSave: (start: number) => Promise<void>; onCancel: () => void }) {
+function CashStartEditor({ cash, words, onSave, onCancel }: { cash: Cash; words: CashWords; onSave: (start: number) => Promise<void>; onCancel: () => void }) {
   const [text, setText] = useState(cash.start === null ? '' : String(cash.start)), { error, saving, run } = useSubmit();
   const value = parseYen(text, true);
-  return <Modal className="time-modal" title="最初の残高" busy={saving} onClose={onCancel}>
+  return <Modal className="time-modal" title={words.card ? `${words.card}の最初の残高` : '最初の残高'} busy={saving} onClose={onCancel}>
     <form className="entry-editor cash-editor" aria-label="最初の残高の変更" noValidate onSubmit={e => { e.preventDefault(); if (value !== null) void run(() => onSave(value)); }}>
       <fieldset disabled={saving}>
-        <p className="cash-note">すべての出金・入金の記録より前の残高です。<br />変えると、すべての残高を計算し直します。</p>
+        <p className="cash-note">すべての{words.out}・{words.in}の記録より前の残高です。<br />変えると、すべての残高を計算し直します。</p>
         <YenInput value={text} label="最初の残高" onChange={setText} />
         <div className="editor-control-row">
           <button className="primary" type="submit" disabled={value === null}>決定</button>
@@ -1938,11 +1968,11 @@ function CashStartEditor({ cash, today, onSave, onCancel }: { cash: Cash; today:
   </Modal>;
 }
 /** 「前月以前」の画面：過去の月の一覧（新しい月から）。月を押すと、その月の記録を今月と同じ形で表示する。 */
-function CashPast({ cash, today, onEdit, onClear, onBack }: { cash: Cash; today: string; onEdit: (r: CashRecord) => void; onClear: () => void; onBack: () => void }) {
+function CashPast({ cash, words, today, onEdit, onClear, onBack }: { cash: Cash; words: CashWords; today: string; onEdit: (r: CashRecord) => void; onClear: () => void; onBack: () => void }) {
   const [month, setMonth] = useState<string | null>(null);
-  const months = cashPastMonths(cash, today);
+  const months = cashPastMonths(cash, today), prefix = words.card && `${words.card} `;
   return <>
-    <Screen title="前月以前" onBack={onBack}>
+    <Screen title={`${prefix}前月以前`} onBack={onBack}>
       <div className="screen-body sch cash-past">
         {months.length ? <div className="card cash-months">{months.map(m => {
           const sum = cashMonth(cash, m);
@@ -1950,7 +1980,7 @@ function CashPast({ cash, today, onEdit, onClear, onBack }: { cash: Cash; today:
             <span className="cash-month-name">{cashMonthLabel(m, today, true)}</span>
             <span className="cash-month-info">
               <span>月末の残高 <Yen value={sum.closing} /></span>
-              <span>出金の合計 <span className="cash-yen">{formatYen(sum.outTotal)}</span></span>
+              <span>{words.out}の合計 <span className="cash-yen">{formatYen(sum.outTotal)}</span></span>
             </span>
             <Icon name="right" />
           </button>;
@@ -1958,20 +1988,20 @@ function CashPast({ cash, today, onEdit, onClear, onBack }: { cash: Cash; today:
         <button type="button" className="danger-fill cash-clear" disabled={!months.length} onClick={onClear}>過去のデータを削除</button>
       </div>
     </Screen>
-    {month && <Screen title={cashMonthLabel(month, today, true)} onBack={() => setMonth(null)}>
+    {month && <Screen title={`${prefix}${cashMonthLabel(month, today, true)}`} onBack={() => setMonth(null)}>
       <div className="screen-body cash cash-detail">
-        <CashMonthBlock summary={cashMonth(cash, month)} today={today} lastLabel={`${cashMonthLabel(month, today)}の月末の残高`} onEdit={onEdit} />
+        <CashMonthBlock summary={cashMonth(cash, month)} words={words} today={today} lastLabel={`${cashMonthLabel(month, today)}の月末の残高`} onEdit={onEdit} />
       </div>
     </Screen>}
   </>;
 }
 /** 「過去のデータを削除」の確認。 */
-function CashClearConfirm({ cash, today, onConfirm, onCancel }: { cash: Cash; today: string; onConfirm: () => Promise<void>; onCancel: () => void }) {
+function CashClearConfirm({ cash, words, today, onConfirm, onCancel }: { cash: Cash; words: CashWords; today: string; onConfirm: () => Promise<void>; onCancel: () => void }) {
   const info = cashPastInfo(cash, today), { error, saving, run } = useSubmit();
   if (!info) return null;
   const range = info.from === info.to ? cashMonthLabel(info.from, today) : `${cashMonthLabel(info.from, today)}〜${cashMonthLabel(info.to, today)}`;
   return <Modal className="time-modal" title="過去のデータを削除" busy={saving} onClose={onCancel}>
-    <p className="confirm-text">{range}の記録（{info.count}件）を削除します。今の残高は変わりません。元に戻せません。</p>
+    <p className="confirm-text">{words.card && `${words.card}の`}{range}の記録（{info.count}件）を削除します。今の残高は変わりません。元に戻せません。</p>
     {error && <p className="field-error" role="alert">{error}</p>}
     <div className="confirm-actions">
       <button type="button" className="secondary" disabled={saving} onClick={onCancel}>キャンセル</button>
@@ -2205,6 +2235,8 @@ type ViewContext = {
   cashScroll: number;
   saveCashStart: (start: number) => Promise<void>;
   openCash: (record: CashRecord | null) => void;
+  icCard: IcCard;
+  setIcCard: (card: IcCard) => void;
   recScroll: number;
   titleEdit: { id: string; selectAll: boolean } | null;
   editTitle: (id: string) => void;
@@ -2253,8 +2285,14 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
   } else if (tab.type === 'recurring') {
     body = <RecurringView data={ctx.data} today={ctx.today} preview={preview} update={ctx.update} scrollKey={ctx.recScroll} />;
   } else if (tab.type === 'cash') {
-    body = <CashView cash={ctx.data.cash} today={ctx.today} preview={preview} scrollKey={ctx.cashScroll} onStart={ctx.saveCashStart}
+    body = <CashView cash={ctx.data.cash} words={CASH_WORDS} today={ctx.today} preview={preview} scrollKey={ctx.cashScroll} onStart={ctx.saveCashStart}
       onAdd={() => ctx.openCash(null)} onEdit={r => ctx.openCash(r)} onCheck={() => ctx.updateData(d => toggleCashCheck(d))} />;
+  } else if (tab.type === 'ic') {
+    const card = preview ? IC_CARDS[0].id : ctx.icCard;
+    body = <IcView card={card} preview={preview} onCard={ctx.setIcCard}>
+      <CashView key={card} cash={ctx.data.ic[card]} words={cashWords(card)} today={ctx.today} preview={preview} scrollKey={ctx.cashScroll} onStart={ctx.saveCashStart}
+        onAdd={() => ctx.openCash(null)} onEdit={r => ctx.openCash(r)} />
+    </IcView>;
   } else if (tab.type === 'balance') {
     body = <BalanceView balance={ctx.balance} today={ctx.today} preview={preview} onOpen={ctx.openBalance}
       onAdd={() => ctx.openBalance({ kind: 'record', isNew: true, value: { id: createId(), date: todayKey(), kind: 'out', amount: 0, item: '' } })} />;
@@ -2278,7 +2316,7 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
       {editingTitle
         ? <EditBox className="title-edit" value={tabTitle(tab)} label="タイトル" enterKeyHint="done" selectAll={ctx.titleEdit!.selectAll}
           onEnter={ta => ta.blur()} onDone={text => ctx.finishTitle(tab.id, text)} />
-        // リスト・メモのタイトルはタップして変えられる。毎日・定期・現金管理・残高確認のタイトルは変えられない
+        // リスト・メモのタイトルはタップして変えられる。毎日・定期・現金管理・残高確認・交通ICのタイトルは変えられない
         : <h1 className={`title${isUserTab(tab) ? '' : ' fixed'}`} data-keep={isUserTab(tab) || undefined}
             onClick={!preview && isUserTab(tab) ? () => ctx.editTitle(tab.id) : undefined}>{tabTitle(tab)}</h1>}
     </header>}
@@ -2434,7 +2472,7 @@ export default function App() {
   const [dailyEditor, setDailyEditor] = useState(false), [recEditor, setRecEditor] = useState(false);
   const [ruleDetail, setRuleDetail] = useState<{ id: string; isNew: boolean; origName: string } | null>(null);
   const [recScroll, setRecScroll] = useState(0);   // 増やすと、定期タブを直近の未実行の予定の位置へスクロールする
-  // 現金管理：入力カード、最初の残高の変更、「前月以前」の画面、過去のデータの削除の確認。cashScroll を増やすと一番下へスクロールする
+  // 現金管理・交通IC（表示しているほうが対象。下の cashKey）：入力カード、最初の残高の変更、「前月以前」の画面、過去のデータの削除の確認。cashScroll を増やすと一番下へスクロールする
   // 残高確認（ほかのデータとは別のキーに保存する）：データ、全画面の画面、入力カード・確認カード
   const [balance, setBalance] = useState<Balance>(emptyBalance), balanceRef = useRef(balance);
   const [balanceScreen, setBalanceScreen] = useState<'past' | 'accounts' | 'rules' | null>(null), [balanceCard, setBalanceCard] = useState<BalanceCardState | null>(null);
@@ -2442,6 +2480,7 @@ export default function App() {
   const [countdownsOpen, setCountdownsOpen] = useState(false), [countdownEditor, setCountdownEditor] = useState<CountdownEditorState | null>(null); // カウントダウンの一覧の画面と入力カード
   const [cashEditor, setCashEditor] = useState<CashEditorState | null>(null), [cashStartOpen, setCashStartOpen] = useState(false);
   const [cashPastOpen, setCashPastOpen] = useState(false), [cashClearing, setCashClearing] = useState(false), [cashScroll, setCashScroll] = useState(0);
+  const [icCard, setIcCard] = useState<IcCard>('pasmo'); // 交通ICで選んでいるカード（保存しない。タブを開いたときは、いつも PASMO）
   const pageRef = useRef<HTMLDivElement>(null), tabbarRef = useRef<HTMLDivElement>(null);
   // 最新のデータ（同じ操作の中で続けて変更しても失わないよう、描画を待たずに更新する）
   const dataRef = useRef<Data | null>(null);
@@ -2806,6 +2845,8 @@ export default function App() {
     if (type === 'daily') setDailyEditor(true); else setRecEditor(true);
   };
   const activeTab = data?.tabs.find(t => t.id === data.activeId);
+  const cashKey: CashKey = activeTab?.type === 'ic' ? icCard : 'cash', words = cashWords(cashKey); // 現金管理の画面・カードの対象
+  useLayoutEffect(() => setIcCard('pasmo'), [data?.activeId]);
   const activeSched = activeTab?.type === 'calendar' || activeTab?.type === 'agenda' ? activeTab.type : null;
   const schedDay = activeSched ? dayOpen[activeSched] : null;           // カレンダー・予定一覧から開いた日別画面
   const todayTabDay = todayShown && todayShown > today ? todayShown : today; // 「今日の予定」タブで表示している日
@@ -2882,7 +2923,8 @@ export default function App() {
     imageVersion,
     recScroll,
     cashScroll,
-    saveCashStart: async start => { await commitNow(setCashStart(dataRef.current!, start)); setCashScroll(n => n + 1); },
+    saveCashStart: async start => { await commitNow(setCashStart(dataRef.current!, start, cashKey)); setCashScroll(n => n + 1); },
+    icCard, setIcCard,
     openCash: record => {
       flush();
       setCashEditor(record ? { mode: 'edit', record: { ...record } } : { mode: 'new', record: { id: createId(), date: todayKey(), kind: 'out', amount: 0, memo: '' } });
@@ -3012,7 +3054,7 @@ export default function App() {
     setDailyEditor(false); setRecEditor(false); setRuleDetail(null); setChangelogOpen(false); setRemovedOpen(null); setPresetDialog(null); setClearing(null);
     setDayOpen({ calendar: null, agenda: null }); setCalMonth(monthOf(todayKey())); agendaPos.current = null;
     setTitleEdit(null); setDoneOpen(new Set()); setOpenParents(new Set()); setRecScroll(n => n + 1); setImageVersion(v => v + 1);
-    setCashEditor(null); setCashStartOpen(false); setCashPastOpen(false); setCashClearing(false); setPaste(null); setCountdownsOpen(false); setCountdownEditor(null);
+    setCashEditor(null); setCashStartOpen(false); setCashPastOpen(false); setCashClearing(false); setIcCard('pasmo'); setPaste(null); setCountdownsOpen(false); setCountdownEditor(null);
     window.scrollTo(0, 0);
     setToast('インポートしました');
     setRestoreAsk(false); recordBackup({ started: true });
@@ -3045,7 +3087,7 @@ export default function App() {
       </>;
       case 'daily': return <MenuItem icon="edit" label="毎日の編集" onClick={() => openEditor('daily')} />;
       case 'recurring': return <MenuItem icon="edit" label="定期の編集" onClick={() => openEditor('recurring')} />;
-      case 'cash': return <>
+      case 'cash': case 'ic': return <>
         <MenuItem icon="history" label="前月以前の記録" onClick={() => { closeMenu(); setCashPastOpen(true); }} />
         <MenuItem icon="edit" label="最初の残高を変更" onClick={() => openEditor('cash')} />
       </>;
@@ -3184,17 +3226,17 @@ export default function App() {
         setToast('元に戻しました');
       }} />;
     })()}
-    {data && cashPastOpen && <CashPast cash={data.cash} today={today} onEdit={r => ctx.openCash(r)} onClear={() => setCashClearing(true)} onBack={() => setCashPastOpen(false)} />}
-    {data && cashEditor && <CashEditor key={cashEditor.record.id} state={cashEditor} cash={data.cash} today={today} onCancel={() => setCashEditor(null)}
+    {data && cashPastOpen && <CashPast cash={cashOf(data, cashKey)} words={words} today={today} onEdit={r => ctx.openCash(r)} onClear={() => setCashClearing(true)} onBack={() => setCashPastOpen(false)} />}
+    {data && cashEditor && <CashEditor key={cashEditor.record.id} state={cashEditor} words={words} today={today} onCancel={() => setCashEditor(null)}
       onSave={async record => {
-        await commitNow(saveCashRecord(dataRef.current!, record, todayKey())); setCashEditor(null);
+        await commitNow(saveCashRecord(dataRef.current!, record, todayKey(), cashKey)); setCashEditor(null);
         if (cashEditor.mode === 'new') setCashScroll(n => n + 1); // 追加した記録と現在の残高が見えるように
       }}
-      onDelete={async () => { await commitNow(removeCashRecord(dataRef.current!, cashEditor.record.id)); setCashEditor(null); }} />}
-    {data && cashStartOpen && <CashStartEditor cash={data.cash} today={today} onCancel={() => setCashStartOpen(false)}
-      onSave={async start => { await commitNow(setCashStart(dataRef.current!, start)); setCashStartOpen(false); }} />}
-    {data && cashClearing && <CashClearConfirm cash={data.cash} today={today} onCancel={() => setCashClearing(false)}
-      onConfirm={async () => { await commitNow(clearCashPast(dataRef.current!, todayKey())); setCashClearing(false); }} />}
+      onDelete={async () => { await commitNow(removeCashRecord(dataRef.current!, cashEditor.record.id, cashKey)); setCashEditor(null); }} />}
+    {data && cashStartOpen && <CashStartEditor cash={cashOf(data, cashKey)} words={words} onCancel={() => setCashStartOpen(false)}
+      onSave={async start => { await commitNow(setCashStart(dataRef.current!, start, cashKey)); setCashStartOpen(false); }} />}
+    {data && cashClearing && <CashClearConfirm cash={cashOf(data, cashKey)} words={words} today={today} onCancel={() => setCashClearing(false)}
+      onConfirm={async () => { await commitNow(clearCashPast(dataRef.current!, todayKey(), cashKey)); setCashClearing(false); }} />}
     {data && countdownsOpen && <CountdownList data={data} today={today} onOpen={setCountdownEditor} onBack={() => setCountdownsOpen(false)} />}
     {data && countdownEditor && <CountdownEditor key={countdownEditor.value.id} state={countdownEditor} today={today} onCancel={() => setCountdownEditor(null)}
       onSave={async value => { await commitNow(saveCountdown(dataRef.current!, value, todayKey())); setCountdownEditor(null); }}
