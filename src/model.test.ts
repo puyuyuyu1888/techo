@@ -14,7 +14,7 @@ import {
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup, emptyBalance,
   accountsTotal, balanceClosing, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, balanceRuleDate, clearBalancePast, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule,
-  hasBoldLine, isBoldAt, memoLines, memoOffset, toggleBold, groupBalanceRows, removeBalanceAccount, validateBalance, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, backupDue, isUntouched, shiftMonth, type Balance, type BalanceRule,
+  icCardOf, moveCashRecord, hasBoldLine, isBoldAt, memoLines, memoOffset, toggleBold, groupBalanceRows, removeBalanceAccount, validateBalance, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, backupDue, isUntouched, shiftMonth, type Balance, type BalanceRule,
   cashOf, emptyCash, emptyIc, cashMonth, cashOpening, cashPastInfo, cashPastMonths, clearCashPast, formatYen, parseYen, removeCashRecord, saveCashRecord, setCashStart, cashBalance, toggleCashCheck, type CashRecord,
   chosenStartTab, inTodaySchedule, minutesToNext, openStartTab, setStartTab, startTabChoices, TODAY_LEAD_MIN,
 } from './model';
@@ -1083,6 +1083,28 @@ describe('交通IC', () => {
     expect(cleared.cash).toBe(d.cash);
     expect(parseBackup(serializeBackup(d)).data).toEqual(d);
     expect(isUntouched(setCashStart(initialData(), 0, 'suica'), emptyBalance())).toBe(false);
+  });
+  it('「すべて」：2枚の最初の残高・記録・合計を表示の上で合わせる。記録をもう一方のカードへ移す。過去のデータの削除は両方', () => {
+    let d = setCashStart(initialData(), 1000, 'suica');
+    expect(cashOf(initialData(), 'all').start).toBe(null);
+    d = saveCashRecord(d, R('s1', T, 'in', 500), T, 'suica');
+    d = saveCashRecord(d, R('s0', '2026-11-03', 'out', 40), T, 'suica');
+    expect([cashOf(d, 'all').start, cashBalance(cashOf(d, 'all'))]).toEqual([1000, 1460]);          // 片方がないときは0円
+    expect(() => moveCashRecord(d, R('s1', T, 'in', 500), T, 'suica', 'pasmo')).toThrow('先に最初の残高');
+    d = setCashStart(d, 200, 'pasmo');
+    d = saveCashRecord(d, R('p1', T, 'out', 30), T, 'pasmo');
+    d = saveCashRecord(d, R('p0', '2026-10-01', 'in', 7), T, 'pasmo');
+    const all = cashOf(d, 'all'), m = cashMonth(all, '2026-12');
+    expect([m.opening, m.closing, m.inTotal, m.outTotal, m.records.map(r => r.id)]).toEqual([1167, 1637, 500, 30, ['p1', 's1']]);
+    expect(m.records.map(r => icCardOf(d, r))).toEqual(['pasmo', 'suica']);
+    expect(cashPastMonths(all, T)).toEqual(['2026-11', '2026-10']);
+    expect([cashMonth(all, '2026-09').inTotal, cashMonth(all, '2026-09').outTotal]).toEqual([0, 0]);
+    const moved = moveCashRecord(d, R('s1', T, 'in', 600), T, 'suica', 'pasmo');
+    expect([cashBalance(moved.ic.pasmo), cashBalance(moved.ic.suica)]).toEqual([200 - 30 + 7 + 600, 960]);
+    expect(moveCashRecord(d, R('s1', T, 'in', 600), T, 'suica', 'suica').ic.suica.records.map(r => [r.id, r.amount])).toEqual([['s1', 600], ['s0', 40]]);
+    const cleared = clearCashPast(d, T, 'all');
+    expect(cleared.ic).toEqual({ pasmo: { start: 207, records: [R('p1', T, 'out', 30)] }, suica: { start: 960, records: [R('s1', T, 'in', 500)] } });
+    expect([cashBalance(cashOf(cleared, 'all')), cleared.cash]).toEqual([1637, d.cash]);
   });
   it('データのない古い形・片方だけの形は空で補い、タブは一番右に足す。形が違えば読まない', () => {
     const { ic: _ic, ...old } = initialData();

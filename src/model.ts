@@ -53,6 +53,9 @@ export const IC_CARDS: readonly { id: IcCard; name: string }[] = [{ id: 'pasmo',
 export const emptyIc = (): Record<IcCard, Cash> => ({ pasmo: emptyCash(), suica: emptyCash() });
 // 現金管理の計算・操作の対象：'cash' は現金管理、それ以外は交通ICのカード。
 export type CashKey = 'cash' | IcCard;
+// 表示の対象。'all' は、交通ICの2枚を表示の上で合わせた「すべて」（データとしては持たない）。
+export type IcScope = 'all' | IcCard;
+export type CashScope = CashKey | IcScope;
 
 // 予定（予定アプリと同じ形。日別画面のメモ欄は使わないので持たない）。
 // 自由入力タイトルと選択タイトル（titles の ID）は別々に持つ。経過時間の値は保存せず、時刻から計算する。
@@ -1231,10 +1234,11 @@ export function cashOpening(cash: Cash, month: string): number {
   const from = `${month}-01`;
   return (cash.start ?? 0) + cash.records.reduce((sum, r) => r.date < from ? sum + signed(r) : sum, 0);
 }
-export type CashMonth = { month: string; opening: number; closing: number; outTotal: number; records: CashRecord[] };
+export type CashMonth = { month: string; opening: number; closing: number; inTotal: number; outTotal: number; records: CashRecord[] };
 export function cashMonth(cash: Cash, month: string): CashMonth {
   const records = sortedCash(cash.records.filter(r => monthKeyOf(r.date) === month)), opening = cashOpening(cash, month);
-  return { month, opening, records, closing: records.reduce((sum, r) => sum + signed(r), opening), outTotal: records.reduce((sum, r) => r.kind === 'out' ? sum + r.amount : sum, 0) };
+  const total = (kind: CashKind) => records.reduce((sum, r) => r.kind === kind ? sum + r.amount : sum, 0);
+  return { month, opening, records, closing: records.reduce((sum, r) => sum + signed(r), opening), inTotal: total('in'), outTotal: total('out') };
 }
 /** 前月以前の月のうち、記録がある月（新しい月から順）。 */
 export function cashPastMonths(cash: Cash, today: string): string[] {
@@ -1243,8 +1247,15 @@ export function cashPastMonths(cash: Cash, today: string): string[] {
 }
 /** 現在の残高（最初の残高とすべての記録から計算する）。 */
 export const cashBalance = (cash: Cash) => cash.records.reduce((sum, r) => sum + signed(r), cash.start ?? 0);
-/** 対象（現金管理か、交通ICのカード）のデータ。 */
-export const cashOf = (data: Data, key: CashKey): Cash => key === 'cash' ? data.cash : data.ic[key];
+/** 対象（現金管理か、交通ICのカード）のデータ。'all' は、2枚の最初の残高を足し（ない分は0円。2枚ともなければ null）、記録を PASMO、Suica の順に並べたもの（表示専用）。 */
+export function cashOf(data: Data, key: CashScope): Cash {
+  if (key === 'cash') return data.cash;
+  if (key !== 'all') return data.ic[key];
+  const cards = IC_CARDS.map(c => data.ic[c.id]);
+  return { start: cards.every(c => c.start === null) ? null : cards.reduce((sum, c) => sum + (c.start ?? 0), 0), records: cards.flatMap(c => c.records) };
+}
+/** 記録が入っている交通ICのカード（「すべて」の行に名前を出す・修正するとき）。 */
+export const icCardOf = (data: Data, record: CashRecord): IcCard => IC_CARDS.find(c => data.ic[c.id].records.includes(record))?.id ?? IC_CARDS[0].id;
 /** 現金管理・交通ICのデータを変えるときは必ずここを通す。前と後で現在の残高が違えば、照合を外す。 */
 function withCash(data: Data, key: CashKey, change: Pick<Cash, 'start'> | Pick<Cash, 'records'> | Pick<Cash, 'start' | 'records'>): Data {
   const before = cashOf(data, key), cash: Cash = { ...before, ...change };
@@ -1275,6 +1286,10 @@ export function saveCashRecord(data: Data, record: CashRecord, today: string, ke
 export function removeCashRecord(data: Data, id: string, key: CashKey = 'cash'): Data {
   return withCash(data, key, { records: cashOf(data, key).records.filter(r => r.id !== id) });
 }
+/** 記録を、もう一方の交通ICのカードへ移して保存する（中身も同時に変えられる）。 */
+export function moveCashRecord(data: Data, record: CashRecord, today: string, from: CashKey, to: CashKey): Data {
+  return saveCashRecord(from === to ? data : removeCashRecord(data, record.id, from), record, today, to);
+}
 /** 「過去のデータを削除」で消える範囲（前月以前の記録がなければ null）。 */
 export function cashPastInfo(cash: Cash, today: string): { from: string; to: string; count: number } | null {
   const months = cashPastMonths(cash, today);
@@ -1282,8 +1297,9 @@ export function cashPastInfo(cash: Cash, today: string): { from: string; to: str
   const first = `${monthKeyOf(today)}-01`;
   return { from: months.at(-1)!, to: months[0], count: cash.records.filter(r => r.date < first).length };
 }
-/** 今月より前の記録をすべて消し、消す前の今月の月初の残高を新しい最初の残高にする（今の残高は変わらない）。 */
-export function clearCashPast(data: Data, today: string, key: CashKey = 'cash'): Data {
+/** 今月より前の記録をすべて消し、消す前の今月の月初の残高を新しい最初の残高にする（今の残高は変わらない）。'all' は、交通ICの2枚をそれぞれ行う。 */
+export function clearCashPast(data: Data, today: string, key: CashScope = 'cash'): Data {
+  if (key === 'all') return IC_CARDS.reduce((d, c) => clearCashPast(d, today, c.id), data);
   const month = monthKeyOf(today), first = `${month}-01`, cash = cashOf(data, key);
   if (cash.start === null || !cash.records.some(r => r.date < first)) return data;
   return withCash(data, key, { start: cashOpening(cash, month), records: cash.records.filter(r => r.date >= first) });
