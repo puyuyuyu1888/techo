@@ -768,7 +768,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '日曜日に、その週のバックアップがまだのときはお知らせを出し、すぐに書き出せるようにしました',
       '新しく始めたときに、バックアップのファイルから元に戻せるようにしました',
     ]);
-    await expect(history.locator('.changelog-day li')).toHaveCount(105);
+    await expect(history.locator('.changelog-day li')).toHaveCount(108);
     await expect(entriesOn('2026.12.26')).toHaveText([
       '「亀崎駅出発」を入れると10分前に「出発」を、「出発」を入れると90分前に「起床」を、自動で追加するようにしました',
       '「起床」と「出発」の間の経過時間に、「準備」が自動で入るようにしました',
@@ -781,7 +781,12 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       'プリセットにチェックリストも保存できるようにしました',
       '「今日の予定」で、過ぎた予定を直前のもの以外隠し、「過去」ボタンで表示できるようにしました',
     ]);
-    await expect(entriesOn('2026.12.27')).toHaveText(['PASMO と Suica の残高を管理する「交通IC」タブを追加しました']);
+    await expect(entriesOn('2026.12.27')).toHaveText([
+      'PASMO と Suica の残高を管理する「交通IC」タブを追加しました',
+      '残高確認を、口座ごとに入出金を記録して口座ごとの残高も見られるようにし、口座の間の移動も記録できるようにしました',
+      '残高確認で、同じ月の同じ名前の入出金を1行にまとめ、押すと内訳が見られるようにしました',
+      'この更新で、残高確認のこれまでのデータを消して、空から始めるようにしました',
+    ]);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
@@ -3381,7 +3386,7 @@ test.describe('メニューのカード', () => {
     await page.getByRole('tab', { name: '現金管理' }).click();
     await check(page, ['前月以前の記録', '最初の残高を変更']);
     await page.getByRole('tab', { name: '残高確認' }).click();
-    await check(page, ['前月以前の記録', '最初の残高', '定期引き落とし']);
+    await check(page, ['前月以前の記録', '口座と最初の残高', '定期引き落とし']);
     // 過去の月がなくても押せて、「ありません」と出る
     for (const name of ['現金管理', '残高確認']) {
       await page.getByRole('tab', { name }).click();
@@ -3990,13 +3995,14 @@ test.describe('残高確認', () => {
   const cssVar = (page: Page, name: string) => page.evaluate(n => { const el = document.createElement('span'); el.style.color = `var(${n})`; document.body.append(el); const c = getComputedStyle(el).color; el.remove(); return c; }, name);
   const color = (page: Page, selector: string) => page.locator(selector).first().evaluate(el => getComputedStyle(el).color);
   const ok = async (page: Page) => { await dialog(page).getByRole('button', { name: '決定' }).click(); await expect(dialog(page)).toHaveCount(0); };
-  const R = (id: string, date: string, kind: 'in' | 'out', amount: number, item = '') => ({ id, date, kind, amount, item });
-  const rule = (id: string, day: number, item: string, amount: number, every: 1 | 2, from: string) => ({ id, day, item, amount, every, from });
+  const R = (id: string, date: string, kind: 'in' | 'out', amount: number, item = '', account = 'A') => ({ id, date, kind, account, amount, item });
+  const M = (id: string, date: string, from: string, to: string, amount: number, item = '') => ({ id, date, kind: 'move', from, to, amount, item });
+  const rule = (id: string, day: number, item: string, amount: number, every: 1 | 2, from: string, account = 'A') => ({ id, account, day, item, amount, every, from });
   /** 保存データを入れて、残高確認タブを開く。 */
   async function seed(page: Page, value: object = {}) {
     await page.clock.setFixedTime(at(TODAY));
     await open(page);
-    await db(page, 'balance', { version: 1, accounts: [{ id: 'A', name: 'A銀行', start: 100000 }, { id: 'B', name: 'B銀行', start: 50000 }], records: [], rules: [], carry: null, ...value });
+    await db(page, 'balance', { version: 2, accounts: [{ id: 'A', name: 'A銀行', start: 100000 }, { id: 'B', name: 'B銀行', start: 50000 }], records: [], rules: [], carry: null, ...value });
     await page.reload();
     await tab(page).click();
     await expect(cards(page).first()).toBeVisible();
@@ -4018,14 +4024,24 @@ test.describe('残高確認', () => {
     await tab(page).click();
     await expect(page.locator('.titlebar h1')).toHaveText('残高確認');
     await expect(activeTab(page).locator('.badge')).toHaveCount(0);
-    await expect(page.getByText('⋮ メニューの『最初の残高』から口座を登録してください')).toBeVisible();
+    await expect(page.getByText('⋮ メニューの『口座と最初の残高』から口座を登録してください')).toBeVisible();
     await expect(cards(page)).toHaveCount(1);
     await expect(cards(page).locator('h2')).toHaveText('2026年12月');
     await expect(closing(page, '2026-12')).toHaveText('12月末の残高0円');
 
+    // 口座がないときは、入出金も定期引き落としも、入力カードを開かずに案内する
+    await page.getByRole('button', { name: '入出金を追加' }).tap();
+    await expect(dialog(page)).toContainText('先に『口座と最初の残高』から口座を登録してください');
+    await page.goBack(); await expect(dialog(page)).toHaveCount(0);
+    await menuItem(page, '定期引き落とし');
+    await page.getByRole('button', { name: '定期引き落としを追加' }).tap();
+    await expect(dialog(page)).toContainText('先に『口座と最初の残高』から口座を登録してください');
+    await page.goBack(); await expect(dialog(page)).toHaveCount(0);
+    await page.goBack(); await expect(page.locator('.screen')).toHaveCount(0);
+
     // 口座
-    await menuItem(page, '最初の残高');
-    const accounts = page.getByRole('dialog', { name: '最初の残高', exact: true });
+    await menuItem(page, '口座と最初の残高');
+    const accounts = page.getByRole('dialog', { name: '口座と最初の残高', exact: true });
     for (const [name, amount] of [['A銀行', '100,000'], ['現金', '-500']]) {
       await accounts.getByRole('button', { name: '口座を追加' }).click();
       await expect(dialog(page)).toHaveAccessibleName('口座の追加');
@@ -4060,7 +4076,7 @@ test.describe('残高確認', () => {
     await card.getByLabel('日付').fill('2027-02-10');
     await ok(page);
     await expect(cards(page).locator('h2')).toHaveText(['2026年12月', '2027年1月', '2027年2月']); // 間の月も出る
-    expect(await rows(page, '2027-02')).toEqual(['2/10　旅行　−12,000円']);
+    expect(await rows(page, '2027-02')).toEqual(['2/10　旅行　A銀行　−12,000円']);
     await expect(closing(page, '2027-02')).toHaveText('2月末の残高138,000円');
     await page.getByRole('button', { name: '2/10　旅行' }).tap();
     await expect(dialog(page)).toHaveAccessibleName('入出金の修正');
@@ -4081,12 +4097,12 @@ test.describe('残高確認', () => {
     await dialog(page).getByLabel('金額').fill('60000');
     await dialog(page).getByRole('radio', { name: '隔月' }).click();
     await ok(page);
-    await expect(rules.locator('.bal-set-row')).toHaveText(['家賃隔月31日・2026年12月から60,000円']);
+    await expect(rules.locator('.bal-set-row')).toHaveText(['家賃隔月31日・2026年12月から・A銀行60,000円']);
     await page.goBack();
     await expect(rules).toHaveCount(0);
-    expect(await rows(page, '2026-12')).toEqual(['12/31　家賃　定期　−60,000円']);
+    expect(await rows(page, '2026-12')).toEqual(['12/31　家賃　定期　A銀行　−60,000円']);
     expect(await rows(page, '2027-01')).toEqual([]);
-    expect(await rows(page, '2027-02')).toEqual(['2/10　旅行　+12,000円', '2/28　家賃　定期　−60,000円']);
+    expect(await rows(page, '2027-02')).toEqual(['2/10　旅行　A銀行　+12,000円', '2/28　家賃　定期　A銀行　−60,000円']);
     // 定期の行を押すと、その登録が開く。削除は確認してから
     await page.getByRole('button', { name: '2/28　家賃' }).tap();
     await expect(dialog(page)).toHaveAccessibleName('定期引き落としの修正');
@@ -4102,7 +4118,7 @@ test.describe('残高確認', () => {
     await dialog(page).getByRole('button', { name: '削除' }).click();
     await expect(cards(page)).toHaveCount(1);
     const value = await saved(page);
-    expect(value).toMatchObject({ version: 1, records: [], rules: [], carry: null, accounts: [{ name: 'A銀行', start: 100000 }, { name: 'B銀行', start: 50000 }] });
+    expect(value).toMatchObject({ version: 2, records: [], rules: [], carry: null, accounts: [{ name: 'A銀行', start: 100000 }, { name: 'B銀行', start: 50000 }] });
     const data = await savedData(page);
     expect(data).not.toHaveProperty('balance');
     expect(data.cash).toEqual({ start: null, records: [] });      // 現金管理には影響しない
@@ -4114,9 +4130,9 @@ test.describe('残高確認', () => {
   test('過去・今日・未来の入出金と定期引き落とし（毎月・隔月・末日）が、正しい月に古い順で並ぶ。印・色・金額の書き方・残高', async ({ page }) => {
     await seed(page, FULL);
     await expect(cards(page).locator('h2')).toHaveText(['2026年12月', '2027年1月', '2027年2月']);
-    expect(await rows(page, '2026-12')).toEqual(['12/5　保険　定期　済　−3,000円', '12/10　病院　済　−5,000円', '12/15　本　−1,000円', '12/20　給料　+30,000円', '12/31　家賃　定期　−20,000円']);
-    expect(await rows(page, '2027-01')).toEqual(['1/31　家賃　定期　−20,000円']);
-    expect(await rows(page, '2027-02')).toEqual(['2/3　旅行　−400,000円', '2/5　保険　定期　−3,000円', '2/28　家賃　定期　−20,000円']);
+    expect(await rows(page, '2026-12')).toEqual(['12/5　保険　定期　済　A銀行　−3,000円', '12/10　病院　済　A銀行　−5,000円', '12/15　本　A銀行　−1,000円', '12/20　給料　A銀行　+30,000円', '12/31　家賃　定期　A銀行　−20,000円']);
+    expect(await rows(page, '2027-01')).toEqual(['1/31　家賃　定期　A銀行　−20,000円']);
+    expect(await rows(page, '2027-02')).toEqual(['2/3　旅行　A銀行　−400,000円', '2/5　保険　定期　A銀行　−3,000円', '2/28　家賃　定期　A銀行　−20,000円']);
     // 150,000 −10,000（10月）−3,000（10月）−20,000（11月）＝117,000 から
     await expect(closing(page, '2026-12')).toHaveText('12月末の残高118,000円');
     await expect(closing(page, '2027-01')).toHaveText('1月末の残高98,000円');
@@ -4131,9 +4147,9 @@ test.describe('残高確認', () => {
     expect(await color(page, '.page .bal-mark:not(.past)')).toBe(await cssVar(page, '--accent-text'));
     expect(Number(await page.locator('.page .bal-row.done').first().evaluate(el => getComputedStyle(el).opacity))).toBeLessThan(1);
     expect(await page.locator('body').innerText()).not.toMatch(/[¥￥]/);
-    // 「前月以前」ボタンはなく、今月のカードが一番上から始まる
+    // 「前月以前」ボタンはなく、口座の切り替えのすぐ下から今月のカードが始まる
     await expect(page.locator('.page').getByRole('button', { name: '前月以前' })).toHaveCount(0);
-    expect(await page.locator('.page .cash').evaluate(el => el.firstElementChild!.matches('.bal-card[data-month="2026-12"]') && el.firstElementChild!.getBoundingClientRect().top - el.getBoundingClientRect().top)).toBe(0);
+    expect(await page.locator('.page .cash').evaluate(el => [...el.children].slice(0, 2).map(e => e.className))).toEqual(['bal-scopes', 'card bal-card']);
     // 一番下までスクロールしても、＋ ボタンとカードは重ならない
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     const fab = (await page.getByRole('button', { name: '入出金を追加' }).boundingBox())!, last = (await cards(page).last().boundingBox())!;
@@ -4147,7 +4163,7 @@ test.describe('残高確認', () => {
     await expect(past.locator('.cash-month-row')).toHaveText(['2026年11月月末の残高 117,000円', '2026年10月月末の残高 137,000円']);
     await past.locator('.cash-month-row').nth(1).click();
     const month = page.getByRole('dialog', { name: '2026年10月' });
-    expect(await rows(page, '2026-10', '.screen')).toEqual(['10/5　修理　済　−10,000円', '10/5　保険　定期　済　−3,000円']);
+    expect(await rows(page, '2026-10', '.screen')).toEqual(['10/5　修理　済　A銀行　−10,000円', '10/5　保険　定期　済　A銀行　−3,000円']);
     await month.getByRole('button', { name: '10/5　修理' }).click();
     await dialog(page).getByLabel('金額').fill('12000');
     await ok(page);
@@ -4160,7 +4176,7 @@ test.describe('残高確認', () => {
     // 過去のデータを削除
     const before = await page.locator('.page .bal-closing').allInnerTexts();
     await past.getByRole('button', { name: '過去のデータを削除' }).click();
-    await expect(dialog(page)).toContainText('10月〜11月の入出金（3件）を削除します。今の残高は変わりません。定期引き落としの登録は消えません。元に戻せません。');
+    await expect(dialog(page)).toContainText('すべての口座の、10月〜11月の入出金（3件）を削除します。今の残高は変わりません。定期引き落としの登録は消えません。元に戻せません。');
     await dialog(page).getByRole('button', { name: 'キャンセル' }).click();
     await expect(past.locator('.cash-month-row')).toHaveCount(2);
     await past.getByRole('button', { name: '過去のデータを削除' }).click();
@@ -4173,9 +4189,10 @@ test.describe('残高確認', () => {
     const value = await saved(page);
     expect(value.records.map((r: { id: string }) => r.id)).toEqual(['b', 'c', 'd', 'e']);
     expect(value.rules).toEqual(FULL.rules);
-    expect(value.carry).toEqual({ amount: -35000, month: '2026-12' });
-    await menuItem(page, '最初の残高');
-    const accounts = page.getByRole('dialog', { name: '最初の残高', exact: true });
+    expect(value.carry).toEqual({ amounts: { A: -35000, B: 0 }, month: '2026-12' });
+    await menuItem(page, '口座と最初の残高');
+    const accounts = page.getByRole('dialog', { name: '口座と最初の残高', exact: true });
+    await expect(accounts.locator('.bal-set-row')).toHaveText(['A銀行繰越 −35,000円100,000円', 'B銀行50,000円']);
     await expect(accounts.locator('.bal-total')).toHaveText('合計115,000円');
     await expect(accounts.locator('.bal-carry')).toHaveText('繰越（過去のデータの削除分）−35,000円');
     await page.goBack();
@@ -4198,7 +4215,7 @@ test.describe('残高確認', () => {
     await seed(page);
     const menu = page.getByRole('dialog', { name: 'メニュー' });
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
-    await expect(menu.locator('.sheet-item, .menu-line')).toHaveText(['前月以前の記録', '最初の残高', '定期引き落とし', '', '新規メモを作成', '新規リストを作成', 'タブの並び替え', '初めに開くタブを選ぶ', 'ゴミ箱', 'バックアップ']);
+    await expect(menu.locator('.sheet-item, .menu-line')).toHaveText(['前月以前の記録', '口座と最初の残高', '定期引き落とし', '', '新規メモを作成', '新規リストを作成', 'タブの並び替え', '初めに開くタブを選ぶ', 'ゴミ箱', 'バックアップ']);
     await menu.getByRole('button', { name: '初めに開くタブを選ぶ' }).click();
     await menu.getByRole('radio', { name: '残高確認' }).click();
     await menu.getByRole('button', { name: 'メニューに戻る' }).click();
@@ -4215,7 +4232,7 @@ test.describe('残高確認', () => {
     await swipe(page, -250);
     await expect(activeTab(page)).toHaveText('予定一覧');
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
-    await expect(menu.getByRole('button', { name: '最初の残高' })).toHaveCount(0);
+    await expect(menu.getByRole('button', { name: '口座と最初の残高' })).toHaveCount(0);
     await page.goBack();
     await page.getByRole('tab', { name: '現金管理' }).click();
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
@@ -4246,12 +4263,17 @@ test.describe('残高確認', () => {
     expect((await tabNames(page)).at(-1)).toBe('残高確認');
     await tab(page).click();
     await expect(page.locator('.page .bal-guide')).toBeVisible();
-    expect(await saved(page)).toEqual({ version: 1, accounts: [], records: [], rules: [], carry: null });
+    expect(await saved(page)).toEqual({ version: 2, accounts: [], records: [], rules: [], carry: null });
     await load(backup);
     await expect(closing(page, '2027-02')).toHaveText('2月末の残高−325,000円');
     expect(await saved(page)).toEqual(value);
+    // 口座を分けていない版 1 のバックアップは、残高確認だけを空にして、ほかは読み込む
+    await load({ ...backup, data: { ...backup.data, cash: { start: 777, records: [] } }, balance: { version: 1, accounts: [{ id: 'A', name: '古い', start: 9 }], records: [], rules: [], carry: null } });
+    expect(await saved(page)).toEqual({ version: 2, accounts: [], records: [], rules: [], carry: null });
+    expect((await savedData(page)).cash.start).toBe(777);
+    await load(backup);
     // 形が違うものは読み込まず、今のデータを残す
-    await page.getByLabel('バックアップのファイル').setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ ...backup, balance: { version: 1 } })) });
+    await page.getByLabel('バックアップのファイル').setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ ...backup, balance: { version: 2 } })) });
     await expect(dialog(page)).toContainText('今のデータは変更していません。');
     expect(await saved(page)).toEqual(value);
   });
@@ -4261,7 +4283,7 @@ test.describe('残高確認', () => {
     const LONG = 'とても長い項目の名前'.repeat(4), BIG = 999_999_999_999;
     await seed(page, {
       accounts: [{ id: 'A', name: LONG, start: -BIG }, { id: 'B', name: 'W'.repeat(40), start: BIG }, { id: 'C', name: '現金', start: 1 }],
-      records: [R('a', '2026-12-01', 'out', BIG, LONG), R('b', '2026-12-20', 'in', BIG, 'W'.repeat(40)), R('c', '2026-12-21', 'out', BIG, ''), R('p', '2026-11-03', 'out', 500, '先月')],
+      records: [R('a', '2026-12-01', 'out', BIG, LONG), R('b', '2026-12-20', 'in', BIG, 'W'.repeat(40), 'B'), R('c', '2026-12-21', 'out', BIG, ''), R('g1', '2026-12-22', 'out', BIG, LONG, 'B'), R('g2', '2026-12-23', 'in', 1, 'コンビニ'), R('g3', '2026-12-24', 'in', 1, 'コンビニ', 'C'), M('m', '2026-12-25', 'A', 'B', BIG), R('p', '2026-11-03', 'out', 500, '先月')],
       rules: [rule('r', 31, LONG, BIG, 2, '2026-12')], carry: null,
     });
     const fits = (root: string) => page.locator(root).last().evaluate(el => {
@@ -4276,11 +4298,21 @@ test.describe('残高確認', () => {
     });
     const settle = () => page.waitForFunction(() => document.getAnimations().length === 0);
     const good = { bad: [], wide: false };
-    await settle(); expect(await fits('.page')).toEqual(good);
+    await settle();
+    // 口座の切り替えは画面の中で横にスクロールし、カード・行は画面に収まる
+    const scopes = page.locator('.page .bal-scopes');
+    expect(await scopes.evaluate(e => [e.getBoundingClientRect().left >= 0, e.getBoundingClientRect().right <= innerWidth, Math.min(...[...e.children].map(b => b.getBoundingClientRect().height)) >= 44])).toEqual([true, true, true]);
+    for (const fold of await page.locator('.page .bal-row[aria-expanded]').all()) await fold.tap();
+    await expect(page.locator('.page .bal-row.detail')).toHaveCount(4);
+    for (const card of await cards(page).all()) { await card.evaluate(e => e.setAttribute('data-check', '')); expect(await fits('.page .bal-card[data-check]')).toEqual(good); await card.evaluate(e => e.removeAttribute('data-check')); }
     await page.getByRole('button', { name: '入出金を追加' }).click();
     expect(await fits('dialog[open]')).toEqual(good);
+    await dialog(page).getByRole('radio', { name: '移動' }).tap();
+    await dialog(page).getByLabel('移動先').selectOption('A');
+    await expect(dialog(page)).toContainText('別の口座を選んで');
+    expect(await fits('dialog[open]')).toEqual(good);
     await page.goBack(); await expect(dialog(page)).toHaveCount(0);
-    for (const [item, add, name] of [['最初の残高', '口座を追加', 'accounts'], ['定期引き落とし', '定期引き落としを追加', 'rules']]) {
+    for (const [item, add, name] of [['口座と最初の残高', '口座を追加', 'accounts'], ['定期引き落とし', '定期引き落としを追加', 'rules']]) {
       await menuItem(page, item);
       const screen = page.getByRole('dialog', { name: item, exact: true });
       await expect(screen).toBeVisible(); await page.waitForTimeout(350);
@@ -4296,6 +4328,235 @@ test.describe('残高確認', () => {
     await page.locator('.cash-month-row').first().click();
     await page.waitForTimeout(350);
     expect(await fits('.screen')).toEqual(good);
+  });
+
+  const scope = (page: Page, name: string) => page.locator('.page').getByRole('radio', { name, exact: true });
+  const SCOPED = {
+    records: [R('a1', '2026-10-05', 'out', 10000, '修理'), M('mv0', '2026-11-02', 'A', 'B', 7000), R('b1', '2026-12-20', 'in', 30000, '給料', 'B'), M('mv1', '2026-12-10', 'A', 'B', 5000), M('mv2', '2027-01-08', 'B', 'A', 2000, '戻す')],
+    rules: [rule('r1', 31, '家賃', 20000, 1, '2026-12', 'B')],
+  };
+
+  test('口座の切り替え：行・残高・月の範囲・前月以前が絞り込まれる。移動の見え方。開くといつも「すべて」', async ({ page }) => {
+    await seed(page, SCOPED);
+    await expect(page.locator('.page .bal-scopes button')).toHaveText(['すべて', 'A銀行', 'B銀行']);
+    const all = async () => { await expect(scope(page, 'すべて')).toHaveAttribute('aria-checked', 'true'); await expect(closing(page, '2026-12')).toHaveText('12月末の残高150,000円'); };
+    await all();
+    expect(await rows(page, '2026-12')).toEqual(['12/10　移動　済　A銀行 → B銀行　5,000円', '12/20　給料　B銀行　+30,000円', '12/31　家賃　定期　B銀行　−20,000円']);
+    expect(await color(page, '.page .bal-amount.move')).toBe(await cssVar(page, '--s-text-soft'));
+    expect(await color(page, '.page .bal-scopes .on')).toBe(await cssVar(page, '--accent-text'));
+    await scope(page, 'A銀行').tap();
+    expect(await rows(page, '2026-12')).toEqual(['12/10　移動　済　→ B銀行　−5,000円']);
+    expect(await color(page, '.page .bal-amount')).toBe(await cssVar(page, '--red'));
+    await expect(closing(page, '2026-12')).toHaveText('12月末の残高78,000円');
+    expect(await rows(page, '2027-01')).toEqual(['1/8　戻す　B銀行 →　+2,000円']);
+    await scope(page, 'B銀行').tap();
+    expect(await rows(page, '2026-12')).toEqual(['12/10　移動　済　A銀行 →　+5,000円', '12/20　給料　+30,000円', '12/31　家賃　定期　−20,000円']);
+    expect(await color(page, '.page .bal-amount')).toBe(await cssVar(page, '--s-saturday'));
+    await expect(closing(page, '2026-12')).toHaveText('12月末の残高72,000円');
+    // 前月以前も、選んでいる口座だけ。削除は、すべての口座が対象
+    await menuItem(page, '前月以前の記録');
+    const past = page.getByRole('dialog', { name: '前月以前' });
+    await expect(past).toContainText('表示している口座：B銀行');
+    await expect(past.locator('.cash-month-row')).toHaveText(['2026年11月月末の残高 57,000円']);
+    await past.locator('.cash-month-row').click();
+    expect(await rows(page, '2026-11', '.screen')).toEqual(['11/2　移動　済　A銀行 →　+7,000円']);
+    await page.goBack();
+    await past.getByRole('button', { name: '過去のデータを削除' }).click();
+    await expect(dialog(page)).toContainText('すべての口座の、10月〜11月の入出金（2件）を削除します。');
+    await dialog(page).getByRole('button', { name: '削除' }).click();
+    await expect(past.getByText('前月以前の記録はありません')).toBeVisible();
+    await page.goBack();
+    await expect(past).toHaveCount(0);
+    expect((await saved(page)).carry).toEqual({ amounts: { A: -17000, B: 7000 }, month: '2026-12' });
+    await expect(closing(page, '2026-12')).toHaveText('12月末の残高72,000円');
+    await scope(page, 'A銀行').tap();
+    await expect(closing(page, '2026-12')).toHaveText('12月末の残高78,000円');
+    // タブを移る・スワイプで戻る・開き直すと「すべて」
+    await page.getByRole('tab', { name: '現金管理' }).click();
+    await tab(page).click();
+    await all();
+    await scope(page, 'B銀行').tap();
+    await swipe(page, -250); await swipe(page, 250);
+    await expect(activeTab(page)).toHaveText('残高確認');
+    await all();
+    await scope(page, 'B銀行').tap();
+    await page.reload();
+    await all();
+    // 月の範囲：2027年1月の入出金（移動）を消すと、今月だけになる
+    await page.getByRole('button', { name: '1/8　戻す' }).tap();
+    await dialog(page).getByRole('button', { name: '削除' }).click();
+    await dialog(page).getByRole('button', { name: '削除' }).click();
+    await expect(cards(page)).toHaveCount(1);
+    await page.getByRole('button', { name: '入出金を追加' }).tap();
+    await dialog(page).getByLabel('日付').fill('2027-03-01');
+    await dialog(page).getByLabel('金額').fill('1');
+    await ok(page);                                              // 最初の値は一番上の口座（A銀行）… 開き直した後は選んだ口座を覚えていない
+    await expect(cards(page)).toHaveCount(4);
+    await scope(page, 'B銀行').tap();
+    await expect(cards(page)).toHaveCount(1);
+  });
+
+  test('入力カードの口座：初めの値、移動の追加と修正、同じ口座は決定できない。口座が1つなら選ぶ欄も「移動」も出ない', async ({ page }) => {
+    await seed(page);
+    const add = async () => { await page.getByRole('button', { name: '入出金を追加' }).tap(); await expect(dialog(page)).toBeVisible(); };
+    const cancel = async () => { await dialog(page).getByRole('button', { name: 'キャンセル' }).click(); await expect(dialog(page)).toHaveCount(0); };
+    const account = () => dialog(page).getByLabel('口座', { exact: true });
+    await add();
+    await expect(dialog(page).getByRole('radio')).toHaveText(['出金', '入金', '移動']);
+    await expect(account()).toHaveValue('A');
+    await cancel();
+    await scope(page, 'B銀行').tap();
+    await add(); await expect(account()).toHaveValue('B'); await cancel();
+    await scope(page, 'すべて').tap();
+    await add(); await expect(account()).toHaveValue('B');          // 最後に選んだ口座
+    await account().selectOption('A');
+    await cancel();
+    await menuItem(page, '定期引き落とし');
+    await page.getByRole('button', { name: '定期引き落としを追加' }).tap();
+    await expect(account()).toHaveValue('A');                       // 入力カードで選んだ口座も覚える
+    await expect(dialog(page).getByRole('radio', { name: '移動' })).toHaveCount(0);
+    await account().selectOption('B');
+    await dialog(page).getByLabel('金額').fill('500');
+    await ok(page);
+    await page.goBack(); await expect(page.locator('.screen')).toHaveCount(0);
+    expect((await saved(page)).rules[0].account).toBe('B');
+    // 移動
+    await add();
+    await dialog(page).getByRole('radio', { name: '移動' }).tap();
+    await expect(account()).toHaveCount(0);
+    await expect(dialog(page).getByLabel('移動元')).toHaveValue('B');
+    await expect(dialog(page).getByLabel('移動先')).toHaveValue('A');
+    await dialog(page).getByLabel('金額').fill('3000');
+    await dialog(page).getByLabel('移動先').selectOption('B');
+    await expect(dialog(page)).toContainText('移動元と移動先は、別の口座を選んでください。');
+    await expect(dialog(page).getByRole('button', { name: '決定' })).toBeDisabled();
+    await dialog(page).getByLabel('移動元').selectOption('A');
+    await ok(page);
+    expect((await saved(page)).records).toEqual([{ id: expect.any(String), date: TODAY, item: '', amount: 3000, kind: 'move', from: 'A', to: 'B' }]);
+    await expect(closing(page, '2026-12')).toHaveText('12月末の残高149,500円');
+    // 出金に変えると、移動の口座の記録は残らない
+    await page.getByRole('button', { name: '12/15　移動' }).tap();
+    await dialog(page).getByRole('radio', { name: '出金' }).tap();
+    await ok(page);
+    expect((await saved(page)).records).toEqual([{ id: expect.any(String), date: TODAY, item: '', amount: 3000, kind: 'out', account: 'A' }]);
+    await expect(closing(page, '2026-12')).toHaveText('12月末の残高146,500円');
+    // 使われている口座は削除できない。名前の変更は、すべての表示に出る
+    await menuItem(page, '口座と最初の残高');
+    await page.getByRole('button', { name: 'A銀行　100,000円' }).click();
+    await dialog(page).getByRole('button', { name: '削除' }).click();
+    await expect(dialog(page).getByRole('alert')).toHaveText('この口座を使っている入出金・定期引き落としがあるため削除できません');
+    await dialog(page).getByLabel('口座名').fill('新A');
+    await ok(page);
+    await page.goBack(); await expect(page.locator('.screen')).toHaveCount(0);
+    await expect(page.locator('.page .bal-scopes button')).toHaveText(['すべて', '新A', 'B銀行']);
+    expect(await rows(page, '2026-12')).toEqual(['12/15　新A　−3,000円', '12/15　定期　B銀行　−500円']);
+    // 口座が1つ：切り替え・選ぶ欄・「移動」・行の口座名が出ない
+    await db(page, 'balance', { version: 2, accounts: [{ id: 'A', name: 'A銀行', start: 10 }], records: [R('x', TODAY, 'out', 1, '本')], rules: [], carry: null });
+    await page.reload();
+    expect(await rows(page, '2026-12')).toEqual(['12/15　本　−1円']);
+    await expect(page.locator('.page .bal-scopes')).toHaveCount(0);
+    await add();
+    await expect(dialog(page).getByRole('radio')).toHaveText(['出金', '入金']);
+    await expect(dialog(page).locator('select')).toHaveCount(0);
+    await dialog(page).getByLabel('金額').fill('2');
+    await ok(page);
+    expect((await saved(page)).records.map((r: { account: string }) => r.account)).toEqual(['A', 'A']);
+  });
+
+  test('同じ名前の入出金の統合：件数・合計・最後の日付・済・口座名。内訳を開閉して直せ、タブ・開き直し・口座の切り替えで閉じる。前月以前でも使える', async ({ page }) => {
+    await seed(page, { records: [
+      R('1', '2026-12-01', 'out', 500, 'コンビニ'), R('2', '2026-12-18', 'out', 300, 'コンビニ', 'B'), R('3', '2026-12-05', 'out', 200, 'コンビニ'), R('4', '2026-12-03', 'in', 50, '利息'), R('5', '2026-12-04', 'in', 60, '利息'),
+      R('6', '2026-12-10', 'out', 70, '本'), R('7', '2026-11-01', 'out', 10, '薬'), R('8', '2026-11-02', 'out', 20, '薬'),
+    ] });
+    const DEC = ['12/4　利息 ×2　済　A銀行　+110円', '12/10　本　済　A銀行　−70円', '12/18　コンビニ ×3　−1,000円'];
+    expect(await rows(page, '2026-12')).toEqual(DEC);
+    const fold = page.locator('.page .bal-row[aria-expanded]').last(), detail = page.locator('.page .bal-row.detail');
+    await expect(fold.locator('.bal-fold')).toHaveText('▸');
+    await fold.tap();
+    await expect(fold.locator('.bal-fold')).toHaveText('▾');
+    const inner = ['12/1　コンビニ　A銀行　−500円', '12/5　コンビニ　A銀行　−200円', '12/18　コンビニ　B銀行　−300円'];
+    expect(await rows(page, '2026-12')).toEqual([...DEC, ...inner]);
+    await fold.tap();
+    await expect(detail).toHaveCount(0);
+    // 内訳から直す：開いたまま、合計と残高に反映される
+    await fold.tap();
+    await detail.first().tap();
+    await expect(dialog(page)).toHaveAccessibleName('入出金の修正');
+    await dialog(page).getByLabel('金額').fill('1500');
+    await ok(page);
+    await expect(fold).toHaveAccessibleName('12/18　コンビニ ×3　−2,000円');
+    await expect(detail).toHaveCount(3);
+    await expect(closing(page, '2026-12')).toHaveText('12月末の残高148,010円');
+    await detail.nth(1).tap();
+    await dialog(page).getByRole('button', { name: '削除' }).click();
+    await dialog(page).getByRole('button', { name: '削除' }).click();
+    await expect(fold).toHaveAccessibleName('12/18　コンビニ ×2　−1,800円');
+    await expect(detail).toHaveCount(2);
+    // 口座を選ぶと、その口座の中だけ（1件ならまとめない）。切り替えると閉じる
+    await scope(page, 'A銀行').tap();
+    expect(await rows(page, '2026-12')).toEqual(['12/1　コンビニ　済　−1,500円', '12/4　利息 ×2　済　+110円', '12/10　本　済　−70円']);
+    await scope(page, 'すべて').tap();
+    await expect(detail).toHaveCount(0);
+    await fold.tap(); await expect(detail).toHaveCount(2);
+    await page.getByRole('tab', { name: '現金管理' }).click();
+    await tab(page).click();
+    await expect(cards(page).first()).toBeVisible();
+    await expect(detail).toHaveCount(0);
+    await fold.tap(); await expect(detail).toHaveCount(2);
+    await page.reload();
+    await expect(cards(page).first()).toBeVisible();
+    await expect(detail).toHaveCount(0);
+    // 前月以前
+    await menuItem(page, '前月以前の記録');
+    await page.getByRole('dialog', { name: '前月以前' }).locator('.cash-month-row').click();
+    const nov = page.getByRole('dialog', { name: '2026年11月' });
+    await nov.locator('.bal-row').click();
+    expect(await rows(page, '2026-11', '.screen')).toEqual(['11/2　薬 ×2　済　A銀行　−30円', '11/1　薬　A銀行　−10円', '11/2　薬　A銀行　−20円']);
+    await nov.locator('.bal-row.detail').first().click();
+    await dialog(page).getByLabel('金額').fill('100');
+    await ok(page);
+    await expect(nov.locator('.bal-row').first()).toHaveAccessibleName('11/2　薬 ×2　済　A銀行　−120円');
+    await page.goBack(); await page.goBack();
+    await expect(page.locator('.screen')).toHaveCount(0);
+    await menuItem(page, '前月以前の記録');
+    await page.getByRole('button', { name: '過去のデータを削除' }).click();
+    await expect(dialog(page)).toContainText('11月の入出金（2件）');   // 件数は1件ずつ
+  });
+
+  test('版 1 の残高確認は、知らせずに空の版 2 になり、ほかのデータは変わらない。口座が多いときの横スクロールはタブを移動しない', async ({ page }) => {
+    await seed(page);
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await expect.poll(() => savedActive(page)).toBe('daily');
+    const data = await savedData(page), E = { id: 'e', time: '08:00', nextDay: false, freeTitle: '家', titleId: null, elapsedTitle: '', elapsedTitleId: null };
+    data.days = { '2026-12-20': { title: '出張', entries: [E], checklist: [{ id: 'c', text: '傘', done: true }] } };
+    data.cash = { start: 5, records: [] }; data.ic.suica = { start: 6, records: [] };
+    data.tabs.push({ id: 'M', type: 'memo', title: 'メモ', text: '本文' }, { id: 'L', type: 'list', title: 'リスト', todo: [{ id: 'i', text: '牛乳', done: false, children: [] }], done: [] });
+    await db(page, 'data', data);
+    await db(page, 'balance', { version: 1, accounts: [{ id: 'A', name: '古い銀行', start: 1 }], records: [{ id: 'x', date: TODAY, kind: 'out', amount: 1, item: '' }], rules: [], carry: null });
+    await page.reload();
+    await tab(page).click();
+    await expect(page.locator('.page .bal-guide')).toBeVisible();
+    await expect(page.locator('body')).not.toContainText('残高確認のデータがあったため');
+    expect(await saved(page)).toEqual({ version: 2, accounts: [], records: [], rules: [], carry: null });
+    await expect.poll(() => savedActive(page)).toBe('balance');
+    expect(await savedData(page)).toEqual({ ...data, activeId: 'balance' });
+    const keys = await page.evaluate(async () => {
+      const idb = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('techo-v1', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+      const list = await new Promise<IDBValidKey[]>(resolve => { const r = idb.transaction('app').objectStore('app').getAllKeys(); r.onsuccess = () => resolve(r.result); });
+      idb.close(); return list.map(String);
+    });
+    expect(keys.filter(k => k.startsWith('broken:'))).toEqual([]);
+
+    await db(page, 'balance', { version: 2, accounts: Array.from({ length: 8 }, (_, i) => ({ id: `a${i}`, name: `銀行口座${i}`, start: 0 })), records: [], rules: [], carry: null });
+    await page.reload();
+    const bar = page.locator('.page .bal-scopes'), box = (await bar.boundingBox())!;
+    await swipe(page, -200, 0, { x: 300, y: box.y + 22 });
+    await expect(activeTab(page)).toHaveText('残高確認');
+    await expect.poll(() => bar.evaluate(e => e.scrollLeft)).toBeGreaterThan(50);
+    await scope(page, '銀行口座7').click();
+    await expect(scope(page, '銀行口座7')).toHaveAttribute('aria-checked', 'true');
+    await swipe(page, -200);                                         // カードの上では、今までどおりタブの移動
+    await expect(activeTab(page)).toHaveText('交通IC');
   });
 });
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react';
 import { flushSync } from 'react-dom';
 import {
   addItem, canIndent, clearDone, commitItem, createId, createUserTab, deleteItem, deleteTab, doneCount, findItem, indentItem, insertAfter,
@@ -15,7 +15,7 @@ import {
   changeChecklist, commitCheck, dropEmptyChecks, dropOldChecklists, insertCheck, presetViewChecklist, setCheckText, setPresetChecklist, toggleCheck, type CheckItem,
   backupFilename, parseBackup, serializeBackup,
   cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, toggleCashCheck,
-  accountsTotal, BALANCE_YEARS, balanceClosing, balanceDateRange, balanceFromRange, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, clearBalancePast, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, type Countdown, backupDue, emptyBalance, isUntouched, isMonthKey,
+  accountsTotal, BALANCE_YEARS, balanceClosing, balanceDateRange, balanceFromRange, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, balanceAccountUsed, carryTotal, groupBalanceRows, type BalanceGroup, type BalanceRow, type BalanceScope, clearBalancePast, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, type Countdown, backupDue, emptyBalance, isUntouched, isMonthKey,
   removeBalanceAccount, removeBalanceRecord, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule, type Balance, type BalanceAccount, type BalanceRecord, type BalanceRule,
   minutesToNext, chosenStartTab, openStartTab, setStartTab, startTabChoices, cashOf, IC_CARDS, type IcCard, type CashKey, type Cash, type CashKind, type CashMonth, type CashRecord,
 } from './model';
@@ -1791,6 +1791,9 @@ const CHANGELOG: readonly ChangelogDay[] = [
   ] },
   { date: '2026.12.27', items: [
     'PASMO と Suica の残高を管理する「交通IC」タブを追加しました',
+    '残高確認を、口座ごとに入出金を記録して口座ごとの残高も見られるようにし、口座の間の移動も記録できるようにしました',
+    '残高確認で、同じ月の同じ名前の入出金を1行にまとめ、押すと内訳が見られるようにしました',
+    'この更新で、残高確認のこれまでのデータを消して、空から始めるようにしました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -2020,62 +2023,91 @@ type BalanceCardState =
   | { kind: 'rule'; isNew: boolean; value: BalanceRule }
   | { kind: 'account'; isNew: boolean; value: BalanceAccount }
   | { kind: 'clear' };
-/** 1か月のカード：年月、入出金（日付の古い順）、月末の残高。行を押すと、手動の入出金または定期引き落としの入力カードを開く。 */
-function BalanceMonthCard({ balance, month, today, preview = false, onOpen }: { balance: Balance; month: string; today: string; preview?: boolean; onOpen: (card: BalanceCardState) => void }) {
-  const rows = balanceRows(balance, month);
+/** 残高確認の表示のしかた（どれも保存しない）：対象の口座（null は「すべて」）と、内訳を開いている統合した行。 */
+type BalanceViewState = { scope: BalanceScope; open: ReadonlySet<string>; toggle: (key: string) => void };
+const BALANCE_DEFAULT_VIEW: BalanceViewState = { scope: null, open: new Set(), toggle: () => {} };
+const accountName = (balance: Balance, id: string) => balance.accounts.find(a => a.id === id)?.name ?? '';
+/** 1か月のカード：年月、入出金（日付の古い順。同じ名前のものは1行に統合）、月末の残高。行を押すと、手動の入出金または定期引き落としの入力カード、統合した行なら内訳を開く。 */
+function BalanceMonthCard({ balance, month, today, view, preview = false, onOpen }: { balance: Balance; month: string; today: string; view: BalanceViewState; preview?: boolean; onOpen: (card: BalanceCardState) => void }) {
+  const { scope } = view, rows = groupBalanceRows(balanceRows(balance, month, scope));
+  // 項目の下の小さな文字：「すべて」では口座名（口座が1つだけなら出さない）、移動は相手の口座
+  const subText = ({ record: r, rule }: BalanceRow) => {
+    if (r?.kind === 'move') return scope === null ? `${accountName(balance, r.from)} → ${accountName(balance, r.to)}` : scope === r.from ? `→ ${accountName(balance, r.to)}` : `${accountName(balance, r.from)} →`;
+    return scope === null && balance.accounts.length > 1 ? accountName(balance, (r ?? rule!).account) : '';
+  };
+  /** 1行。detail は統合した行の内訳、group は統合した行。 */
+  const line = (row: BalanceRow | BalanceGroup, detail = false) => {
+    const group = 'rows' in row ? row : null, single = 'rows' in row ? null : row, openKey = `${month}:${row.key}`, open = !!group && view.open.has(openKey);
+    const [, m, d] = row.date.split('-').map(Number), done = !detail && row.date < today;
+    const subs = group ? [...new Set(group.rows.map(subText))] : [subText(single!)], sub = subs.length === 1 ? subs[0] : '';
+    const move = single?.record?.kind === 'move', neutral = move && scope === null;
+    const item = group ? `${group.item} ×${group.rows.length}` : row.item || (move ? '移動' : ''), yen = neutral ? formatYen(single!.record!.amount) : signedYen(row.amount);
+    return <Fragment key={row.key}>
+      <button type="button" className={`cash-row bal-row${done ? ' done' : ''}${detail ? ' detail' : ''}`} tabIndex={preview ? -1 : undefined} aria-expanded={group ? open : undefined}
+        aria-label={[`${m}/${d}`, item, single?.rule && '定期', done && '済', sub, yen].filter(Boolean).join('　')}
+        onClick={preview ? undefined : () => group ? view.toggle(openKey) : onOpen(single!.record ? { kind: 'record', isNew: false, value: single!.record } : { kind: 'rule', isNew: false, value: single!.rule! })}>
+        {group && <span className="bal-fold">{open ? '▾' : '▸'}</span>}
+        <span className="cash-date">{m}/{d}</span>
+        <span className="cash-memo">{item}{single?.rule && <span className="bal-mark">定期</span>}{done && <span className="bal-mark past">済</span>}{sub && <span className="bal-sub">{sub}</span>}</span>
+        <span className={`bal-amount ${neutral ? 'move' : row.amount > 0 ? 'in' : 'out'}`}>{yen}</span>
+      </button>
+      {open && group!.rows.map(r => line(r, true))}
+    </Fragment>;
+  };
   return <section className="card bal-card" aria-label={monthLabel(month)} data-month={month}>
     <h2>{monthLabel(month)}</h2>
-    {rows.length ? rows.map(r => {
-      const [, m, d] = r.date.split('-').map(Number), done = r.date < today;
-      return <button key={r.key} type="button" className={`cash-row bal-row${done ? ' done' : ''}`} tabIndex={preview ? -1 : undefined}
-        aria-label={[`${m}/${d}`, r.item, r.rule && '定期', done && '済', signedYen(r.amount)].filter(Boolean).join('　')}
-        onClick={preview ? undefined : () => onOpen(r.record ? { kind: 'record', isNew: false, value: r.record } : { kind: 'rule', isNew: false, value: r.rule! })}>
-        <span className="cash-date">{m}/{d}</span>
-        <span className="cash-memo">{r.item}{r.rule && <span className="bal-mark">定期</span>}{done && <span className="bal-mark past">済</span>}</span>
-        <span className={`bal-amount ${r.amount > 0 ? 'in' : 'out'}`}>{signedYen(r.amount)}</span>
-      </button>;
-    }) : <div className="cash-empty">入出金はありません</div>}
-    <div className="bal-closing"><span>{Number(month.slice(5))}月末の残高</span><Yen value={balanceClosing(balance, month)} /></div>
+    {rows.length ? rows.map(r => line(r)) : <div className="cash-empty">入出金はありません</div>}
+    <div className="bal-closing"><span>{Number(month.slice(5))}月末の残高</span><Yen value={balanceClosing(balance, month, scope)} /></div>
   </section>;
 }
-/** メイン画面：今月から、手動の入出金の最後の月までのカードだけを並べる。 */
-function BalanceView({ balance, today, preview, onAdd, onOpen }: { balance: Balance; today: string; preview: boolean; onAdd: () => void; onOpen: (card: BalanceCardState) => void }) {
+/** メイン画面：口座の切り替え（2つ以上のとき）と、今月から、手動の入出金の最後の月までのカード。 */
+function BalanceView({ balance, today, view, preview, onScope, onAdd, onOpen }: {
+  balance: Balance; today: string; view: BalanceViewState; preview: boolean; onScope: (scope: BalanceScope) => void; onAdd: () => void; onOpen: (card: BalanceCardState) => void;
+}) {
   return <div className="cash">
-    {!balance.accounts.length && <p className="bal-guide">⋮ メニューの『最初の残高』から口座を登録してください</p>}
-    {balanceMonths(balance, today).map(m => <BalanceMonthCard key={m} balance={balance} month={m} today={today} preview={preview} onOpen={onOpen} />)}
+    {!balance.accounts.length && <p className="bal-guide">⋮ メニューの『口座と最初の残高』から口座を登録してください</p>}
+    {balance.accounts.length > 1 && <div className="bal-scopes" role="radiogroup" aria-label="表示する口座">
+      {[{ id: null, name: 'すべて' }, ...balance.accounts].map(a => <button key={a.id ?? ''} type="button" role="radio" aria-checked={view.scope === a.id} className={view.scope === a.id ? 'on' : ''} tabIndex={preview ? -1 : undefined}
+        onClick={preview ? undefined : e => { onScope(a.id); e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }}>{a.name}</button>)}
+    </div>}
+    {balanceMonths(balance, today, view.scope).map(m => <BalanceMonthCard key={m} balance={balance} month={m} today={today} view={view} preview={preview} onOpen={onOpen} />)}
     <div className="cash-spacer" />
     <button type="button" className="fab" aria-label="入出金を追加" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : onAdd}><Icon name="add" size={28} /></button>
   </div>;
 }
-/** 「前月以前」の画面（現金管理と同じ形）。月を押すと、その月のカードを表示する。 */
-function BalancePast({ balance, today, onOpen, onBack }: { balance: Balance; today: string; onOpen: (card: BalanceCardState) => void; onBack: () => void }) {
-  const [month, setMonth] = useState<string | null>(null), months = balancePastMonths(balance, today);
+/** 「前月以前」の画面（現金管理と同じ形）。選んでいる口座の月を並べる。月を押すと、その月のカードを表示する。削除はすべての口座が対象。 */
+function BalancePast({ balance, today, view, onOpen, onBack }: { balance: Balance; today: string; view: BalanceViewState; onOpen: (card: BalanceCardState) => void; onBack: () => void }) {
+  const [month, setMonth] = useState<string | null>(null), months = balancePastMonths(balance, today, view.scope);
   return <>
     <Screen title="前月以前" onBack={onBack}>
       <div className="screen-body sch cash-past">
+        {view.scope !== null && <p className="bal-guide">表示している口座：{accountName(balance, view.scope)}</p>}
         {months.length ? <div className="card cash-months">{months.map(m => <button key={m} type="button" className="cash-month-row" onClick={() => setMonth(m)}>
           <span className="cash-month-name">{monthLabel(m)}</span>
-          <span className="cash-month-info"><span>月末の残高 <Yen value={balanceClosing(balance, m)} /></span></span>
+          <span className="cash-month-info"><span>月末の残高 <Yen value={balanceClosing(balance, m, view.scope)} /></span></span>
           <Icon name="right" />
         </button>)}</div> : <p className="cash-none">前月以前の記録はありません</p>}
-        <button type="button" className="danger-fill cash-clear" disabled={!months.length} onClick={() => onOpen({ kind: 'clear' })}>過去のデータを削除</button>
+        <button type="button" className="danger-fill cash-clear" disabled={!balancePastMonths(balance, today).length} onClick={() => onOpen({ kind: 'clear' })}>過去のデータを削除</button>
       </div>
     </Screen>
     {month && <Screen title={monthLabel(month)} onBack={() => setMonth(null)}>
-      <div className="screen-body cash cash-detail"><BalanceMonthCard balance={balance} month={month} today={today} onOpen={onOpen} /></div>
+      <div className="screen-body cash cash-detail"><BalanceMonthCard balance={balance} month={month} today={today} view={view} onOpen={onOpen} /></div>
     </Screen>}
   </>;
 }
-/** 「最初の残高」の画面：合計額と、口座ごとの内訳（繰越があれば内訳の下に出し、合計に含める）。 */
+/** 「口座と最初の残高」の画面：合計額と、口座ごとの内訳（繰越があれば口座ごとと合計を出し、合計額に含める）。 */
 function BalanceAccounts({ balance, onOpen, onBack }: { balance: Balance; onOpen: (card: BalanceCardState) => void; onBack: () => void }) {
   const { accounts, carry } = balance;
-  return <Screen title="最初の残高" onBack={onBack}>
+  return <Screen title="口座と最初の残高" onBack={onBack}>
     <div className="screen-body sch">
-      <div className="bal-total"><span>合計</span><Yen value={accountsTotal(balance) + (carry?.amount ?? 0)} /></div>
-      {accounts.length ? <div className="card">{accounts.map(a => <button key={a.id} type="button" className="cash-row bal-set-row" aria-label={`${a.name}　${formatYen(a.start)}`} onClick={() => onOpen({ kind: 'account', isNew: false, value: a })}>
-        <span className="cash-memo">{a.name}</span><Yen value={a.start} className="bal-value" />
-      </button>)}</div> : <div className="rec-empty">右下の＋ボタンで、口座と最初の残高を登録します</div>}
-      {carry && <div className="bal-carry"><span>繰越（過去のデータの削除分）</span><Yen value={carry.amount} className="bal-value" /></div>}
+      <div className="bal-total"><span>合計</span><Yen value={accountsTotal(balance) + carryTotal(balance)} /></div>
+      {accounts.length ? <div className="card">{accounts.map(a => {
+        const own = carryTotal(balance, a.id), desc = own ? `繰越 ${formatYen(own)}` : '';
+        return <button key={a.id} type="button" className="cash-row bal-set-row" aria-label={[a.name, desc, formatYen(a.start)].filter(Boolean).join('　')} onClick={() => onOpen({ kind: 'account', isNew: false, value: a })}>
+          <span className="cash-memo">{a.name}{desc && <span className="bal-desc">{desc}</span>}</span><Yen value={a.start} className="bal-value" />
+        </button>;
+      })}</div> : <div className="rec-empty">右下の＋ボタンで、口座と最初の残高を登録します</div>}
+      {carry && <div className="bal-carry"><span>繰越（過去のデータの削除分）</span><Yen value={carryTotal(balance)} className="bal-value" /></div>}
     </div>
     <button type="button" className="fab" aria-label="口座を追加" onClick={() => onOpen({ kind: 'account', isNew: true, value: { id: createId(), name: '', start: 0 } })}><Icon name="add" size={28} /></button>
   </Screen>;
@@ -2086,18 +2118,18 @@ function BalanceRules({ balance, today, onOpen, onBack }: { balance: Balance; to
   return <Screen title="定期引き落とし" onBack={onBack}>
     <div className="screen-body sch">
       {balance.rules.length ? <div className="card">{balance.rules.map(r => {
-        const desc = `${everyLabel(r.every)}${r.day}日・${monthLabel(r.from)}から`;
+        const desc = `${everyLabel(r.every)}${r.day}日・${monthLabel(r.from)}から${balance.accounts.length > 1 ? `・${accountName(balance, r.account)}` : ''}`;
         return <button key={r.id} type="button" className="cash-row bal-set-row" aria-label={[r.item, desc, formatYen(r.amount)].filter(Boolean).join('　')} onClick={() => onOpen({ kind: 'rule', isNew: false, value: r })}>
           <span className="cash-memo">{r.item}<span className="bal-desc">{desc}</span></span><Yen value={r.amount} className="bal-value" />
         </button>;
       })}</div> : <div className="rec-empty">右下の＋ボタンで、定期引き落としを登録します</div>}
     </div>
-    <button type="button" className="fab" aria-label="定期引き落としを追加" onClick={() => onOpen({ kind: 'rule', isNew: true, value: { id: createId(), day: Number(today.slice(8)), item: '', amount: 0, every: 1, from: today.slice(0, 7) } })}><Icon name="add" size={28} /></button>
+    <button type="button" className="fab" aria-label="定期引き落としを追加" onClick={() => onOpen({ kind: 'rule', isNew: true, value: { id: createId(), account: '', day: Number(today.slice(8)), item: '', amount: 0, every: 1, from: today.slice(0, 7) } })}><Icon name="add" size={28} /></button>
   </Screen>;
 }
-/** 残高確認の入力カードの共通の形。決定・削除は、保存に成功してから閉じる。 */
-function BalanceForm({ title, isNew, removeText, ok, onSave, onDelete, onCancel, children }: {
-  title: string; isNew: boolean; removeText: string; ok: boolean; onSave: () => Promise<void>; onDelete: () => Promise<void>; onCancel: () => void; children: ReactNode;
+/** 残高確認の入力カードの共通の形。決定・削除は、保存に成功してから閉じる。blocked は削除できない理由（あれば、削除を押したときに出す）。 */
+function BalanceForm({ title, isNew, removeText, blocked, ok, onSave, onDelete, onCancel, children }: {
+  title: string; isNew: boolean; removeText: string; blocked?: string; ok: boolean; onSave: () => Promise<void>; onDelete: () => Promise<void>; onCancel: () => void; children: ReactNode;
 }) {
   const [removing, setRemoving] = useState(false), { error, saving, run } = useSubmit();
   const alert = error && <p className="field-error" role="alert">{error}</p>;
@@ -2118,36 +2150,55 @@ function BalanceForm({ title, isNew, removeText, ok, onSave, onDelete, onCancel,
           <button className="secondary" type="button" onClick={onCancel}>キャンセル</button>
         </div>
         {!removing && alert}
-        {!isNew && <button className="danger text-button" type="button" onClick={() => setRemoving(true)}>削除</button>}
+        {!isNew && <button className="danger text-button" type="button" onClick={() => { if (blocked) void run(() => Promise.reject(new Error(blocked))); else setRemoving(true); }}>削除</button>}
       </fieldset>
     </form>
   </Modal>;
 }
-type BalanceEditorProps<T> = { value: T; isNew: boolean; balance: Balance; today: string; onSave: (next: (b: Balance) => Balance) => Promise<void>; onCancel: () => void };
-function BalanceRecordEditor({ value, isNew, balance, today, onSave, onCancel }: BalanceEditorProps<BalanceRecord>) {
+/** 口座を選ぶ欄。 */
+function AccountField({ label, balance, value, wide, onChange }: { label: string; balance: Balance; value: string; wide?: boolean; onChange: (id: string) => void }) {
+  return <label className={`cash-field${wide ? ' bal-field' : ''}`}><span>{label}</span><select aria-label={label} value={value} onChange={e => onChange(e.target.value)}>
+    {balance.accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>;
+}
+/** onAccount は、入力カードで口座を選んだとき（次に開くときの初めの値にする）。 */
+type BalanceEditorProps<T> = { value: T; isNew: boolean; balance: Balance; today: string; onAccount: (id: string) => void; onSave: (next: (b: Balance) => Balance) => Promise<void>; onCancel: () => void };
+function BalanceRecordEditor({ value, isNew, balance, today, onAccount, onSave, onCancel }: BalanceEditorProps<BalanceRecord>) {
+  const other = (id: string) => balance.accounts.find(a => a.id !== id)?.id ?? '';
+  // account は、出金・入金の口座と、移動の移動元を兼ねる
+  const [account, setAccount] = useState(value.kind === 'move' ? value.from : value.account), [to, setTo] = useState(value.kind === 'move' ? value.to : other(account));
   const [date, setDate] = useState(value.date), [item, setItem] = useState(value.item), [amount, setAmount] = useState(isNew ? '' : String(value.amount)), [kind, setKind] = useState(value.kind);
   const yen = parseYen(amount), { min, max } = balanceDateRange(balance, today);
   const dateOk = /^\d{4}-\d{2}-\d{2}$/.test(date) && date <= max && (!min || date >= min);
-  return <BalanceForm title="入出金" isNew={isNew} removeText="この入出金を削除しますか？" ok={dateOk && yen !== null && yen >= 1} onCancel={onCancel}
-    onSave={() => onSave(b => saveBalanceRecord(b, { ...value, date, item, amount: yen!, kind }, today))} onDelete={() => onSave(b => removeBalanceRecord(b, value.id))}>
-    <div className="cash-kinds" role="radiogroup" aria-label="出金・入金">
-      {(['out', 'in'] as const).map(k => <button key={k} type="button" role="radio" aria-checked={kind === k} className={`${k}${kind === k ? ' on' : ''}`} onClick={() => setKind(k)}>{kindLabel(k)}</button>)}
+  const multi = balance.accounts.length > 1, same = kind === 'move' && account === to;
+  const next = (): BalanceRecord => ({ id: value.id, date, item, amount: yen!, ...(kind === 'move' ? { kind, from: account, to } : { kind, account }) });
+  return <BalanceForm title="入出金" isNew={isNew} removeText="この入出金を削除しますか？" ok={!same && dateOk && yen !== null && yen >= 1} onCancel={onCancel}
+    onSave={() => onSave(b => saveBalanceRecord(b, next(), today))} onDelete={() => onSave(b => removeBalanceRecord(b, value.id))}>
+    <div className="cash-kinds" role="radiogroup" aria-label="種類">
+      {(multi ? ['out', 'in', 'move'] as const : ['out', 'in'] as const).map(k => <button key={k} type="button" role="radio" aria-checked={kind === k} className={`${k}${kind === k ? ' on' : ''}`}
+        onClick={() => { setKind(k); if (k === 'move' && kind !== 'move' && account === to) setTo(other(account)); }}>{k === 'move' ? '移動' : kindLabel(k)}</button>)}
     </div>
+    {multi && (kind === 'move' ? <>
+      <AccountField label="移動元" balance={balance} value={account} onChange={setAccount} />
+      <AccountField label="移動先" balance={balance} value={to} onChange={setTo} />
+      {same && <p className="field-error">移動元と移動先は、別の口座を選んでください。</p>}
+    </> : <AccountField label="口座" balance={balance} value={account} onChange={id => { setAccount(id); onAccount(id); }} />)}
     <label className="cash-field"><span>日付</span><input aria-label="日付" type="date" min={min} max={max} required value={date} onChange={e => setDate(e.target.value)} /></label>
     <label className="cash-field"><span>項目</span><input aria-label="項目" placeholder="例：クレジットカード" value={item} onChange={e => setItem(e.target.value)} /></label>
     <label className="cash-field"><span>金額</span><YenInput value={amount} label="金額" onChange={setAmount} /></label>
     {!dateOk && <p className="field-error">{min && date && date < min ? `${monthLabel(min.slice(0, 7))}より前は削除済みのため、入れられません。` : `日付は${BALANCE_YEARS}年先までの日を選んでください。`}</p>}
   </BalanceForm>;
 }
-function BalanceRuleEditor({ value, isNew, today, onSave, onCancel }: BalanceEditorProps<BalanceRule>) {
+function BalanceRuleEditor({ value, isNew, balance, today, onAccount, onSave, onCancel }: BalanceEditorProps<BalanceRule>) {
   const [day, setDay] = useState(value.day), [item, setItem] = useState(value.item), [amount, setAmount] = useState(isNew ? '' : String(value.amount)), [every, setEvery] = useState(value.every), [from, setFrom] = useState(value.from);
+  const [account, setAccount] = useState(value.account);
   const yen = parseYen(amount), { min, max } = balanceFromRange(today);
   const fromOk = isMonthKey(from) && (from === value.from || (from >= min && from <= max));
   return <BalanceForm title="定期引き落とし" isNew={isNew} removeText="この定期引き落としを削除しますか？これまでの月の分も計算から外れます。" ok={fromOk && yen !== null && yen >= 1} onCancel={onCancel}
-    onSave={() => onSave(b => saveBalanceRule(b, { ...value, day, item, amount: yen!, every, from }))} onDelete={() => onSave(b => removeBalanceRule(b, value.id))}>
+    onSave={() => onSave(b => saveBalanceRule(b, { ...value, account, day, item, amount: yen!, every, from }))} onDelete={() => onSave(b => removeBalanceRule(b, value.id))}>
     <div className="cash-kinds bal-every" role="radiogroup" aria-label="くり返し">
       {([1, 2] as const).map(n => <button key={n} type="button" role="radio" aria-checked={every === n} className={every === n ? 'on' : ''} onClick={() => setEvery(n)}>{everyLabel(n)}</button>)}
     </div>
+    {balance.accounts.length > 1 && <AccountField wide label="口座" balance={balance} value={account} onChange={id => { setAccount(id); onAccount(id); }} />}
     <label className="cash-field bal-field"><span>引き落とし日</span><select aria-label="引き落とし日" value={day} onChange={e => setDay(Number(e.target.value))}>{Array.from({ length: 31 }, (_, i) => <option key={i} value={i + 1}>{i + 1}日</option>)}</select></label>
     <label className="cash-field bal-field"><span>項目</span><input aria-label="項目" placeholder="例：家賃" value={item} onChange={e => setItem(e.target.value)} /></label>
     <label className="cash-field bal-field"><span>金額</span><YenInput value={amount} label="金額" onChange={setAmount} /></label>
@@ -2156,21 +2207,22 @@ function BalanceRuleEditor({ value, isNew, today, onSave, onCancel }: BalanceEdi
     {!fromOk && <p className="field-error">開始月は前後{BALANCE_YEARS}年の月を選んでください。</p>}
   </BalanceForm>;
 }
-function BalanceAccountEditor({ value, isNew, onSave, onCancel }: BalanceEditorProps<BalanceAccount>) {
+function BalanceAccountEditor({ value, isNew, balance, onSave, onCancel }: BalanceEditorProps<BalanceAccount>) {
   const [name, setName] = useState(value.name), [amount, setAmount] = useState(isNew ? '' : String(value.start)), start = parseYen(amount, true);
-  return <BalanceForm title="口座" isNew={isNew} removeText={`「${value.name}」を削除しますか？最初の残高の合計から外れます。`} ok={!!name.trim() && start !== null} onCancel={onCancel}
+  return <BalanceForm title="口座" isNew={isNew} removeText={`「${value.name}」を削除しますか？最初の残高${carryTotal(balance, value.id) ? 'と繰越' : ''}の合計から外れます。`}
+    blocked={balanceAccountUsed(balance, value.id) ? 'この口座を使っている入出金・定期引き落としがあるため削除できません' : undefined} ok={!!name.trim() && start !== null} onCancel={onCancel}
     onSave={() => onSave(b => saveBalanceAccount(b, { ...value, name, start: start! }))} onDelete={() => onSave(b => removeBalanceAccount(b, value.id))}>
     <label className="cash-field bal-field"><span>口座名</span><input aria-label="口座名" placeholder="例：A銀行" value={name} onChange={e => setName(e.target.value)} /></label>
     <label className="cash-field bal-field"><span>最初の残高</span><YenInput value={amount} label="最初の残高" onChange={setAmount} /></label>
   </BalanceForm>;
 }
 /** 「過去のデータを削除」の確認。 */
-function BalanceClearConfirm({ balance, today, onSave, onCancel }: Omit<BalanceEditorProps<never>, 'value' | 'isNew'>) {
+function BalanceClearConfirm({ balance, today, onSave, onCancel }: Omit<BalanceEditorProps<never>, 'value' | 'isNew' | 'onAccount'>) {
   const info = balancePastInfo(balance, today), { error, saving, run } = useSubmit();
   if (!info) return null;
   const range = info.from === info.to ? cashMonthLabel(info.from, today) : `${cashMonthLabel(info.from, today)}〜${cashMonthLabel(info.to, today)}`;
   return <Modal className="time-modal" title="過去のデータを削除" busy={saving} onClose={onCancel}>
-    <p className="confirm-text">{range}の入出金（{info.count}件）を削除します。今の残高は変わりません。定期引き落としの登録は消えません。元に戻せません。</p>
+    <p className="confirm-text">すべての口座の、{range}の入出金（{info.count}件）を削除します。今の残高は変わりません。定期引き落としの登録は消えません。元に戻せません。</p>
     {error && <p className="field-error" role="alert">{error}</p>}
     <div className="confirm-actions">
       <button type="button" className="secondary" disabled={saving} onClick={onCancel}>キャンセル</button>
@@ -2230,6 +2282,8 @@ type ViewContext = {
   data: Data;
   balance: Balance;
   openBalance: (card: BalanceCardState) => void;
+  balanceView: BalanceViewState;
+  setBalanceScope: (scope: BalanceScope) => void;
   today: string;
   update: (fn: (d: Data) => Data) => void;
   cashScroll: number;
@@ -2294,8 +2348,8 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
         onAdd={() => ctx.openCash(null)} onEdit={r => ctx.openCash(r)} />
     </IcView>;
   } else if (tab.type === 'balance') {
-    body = <BalanceView balance={ctx.balance} today={ctx.today} preview={preview} onOpen={ctx.openBalance}
-      onAdd={() => ctx.openBalance({ kind: 'record', isNew: true, value: { id: createId(), date: todayKey(), kind: 'out', amount: 0, item: '' } })} />;
+    body = <BalanceView balance={ctx.balance} today={ctx.today} view={preview ? BALANCE_DEFAULT_VIEW : ctx.balanceView} onScope={ctx.setBalanceScope} preview={preview} onOpen={ctx.openBalance}
+      onAdd={() => ctx.openBalance({ kind: 'record', isNew: true, value: { id: createId(), date: todayKey(), kind: 'out', account: '', amount: 0, item: '' } })} />;
   } else if (tab.type === 'today') {
     // 今日の日別画面（カレンダー・予定一覧から開く日別画面と同じデータ）。「翌日 ›」で翌日以降も表示できる（隣のタブとして見せるときは今日）
     const day = preview ? ctx.today : ctx.todayTabDay;
@@ -2476,6 +2530,29 @@ export default function App() {
   // 残高確認（ほかのデータとは別のキーに保存する）：データ、全画面の画面、入力カード・確認カード
   const [balance, setBalance] = useState<Balance>(emptyBalance), balanceRef = useRef(balance);
   const [balanceScreen, setBalanceScreen] = useState<'past' | 'accounts' | 'rules' | null>(null), [balanceCard, setBalanceCard] = useState<BalanceCardState | null>(null);
+  // 表示する口座（null は「すべて」）、内訳を開いている統合した行、最後に選んだ口座（入力カードの初めの値）。どれも保存しない
+  const [balancePicked, setBalancePicked] = useState<BalanceScope>(null), [balanceUnfolded, setBalanceUnfolded] = useState<ReadonlySet<string>>(new Set());
+  const lastAccount = useRef<string | null>(null);
+  const setBalanceScope = (scope: BalanceScope) => {
+    if (scope !== null) lastAccount.current = scope;
+    setBalancePicked(scope);
+    if (scope !== balanceView.scope) setBalanceUnfolded(new Set());
+  };
+  const balanceView: BalanceViewState = {
+    scope: balance.accounts.length > 1 && balance.accounts.some(a => a.id === balancePicked) ? balancePicked : null, // 選んでいた口座がなくなったら「すべて」
+    open: balanceUnfolded,
+    toggle: key => setBalanceUnfolded(cur => { const next = new Set(cur); if (!next.delete(key)) next.add(key); return next; }),
+  };
+  /** 入力カードを開く。新しい入出金・定期引き落としには口座の初めの値を入れる（口座がなければ、開かずに案内する）。 */
+  const openBalance = (card: BalanceCardState) => {
+    if ((card.kind === 'record' || card.kind === 'rule') && card.isNew) {
+      const { accounts } = balanceRef.current, account = balanceView.scope ?? accounts.find(a => a.id === lastAccount.current)?.id ?? accounts[0]?.id;
+      if (!account) { setInfo({ title: '口座がありません', message: '先に『口座と最初の残高』から口座を登録してください' }); return; }
+      setBalanceCard({ ...card, value: { ...card.value, account } } as BalanceCardState);
+      return;
+    }
+    setBalanceCard(card);
+  };
   const showBalance = (next: Balance) => { balanceRef.current = next; setBalance(next); };
   const [countdownsOpen, setCountdownsOpen] = useState(false), [countdownEditor, setCountdownEditor] = useState<CountdownEditorState | null>(null); // カウントダウンの一覧の画面と入力カード
   const [cashEditor, setCashEditor] = useState<CashEditorState | null>(null), [cashStartOpen, setCashStartOpen] = useState(false);
@@ -2782,7 +2859,7 @@ export default function App() {
       if (sliding.current || !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
       if (hasLayers() || !dataRef.current) return; // シート・編集画面などが開いているときは切り替えない
       const target = e.target as Element;
-      if (!target.closest?.('.page') || target.closest('.handle')) return;
+      if (!target.closest?.('.page') || target.closest('.handle, .bal-scopes')) return; // 口座の切り替えは横にスクロールする
       if (e.clientX < EDGE || e.clientX > window.innerWidth - EDGE) return;
       sw = { pid: e.pointerId, x0: e.clientX, y0: e.clientY, mode: 'pending', dir: 0, next: null };
     };
@@ -2846,7 +2923,8 @@ export default function App() {
   };
   const activeTab = data?.tabs.find(t => t.id === data.activeId);
   const cashKey: CashKey = activeTab?.type === 'ic' ? icCard : 'cash', words = cashWords(cashKey); // 現金管理の画面・カードの対象
-  useLayoutEffect(() => setIcCard('pasmo'), [data?.activeId]);
+  // ほかのタブへ移ったら、選んだカード・口座と、開いた内訳を元に戻す
+  useLayoutEffect(() => { setIcCard('pasmo'); setBalancePicked(null); setBalanceUnfolded(new Set()); }, [data?.activeId]);
   const activeSched = activeTab?.type === 'calendar' || activeTab?.type === 'agenda' ? activeTab.type : null;
   const schedDay = activeSched ? dayOpen[activeSched] : null;           // カレンダー・予定一覧から開いた日別画面
   const todayTabDay = todayShown && todayShown > today ? todayShown : today; // 「今日の予定」タブで表示している日
@@ -2891,7 +2969,7 @@ export default function App() {
   const ctx: ViewContext = {
     data: data!,
     balance,
-    openBalance: setBalanceCard,
+    openBalance, balanceView, setBalanceScope,
     today,
     update: fn => updateWith(fn),
     updateData: (fn, immediate = true) => updateWith(fn, immediate),
@@ -3046,7 +3124,7 @@ export default function App() {
     const restored = dropPastCountdowns(purgeTrash(next.data), todayKey());
     await persistData(db.current!, restored, next.balance);
     saver.accept(restored);
-    showBalance(next.balance); setBalanceScreen(null); setBalanceCard(null);
+    showBalance(next.balance); setBalanceScreen(null); setBalanceCard(null); setBalancePicked(null); setBalanceUnfolded(new Set()); lastAccount.current = null;
     dataRef.current = restored;
     setData(restored); setStorageError('');
     // 開いている画面をすべて閉じて、最初から表示する
@@ -3093,7 +3171,7 @@ export default function App() {
       </>;
       case 'balance': return <>
         <MenuItem icon="history" label="前月以前の記録" onClick={() => { closeMenu(); setBalanceScreen('past'); }} />
-        <MenuItem icon="balance" label="最初の残高" onClick={() => { closeMenu(); setBalanceScreen('accounts'); }} />
+        <MenuItem icon="balance" label="口座と最初の残高" onClick={() => { closeMenu(); setBalanceScreen('accounts'); }} />
         <MenuItem icon="recurring" label="定期引き落とし" onClick={() => { closeMenu(); setBalanceScreen('rules'); }} />
       </>;
       default: return null;
@@ -3241,11 +3319,11 @@ export default function App() {
     {data && countdownEditor && <CountdownEditor key={countdownEditor.value.id} state={countdownEditor} today={today} onCancel={() => setCountdownEditor(null)}
       onSave={async value => { await commitNow(saveCountdown(dataRef.current!, value, todayKey())); setCountdownEditor(null); }}
       onDelete={async () => { await commitNow(removeCountdown(dataRef.current!, countdownEditor.value.id)); setCountdownEditor(null); }} />}
-    {balanceScreen === 'past' && <BalancePast balance={balance} today={today} onOpen={setBalanceCard} onBack={() => setBalanceScreen(null)} />}
-    {balanceScreen === 'accounts' && <BalanceAccounts balance={balance} onOpen={setBalanceCard} onBack={() => setBalanceScreen(null)} />}
-    {balanceScreen === 'rules' && <BalanceRules balance={balance} today={today} onOpen={setBalanceCard} onBack={() => setBalanceScreen(null)} />}
+    {balanceScreen === 'past' && <BalancePast balance={balance} today={today} view={balanceView} onOpen={openBalance} onBack={() => setBalanceScreen(null)} />}
+    {balanceScreen === 'accounts' && <BalanceAccounts balance={balance} onOpen={openBalance} onBack={() => setBalanceScreen(null)} />}
+    {balanceScreen === 'rules' && <BalanceRules balance={balance} today={today} onOpen={openBalance} onBack={() => setBalanceScreen(null)} />}
     {balanceCard && (() => {
-      const common = { balance, today, onSave: commitBalance, onCancel: () => setBalanceCard(null) };
+      const common = { balance, today, onSave: commitBalance, onAccount: (id: string) => { lastAccount.current = id; }, onCancel: () => setBalanceCard(null) };
       if (balanceCard.kind === 'clear') return <BalanceClearConfirm {...common} />;
       if (balanceCard.kind === 'record') return <BalanceRecordEditor key={balanceCard.value.id} {...common} value={balanceCard.value} isNew={balanceCard.isNew} />;
       if (balanceCard.kind === 'rule') return <BalanceRuleEditor key={balanceCard.value.id} {...common} value={balanceCard.value} isNew={balanceCard.isNew} />;

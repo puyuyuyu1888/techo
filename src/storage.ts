@@ -1,7 +1,7 @@
 // 保存先。IndexedDB（techo-v1）を優先し、使えなければ localStorage の同じ名前、どちらも使えなければメモリだけ。
 // 旧アプリの保存名（memo-app-data・hibi-timeline-v2・hibi-schedule など）は使わず、読み書きも削除もしない。
 // 将来 Android アプリにするときは、このファイルを差し替える。
-import { emptyBalance, initialData, validateBalance, validateData, type Balance, type Data } from './model';
+import { emptyBalance, initialData, isCurrentBalance, validateBalance, validateData, type Balance, type Data } from './model';
 
 export const STORAGE_NAME = 'techo-v1';
 const DATA_KEY = 'data';
@@ -103,17 +103,22 @@ export async function persistData(db: AppDatabase, data: Data, balance?: Balance
 }
 
 /* ---------- 残高確認 ---------- */
-/** 残高確認のデータを読む。ないときは空。読めないデータは消さずに別の名前で退避し、空から始める。 */
+/** 残高確認のデータを読む。ないときは空。版が違うデータ（口座を分けていない版 1）は、中身を捨てて空を保存する。読めないデータは消さずに別の名前で退避し、空から始める。 */
 export async function loadBalance(db: AppDatabase): Promise<{ balance: Balance; quarantined: boolean }> {
   if (db.mode === 'memory') return { balance: emptyBalance(), quarantined: false };
   const key = `${STORAGE_NAME}:${BALANCE_KEY}`, broken = `broken:${BALANCE_KEY}:${Date.now()}`;
   const raw = db.mode === 'local' ? db.storage.getItem(key) ?? undefined : await transaction<unknown>(db.db, 'readonly', store => store.get(BALANCE_KEY));
   if (raw === undefined) return { balance: emptyBalance(), quarantined: false };
-  try { return { balance: validateBalance(db.mode === 'local' ? JSON.parse(raw as string) : raw), quarantined: false }; } catch {
+  try {
+    const value: unknown = db.mode === 'local' ? JSON.parse(raw as string) : raw;
+    if (isCurrentBalance(value)) return { balance: validateBalance(value), quarantined: false };
+  } catch {
     if (db.mode === 'local') { db.storage.setItem(`${STORAGE_NAME}:${broken}`, raw as string); db.storage.removeItem(key); }
     else await transaction(db.db, 'readwrite', store => { store.put(raw, broken); store.delete(BALANCE_KEY); });
     return { balance: emptyBalance(), quarantined: true };
   }
+  await persistBalance(db, emptyBalance());
+  return { balance: emptyBalance(), quarantined: false };
 }
 export async function persistBalance(db: AppDatabase, balance: Balance): Promise<void> {
   if (db.mode === 'memory') throw new Error('このブラウザーでは端末に保存できません。');

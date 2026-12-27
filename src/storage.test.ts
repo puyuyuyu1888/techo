@@ -63,7 +63,12 @@ describe('保存', () => {
       expect((await loadData(db)).data).toEqual(data);
       await persistData(db, initialData(), emptyBalance());
       expect([(await loadBalance(db)).balance, (await loadData(db)).data]).toEqual([emptyBalance(), initialData()]);
-      await persistBalance(db, { version: 9 } as never);
+      // 版 1（口座を分けていない形）は、退避も知らせもせずに、空の版 2 にして保存する
+      await persistBalance(db, { version: 1, accounts: [{ id: 'a', name: 'A銀行', start: 5 }], records: [], rules: [], carry: null } as never);
+      expect(await loadBalance(db)).toEqual({ balance: emptyBalance(), quarantined: false });
+      if (db.mode === 'local') expect(JSON.parse(localStorage.getItem('techo-v1:balance')!)).toEqual(emptyBalance());
+      expect(Object.keys(localStorage).some(k => k.startsWith('techo-v1:broken:balance:'))).toBe(false);
+      await persistBalance(db, { version: 2 } as never);
       expect(await loadBalance(db)).toEqual({ balance: emptyBalance(), quarantined: true });
       expect((await loadData(db)).data).toEqual(initialData());
     }

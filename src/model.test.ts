@@ -14,7 +14,7 @@ import {
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup, emptyBalance,
   accountsTotal, balanceClosing, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, balanceRuleDate, clearBalancePast, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule,
-  validateBalance, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, backupDue, isUntouched, shiftMonth, type Balance, type BalanceRule,
+  groupBalanceRows, removeBalanceAccount, validateBalance, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, backupDue, isUntouched, shiftMonth, type Balance, type BalanceRule,
   cashOf, emptyCash, emptyIc, cashMonth, cashOpening, cashPastInfo, cashPastMonths, clearCashPast, formatYen, parseYen, removeCashRecord, saveCashRecord, setCashStart, cashBalance, toggleCashCheck, type CashRecord,
   chosenStartTab, inTodaySchedule, minutesToNext, openStartTab, setStartTab, startTabChoices, TODAY_LEAD_MIN,
 } from './model';
@@ -793,11 +793,11 @@ it('次の時刻までの残り：今より後の一番近い時刻まで（分�
 
 describe('残高確認', () => {
   const T = '2026-12-15';
-  const rule = (id: string, day: number, amount: number, every: 1 | 2, from: string): BalanceRule => ({ id, day, item: id, amount, every, from });
+  const rule = (id: string, day: number, amount: number, every: 1 | 2, from: string): BalanceRule => ({ id, account: 'A', day, item: id, amount, every, from });
   const base = (): Balance => {
     let b = saveBalanceAccount(saveBalanceAccount(emptyBalance(), { id: 'A', name: ' A銀行 ', start: 100000 }), { id: 'B', name: 'B', start: -500 });
-    b = saveBalanceRecord(b, { id: 'x', date: '2026-10-05', kind: 'out', amount: 1000, item: '' }, T);
-    b = saveBalanceRecord(b, { id: 'y', date: '2027-02-03', kind: 'in', amount: 700, item: ' 給料 ' }, T);
+    b = saveBalanceRecord(b, { id: 'x', date: '2026-10-05', kind: 'out', account: 'A', amount: 1000, item: '' }, T);
+    b = saveBalanceRecord(b, { id: 'y', date: '2027-02-03', kind: 'in', account: 'B', amount: 700, item: ' 給料 ' }, T);
     return saveBalanceRule(saveBalanceRule(b, rule('毎月', 31, 2000, 1, '2026-11')), rule('隔月', 3, 30, 2, '2026-09'));
   };
   it('引き落とし日：開始月より前にはさかのぼらない。隔月は開始月から2か月ごと。その月にない日は末日', () => {
@@ -821,7 +821,7 @@ describe('残高確認', () => {
     const b = base(), c = clearBalancePast(b, T);
     expect(c.records.map(r => r.id)).toEqual(['y']);
     expect(c.rules).toEqual(b.rules);
-    expect(c.carry).toEqual({ amount: -1000 - 2000 - 60, month: '2026-12' });
+    expect(c.carry).toEqual({ amounts: { A: -1000 - 2000 - 60, B: 0 }, month: '2026-12' });
     for (let m = '2026-12'; m <= '2028-03'; m = shiftMonth(m, 1)) { expect(balanceClosing(c, m)).toBe(balanceClosing(b, m)); expect(balanceRows(c, m)).toEqual(balanceRows(b, m)); }
     expect(balancePastMonths(c, T)).toEqual([]);
     expect(balancePastInfo(c, T)).toBeNull();
@@ -831,7 +831,7 @@ describe('残高確認', () => {
     const later = clearBalancePast(c, '2027-03-01');
     expect(later.carry!.month).toBe('2027-03');
     expect(balanceClosing(later, '2027-05')).toBe(balanceClosing(b, '2027-05'));
-    expect(() => saveBalanceRecord(c, { id: 'z', date: '2026-11-30', kind: 'out', amount: 1, item: '' }, T)).toThrow();
+    expect(() => saveBalanceRecord(c, { id: 'z', date: '2026-11-30', kind: 'out', account: 'A', amount: 1, item: '' }, T)).toThrow();
     expect(removeBalanceRule(c, '毎月').rules).toHaveLength(1);
   });
   it('検証とバックアップ。形が違えば例外、ない古いバックアップは空', () => {
@@ -840,10 +840,61 @@ describe('残高確認', () => {
     expect(parseBackup(serializeBackup(initialData(), b))).toEqual({ data: initialData(), balance: b });
     const { balance: _b, ...old } = JSON.parse(serializeBackup(initialData(), b));
     expect(parseBackup(JSON.stringify(old)).balance).toEqual(emptyBalance());
-    for (const bad of [null, {}, { ...b, version: 2 }, { ...b, carry: { amount: 1, month: '2026-13' } }, { ...b, rules: [{ ...b.rules[0], every: 3 }] }, { ...b, records: [{ ...b.records[0], amount: 0 }] }]) expect(() => validateBalance(bad)).toThrow();
-    expect(() => saveBalanceRecord(b, { id: 'z', date: '2026-12-15', kind: 'out', amount: 0, item: '' }, T)).toThrow();
-    expect(() => saveBalanceRecord(b, { id: 'z', date: '2226-12-15', kind: 'out', amount: 1, item: '' }, T)).toThrow();
+    for (const bad of [null, {}, { ...b, version: 1 }, { ...b, carry: { amounts: {}, month: '2026-13' } }, { ...b, carry: { amount: 1, month: '2026-12' } }, { ...b, accounts: [] }, { ...b, records: [{ id: 'm', date: T, kind: 'move', from: 'A', to: 'A', amount: 1, item: '' }] }, { ...b, rules: [{ ...b.rules[0], every: 3 }] }, { ...b, records: [{ ...b.records[0], amount: 0 }] }]) expect(() => validateBalance(bad)).toThrow();
+    expect(() => saveBalanceRecord(b, { id: 'z', date: '2026-12-15', kind: 'out', account: 'A', amount: 0, item: '' }, T)).toThrow();
+    expect(() => saveBalanceRecord(b, { id: 'z', date: '2226-12-15', kind: 'out', account: 'A', amount: 1, item: '' }, T)).toThrow();
     expect(() => saveBalanceAccount(b, { id: 'z', name: ' ', start: 1 })).toThrow();
+    // 口座を分けていない版 1 は、残高確認だけを空にして読み込む。版 2 で形が違うものは読まない
+    const file = JSON.parse(serializeBackup(setCashStart(initialData(), 5), b));
+    expect(parseBackup(JSON.stringify({ ...file, balance: { version: 1, accounts: [{ id: 'A', name: 'A', start: 1 }], records: [], rules: [], carry: null } }))).toEqual({ data: setCashStart(initialData(), 5), balance: emptyBalance() });
+    expect(() => parseBackup(JSON.stringify({ ...file, balance: { version: 2 } }))).toThrow();
+  });
+  const withMoves = () => {
+    let b = saveBalanceRecord(base(), { id: 'm1', date: '2026-11-10', kind: 'move', from: 'A', to: 'B', amount: 5000, item: '' }, T);
+    b = saveBalanceRecord(b, { id: 'm2', date: '2027-04-01', kind: 'move', from: 'B', to: 'A', amount: 300, item: '戻す' }, T);
+    return saveBalanceRule(b, { ...rule('Bの定期', 5, 11, 1, '2026-10'), account: 'B' });
+  };
+  it('口座ごとの残高：行を足したものと同じで、合計は「すべて」と同じ。移動は合計を変えない。並ぶ月も口座で決まる', () => {
+    const b = withMoves(), noMove = { ...b, records: b.records.filter(r => r.kind !== 'move') };
+    for (const scope of ['A', 'B']) {
+      let total = accountsTotal(b, scope);
+      for (let m = '2026-08'; m <= '2028-03'; m = shiftMonth(m, 1)) { total += balanceRows(b, m, scope).reduce((s, r) => s + r.amount, 0); expect([scope, m, balanceClosing(b, m, scope)]).toEqual([scope, m, total]); }
+    }
+    for (let m = '2026-08'; m <= '2028-03'; m = shiftMonth(m, 1)) expect([balanceClosing(b, m, 'A') + balanceClosing(b, m, 'B'), balanceClosing(noMove, m)]).toEqual([balanceClosing(b, m), balanceClosing(b, m)]);
+    expect([null, 'A', 'B'].map(s => balanceRows(b, '2026-11', s).filter(r => r.record).map(r => r.amount))).toEqual([[0], [-5000], [5000]]);
+    expect(balanceClosing(b, '2026-11', 'B')).toBe(-500 + 5000 - 22);
+    expect([balanceMonths(b, T).length, balanceMonths(noMove, T, 'A').length, balanceMonths(noMove, T, 'B').length]).toEqual([5, 1, 3]);
+    expect([balancePastMonths(b, T, 'A'), balancePastMonths(b, T, 'B')]).toEqual([['2026-11', '2026-10', '2026-09'], ['2026-11', '2026-10']]);
+  });
+  it('過去のデータを削除しても、どの口座の残高も変わらない（続けて削除しても）。件数は全口座の行の数', () => {
+    const b = withMoves(), c = clearBalancePast(b, T), later = clearBalancePast(c, '2027-05-01');
+    expect(balancePastInfo(b, T)!.count).toBe(4 + 1 + 2);
+    expect(c.records.map(r => r.id)).toEqual(['y', 'm2']);
+    expect(c.carry!.amounts).toEqual({ A: -3060 - 5000, B: 5000 - 22 });
+    for (const scope of [null, 'A', 'B']) for (let m = '2026-12'; m <= '2028-03'; m = shiftMonth(m, 1)) {
+      expect([scope, m, balanceClosing(c, m, scope)]).toEqual([scope, m, balanceClosing(b, m, scope)]);
+      if (m >= '2027-05') expect(balanceClosing(later, m, scope)).toBe(balanceClosing(b, m, scope));
+    }
+    // 使われている口座は削除できない。繰越だけが残る口座は、繰越と一緒に消える
+    expect(() => removeBalanceAccount(c, 'A')).toThrow('この口座を使っている入出金・定期引き落としがあるため削除できません');
+    expect(() => removeBalanceAccount({ ...c, records: c.records.filter(r => r.kind === 'move'), rules: [] }, 'B')).toThrow();
+    const free = removeBalanceAccount({ ...c, records: [], rules: [] }, 'B');
+    expect([free.accounts.map(a => a.id), free.carry!.amounts]).toEqual([['A'], { A: -8060 }]);
+    expect(() => saveBalanceRecord(b, { id: 'z', date: T, kind: 'move', from: 'A', to: 'A', amount: 1, item: '' }, T)).toThrow('別の口座');
+    expect(() => saveBalanceRecord(b, { id: 'z', date: T, kind: 'out', account: 'なし', amount: 1, item: '' }, T)).toThrow();
+    expect(() => saveBalanceRule(b, { ...rule('z', 1, 1, 1, '2026-12'), account: 'なし' })).toThrow();
+  });
+  it('統合：同じ月・同じ名前（前後の空白は除く）・同じ種類の手動の入出金が2件以上のときだけ、最後の日付の位置で1行にする', () => {
+    const r = (id: string, day: string, item: string, amount = 100, kind: 'out' | 'in' = 'out', account = 'A') => ({ id, date: `2026-12-${day}`, kind, account, amount, item });
+    const b: Balance = { ...emptyBalance(), accounts: [{ id: 'A', name: 'A', start: 0 }, { id: 'B', name: 'B', start: 0 }], records: [
+      r('1', '01', 'コンビニ', 500), r('2', '20', ' コンビニ ', 300, 'out', 'B'), r('3', '10', 'コンビニ', 50, 'in'), r('4', '20', '本'), r('5', '03', ''), r('6', '04', ''), r('7', '20', 'コンビニ', 20),
+      { ...r('8', '01', 'コンビニ'), date: '2027-01-01' }, { id: '9', date: '2026-12-05', kind: 'move', from: 'A', to: 'B', amount: 1, item: 'コンビニ' }, { id: '10', date: '2026-12-06', kind: 'move', from: 'A', to: 'B', amount: 1, item: 'コンビニ' },
+    ], rules: [{ ...rule('q', 20, 9, 1, '2026-12'), item: 'コンビニ' }] };
+    const view = (scope: string | null, month = '2026-12') => groupBalanceRows(balanceRows(b, month, scope)).map(x => 'rows' in x ? [x.date.slice(8), `${x.item}×${x.rows.length}`, x.amount, x.rows.map(y => y.record!.id).join()] : [x.date.slice(8), x.key, x.amount]);
+    expect(view(null)).toEqual([['03', 'm:5', -100], ['04', 'm:6', -100], ['05', 'm:9', 0], ['06', 'm:10', 0], ['10', 'm:3', 50], ['20', 'm:4', -100], ['20', 'コンビニ×3', -820, '1,2,7'], ['20', 'r:q', -9]]);
+    expect(view('A').filter(x => x.length === 4)).toEqual([['20', 'コンビニ×2', -520, '1,7']]);
+    expect(view('B')).toEqual([['05', 'm:9', 1], ['06', 'm:10', 1], ['20', 'm:2', -300]]);
+    expect(view(null, '2027-01')).toEqual([['01', 'm:8', -100], ['20', 'r:q', -9]]);
   });
 });
 
@@ -863,7 +914,7 @@ describe('バックアップのお知らせ', () => {
       [memo, b], [deleteTab(memo, 'm', 1), b], [{ ...d, daily: { items: [{ id: 'a', name: '薬', added: '2026-12-20', deleted: null }], checks: {} } }, b],
       [{ ...d, recurring: { rules: [{ id: 'a', name: '掃除', history: [] }], checks: {} } }, b], [{ ...d, days: { '2026-12-20': { title: '出張', entries: [] } } }, b],
       [{ ...d, presets: [{ id: 'p', name: '平日', entries: [] }] }, b], [{ ...d, cash: { start: 0, records: [] } }, b], [{ ...d, titles: d.titles.slice(1) }, b],
-      [d, saveBalanceAccount(b, { id: 'a', name: 'A', start: 0 })], [d, { ...b, carry: { amount: 1, month: '2026-12' } }],
+      [d, saveBalanceAccount(b, { id: 'a', name: 'A', start: 0 })], [d, { ...b, carry: { amounts: {}, month: '2026-12' } }],
     ];
     expect(some.map(([x, y]) => isUntouched(x, y))).toEqual(some.map(() => false));
   });
