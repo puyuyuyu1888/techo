@@ -14,7 +14,7 @@ import {
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup, emptyBalance,
   accountsTotal, balanceClosing, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, balanceRuleDate, clearBalancePast, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule,
-  groupBalanceRows, removeBalanceAccount, validateBalance, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, backupDue, isUntouched, shiftMonth, type Balance, type BalanceRule,
+  hasBoldLine, isBoldAt, memoLines, memoOffset, toggleBold, groupBalanceRows, removeBalanceAccount, validateBalance, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, backupDue, isUntouched, shiftMonth, type Balance, type BalanceRule,
   cashOf, emptyCash, emptyIc, cashMonth, cashOpening, cashPastInfo, cashPastMonths, clearCashPast, formatYen, parseYen, removeCashRecord, saveCashRecord, setCashStart, cashBalance, toggleCashCheck, type CashRecord,
   chosenStartTab, inTodaySchedule, minutesToNext, openStartTab, setStartTab, startTabChoices, TODAY_LEAD_MIN,
 } from './model';
@@ -789,6 +789,30 @@ it('次の時刻までの残り：今より後の一番近い時刻まで（分�
   expect(minutesToNext(D, [E('09:00')], at('09:00:00'))).toBeNull();
   expect(minutesToNext(D, [], at('09:00:00'))).toBeNull();
   expect(minutesToNext('2026-12-21', list, at('07:00:00'))).toBeNull();
+});
+
+describe('メモの太字の行', () => {
+  it('先頭が半角の「# 」の行だけを太字にし、表示の位置を元の位置に直す', () => {
+    const text = '# 買い物\n#買い物\n＃ 買い物\n#　買い物\n # 買い物\n# \n\n# # 終';
+    expect(memoLines(text).map(l => [l.bold, l.text])).toEqual([[true, '買い物'], [false, '#買い物'], [false, '＃ 買い物'], [false, '#　買い物'], [false, ' # 買い物'], [true, ''], [false, ''], [true, '# 終']]);
+    expect([hasBoldLine(text), hasBoldLine('#買い物\n # a'), hasBoldLine('')]).toEqual([true, false, false]);
+    const t = '# ab\ncd\n# \n# e';               // 表示は「ab\ncd\n\ne」
+    expect(Array.from({ length: 9 }, (_, i) => memoOffset(t, i))).toEqual([2, 3, 4, 5, 6, 7, 10, 13, 14]);
+    expect(memoOffset(t, 99)).toBe(t.length);
+  });
+  it('付け外し：かかる行がすべて太字なら外し、そうでなければ付いていない行に付ける。位置は同じ文字に残す', () => {
+    /** 「|」で選択の始まりと終わり（1つならカーソル）を書く。 */
+    const run = (s: string) => {
+      const [x, y, z] = s.split('|'), r = toggleBold(x + y + (z ?? ''), x.length, z === undefined ? x.length : x.length + y.length);
+      return r.start === r.end ? `${r.text.slice(0, r.start)}|${r.text.slice(r.start)}` : `${r.text.slice(0, r.start)}|${r.text.slice(r.start, r.end)}|${r.text.slice(r.end)}`;
+    };
+    for (const [from, to] of [
+      ['|', '# |'], ['# |', '|'], ['|ab', '# |ab'], ['a|b\nc', '# a|b\nc'], ['# a|b\nc', 'a|b\nc'], ['|# ab', '|ab'], ['#| ab', '|ab'], ['x\n|\ny', 'x\n# |\ny'], ['x\ny|', 'x\n# y|'],
+      ['a|b\ncd\ne|f\ng', '# a|b\n# cd\n# e|f\ng'], ['# a|b\ncd\n# e|f', '# a|b\n# cd\n# e|f'], ['# a|b\n# cd\n# e|f\n# g', 'a|b\ncd\ne|f\n# g'],
+      ['|ab\n|cd', '# |ab\n|cd'], ['\n|ab', '\n# |ab'], ['|\nab', '# |\nab'], ['|\n|ab', '# |\n|ab'], [' # a|', '#  # a|'], ['#a|', '# #a|'],
+    ]) expect([from, run(from)]).toEqual([from, to]);
+    expect([isBoldAt('# a\nb', 1, 1), isBoldAt('# a\nb', 1, 4), isBoldAt('# a\nb', 1, 5), isBoldAt('# a\nb', 4, 4)]).toEqual([true, true, false, false]);
+  });
 });
 
 describe('残高確認', () => {

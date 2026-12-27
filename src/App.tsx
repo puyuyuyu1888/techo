@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import { flushSync } from 'react-dom';
 import {
   addItem, canIndent, clearDone, commitItem, createId, createUserTab, deleteItem, deleteTab, doneCount, findItem, indentItem, insertAfter,
-  isUserTab, dayHasSchedule, moveChild, moveParent, moveTab, neighborTab, outdentItem, pendingCount, purgeTrash, renameTab, restoreTab, setActive, setItemText,
+  isUserTab, hasBoldLine, isBoldAt, memoLines, memoOffset, toggleBold, dayHasSchedule, moveChild, moveParent, moveTab, neighborTab, outdentItem, pendingCount, purgeTrash, renameTab, restoreTab, setActive, setItemText,
   tabTitle, toggleItem, updateUserTab, TRASH_TTL, TYPE_LABEL, appendPasted, parsePastedList, type PastedItem, REMOVED_TTL, removedItems, restoreItem,
   ALL_MONTHS, DOW, MONTH_PRESETS, WEEK_LABEL, allOccurrences, changeRule, cleanText, commitDailyItem, curRule, dailyDoneCount, dailyFirstDay,
   dailyItemsOn, dailyPendingCount, dateLabel, daysBefore, deleteDailyItem, deleteRule, isDailyChecked, moveDailyItem, moveRule, newDailyItem,
@@ -357,16 +357,71 @@ function TabBar({ tabs, activeId, onSelect, onMenu, badge }: { tabs: Tab[]; acti
 }
 
 /* ---------- メモタブ ---------- */
+/**
+ * 入力欄は、いつも置いたままにする（日本語入力のしくみは変えない）。先頭が「# 」の行があるメモは、入力中でないとき、
+ * 入力欄を透明にして、同じ位置に「# 」を隠して太字にした表示を重ねる。
+ */
 function MemoView({ tab, preview, onText }: { tab: MemoTab; preview: boolean; onText: (text: string) => void }) {
-  const ref = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => { if (ref.current) autoGrow(ref.current); }, []);
-  return <div className="card memo-card" onClick={e => {
-    // 空いている部分をタップしても入力できる（入力中なら、入力を終えるだけ）
-    if (preview || e.target !== e.currentTarget || typingAtDown) return;
-    ref.current!.focus(); caretToEnd(ref.current!);
+  const ref = useRef<HTMLTextAreaElement>(null), view = useRef<HTMLDivElement>(null), selecting = useRef(false), pressedAt = useRef(0);
+  const [editing, setEditing] = useState(false), [boldOn, setBoldOn] = useState(false), [top, setTop] = useState(0);
+  const text = tab.text.replace(/\r\n?/g, '\n'), shown = !editing && hasBoldLine(text);
+  useLayoutEffect(() => {
+    const ta = ref.current!;
+    if (document.activeElement !== ta && ta.value !== text) ta.value = text; // インポートなどで中身が入れ替わったとき
+    autoGrow(ta);
+  }, [text]);
+  const checkBold = () => { const ta = ref.current!; setBoldOn(isBoldAt(ta.value, ta.selectionStart, ta.selectionEnd)); };
+  useEffect(() => {
+    if (!editing) return;
+    const viewport = window.visualViewport, ta = ref.current!;
+    const keyboard = () => !!viewport && window.innerHeight - viewport.height * viewport.scale > 120;
+    let opened = keyboard(), timer = 0;
+    // キーボードを閉じたら（Android の戻る操作など。入力欄のカーソルは残る）入力を終える。切り替えの途中の一瞬は待つ
+    const resize = () => {
+      clearTimeout(timer);
+      if (keyboard()) opened = true;
+      else if (opened) timer = window.setTimeout(() => { if (!keyboard()) ta.blur(); }, 200);
+    };
+    const hidden = () => { if (document.visibilityState === 'hidden') ta.blur(); };
+    document.addEventListener('selectionchange', checkBold);
+    document.addEventListener('visibilitychange', hidden);
+    viewport?.addEventListener('resize', resize);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('selectionchange', checkBold);
+      document.removeEventListener('visibilitychange', hidden);
+      viewport?.removeEventListener('resize', resize);
+    };
+  }, [editing]);
+  /** 太字を付け外しする（普通の入力と同じく保存する。入力欄のカーソルは外さない）。 */
+  const toggle = () => {
+    const ta = ref.current!, next = toggleBold(ta.value, ta.selectionStart, ta.selectionEnd), direction = ta.selectionDirection;
+    ta.value = next.text;
+    ta.setSelectionRange(next.start, next.end, direction);
+    autoGrow(ta); onText(next.text); checkBold();
+  };
+  return <div className="card memo-card" onPointerDownCapture={e => { selecting.current = !window.getSelection()?.isCollapsed; pressedAt.current = e.timeStamp; }} onClick={e => {
+    // 表示や、空いている部分をタップしても入力できる（入力中なら、入力を終えるだけ。長押しは文字の選択に使い、文字を選んでいたときは選択をやめるだけ）
+    const ta = ref.current!, inView = !!view.current?.contains(e.target as Node);
+    if (preview || typingAtDown || !(inView || e.target === e.currentTarget)) return;
+    if (inView && (e.timeStamp - pressedAt.current >= LONG_PRESS_MS || selecting.current || !window.getSelection()?.isCollapsed)) return;
+    const hit = inView ? document.caretRangeFromPoint(e.clientX, e.clientY) : null;
+    if (hit && view.current!.contains(hit.startContainer)) {
+      const before = document.createRange();
+      before.setStart(view.current!, 0); before.setEnd(hit.startContainer, hit.startOffset);
+      const pos = memoOffset(ta.value, before.toString().length);
+      ta.setSelectionRange(pos, pos);
+    } else caretToEnd(ta);
+    ta.focus({ preventScroll: inView });
   }}>
-    <textarea ref={ref} className="memo-text" placeholder="メモ" aria-label="メモ" defaultValue={tab.text} readOnly={preview} tabIndex={preview ? -1 : undefined}
-      onInput={e => { autoGrow(e.currentTarget); onText(e.currentTarget.value); }} />
+    <div className="memo-body">
+      <textarea ref={ref} className={`memo-text${shown ? ' covered' : ''}`} placeholder="メモ" aria-label="メモ" defaultValue={text} readOnly={preview} tabIndex={preview ? -1 : undefined}
+        onFocus={() => { if (preview) return; setTop(tabbarBottom()); setEditing(true); checkBold(); }}
+        onBlur={e => { if (document.activeElement !== e.currentTarget) setEditing(false); }}
+        onInput={e => { autoGrow(e.currentTarget); onText(e.currentTarget.value); checkBold(); }} />
+      {shown && <div ref={view} className="memo-view" aria-hidden="true">{memoLines(text).map((line, i) => <Fragment key={i}>{i > 0 && '\n'}{line.bold ? <b>{line.text}</b> : line.text}</Fragment>)}</div>}
+    </div>
+    {editing && <div className="memo-tools"><button type="button" className={`memo-bold${boldOn ? ' on' : ''}`} style={{ top: top + 6 }} data-keep aria-label="太字" aria-pressed={boldOn} onClick={toggle}>B</button></div>}
   </div>;
 }
 
@@ -1794,6 +1849,9 @@ const CHANGELOG: readonly ChangelogDay[] = [
     '残高確認を、口座ごとに入出金を記録して口座ごとの残高も見られるようにし、口座の間の移動も記録できるようにしました',
     '残高確認で、同じ月の同じ名前の入出金を1行にまとめ、押すと内訳が見られるようにしました',
     'この更新で、残高確認のこれまでのデータを消して、空から始めるようにしました',
+  ] },
+  { date: '2026.12.28', items: [
+    'メモで、行の先頭に「# 」（半角）を付けると、その行を太字で表示するようにしました。入力中に出る「B」ボタンでも付け外しできます',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {

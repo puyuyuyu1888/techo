@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { activeTab, forecast, type ForecastDay, fulfillForecast, longPress, menuItem, open, savedActive, savedData, setElapsed, swipe, tabNames, test, WEATHER_API } from './helpers';
 import { WEATHER_URL } from '../src/weather';
 
@@ -145,6 +145,214 @@ test.describe('メモタブ', () => {
     await page.getByRole('textbox', { name: 'タイトル' }).fill('');
     await page.keyboard.press('Enter');
     await expect(page.getByRole('heading', { level: 1, name: '新しいメモ' })).toBeVisible();
+  });
+
+  const area = (page: Page) => page.locator('.page .memo-text'), view = (page: Page) => page.locator('.page .memo-view'), bold = (page: Page) => page.getByRole('button', { name: '太字' });
+  const text = async (page: Page) => (await savedData(page)).tabs.at(-1).text;
+  const selection = (page: Page) => area(page).evaluate((ta: HTMLTextAreaElement) => [ta.selectionStart, ta.selectionEnd]);
+  /** 本文を入れたメモを作る（入力中のまま）。 */
+  async function memo(page: Page, body: string) {
+    await open(page);
+    await menuItem(page, '新規メモを作成');
+    await page.keyboard.press('Enter');
+    await area(page).fill(body);
+    await expect.poll(() => text(page)).toBe(body);
+  }
+  /** 表示中の n 文字目（「# 」は数えない）の画面上の位置。 */
+  const pointAt = (page: Page, n: number) => view(page).evaluate((el, n) => {
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walk.nextNode() as Text | null; node; node = walk.nextNode() as Text | null) {
+      if (n < node.length) { const r = document.createRange(); r.setStart(node, n); r.setEnd(node, n + 1); const b = r.getBoundingClientRect(); return { x: b.left + 2, y: b.top + b.height / 2 }; }
+      n -= node.length;
+    }
+    throw new Error('範囲の外');
+  }, n);
+  const outside = (page: Page) => page.locator('.page .titlebar').tap({ position: { x: 8, y: 30 } });
+
+  test('先頭が「# 」の行は、表示中だけ「# 」を隠して太字になる。似た書き方はそのまま。タップした位置から入力に戻る', async ({ page }) => {
+    const BODY = '# 買い物リスト\n牛乳とパン\n#買い物\n＃ 買い物\n#　買い物\n # 買い物\n# \n\n# 終わり';
+    await memo(page, BODY);
+    await expect(area(page)).toBeFocused();
+    await expect(view(page)).toHaveCount(0);                       // 入力中はそのまま
+    await expect(area(page)).toHaveValue(BODY);
+    await expect(area(page)).toHaveCSS('font-weight', '400');
+    await outside(page);
+    await expect(area(page)).not.toBeFocused();
+    await expect(area(page)).toHaveCSS('opacity', '0');
+    expect(await view(page).evaluate(e => e.textContent)).toBe('買い物リスト\n牛乳とパン\n#買い物\n＃ 買い物\n#　買い物\n # 買い物\n\n\n終わり');
+    expect(await view(page).locator('b').allTextContents()).toEqual(['買い物リスト', '', '終わり']);
+    const style = (l: Locator) => l.evaluate(e => { const s = getComputedStyle(e); return [s.fontSize, s.lineHeight, s.color, s.fontFamily, s.letterSpacing]; });
+    expect(await style(view(page).locator('b').first())).toEqual(await style(area(page)));
+    await expect(view(page).locator('b').first()).toHaveCSS('font-weight', '700');
+    // タップした文字の位置にカーソルが入る（隠れていた「# 」の分も数える）
+    for (const [shown, raw] of [[2, 4], [8, 10], [40, 46]]) {
+      const p = await pointAt(page, shown);
+      await page.touchscreen.tap(p.x, p.y);
+      await expect(area(page)).toBeFocused();
+      await expect(view(page)).toHaveCount(0);
+      expect([shown, ...await selection(page)]).toEqual([shown, raw, raw]);
+      await outside(page);
+      await expect(view(page)).toBeVisible();
+    }
+    // 下の空いている部分は、本文の終わり
+    const card = (await page.locator('.page .memo-card').boundingBox())!;
+    await page.touchscreen.tap(card.x + 60, Math.min(card.y + card.height, 780) - 10);
+    await expect(area(page)).toBeFocused();
+    expect(await selection(page)).toEqual([BODY.length, BODY.length]);
+    // 入力中に空いている部分をタップすると、入力を終える
+    await page.touchscreen.tap(card.x + 60, Math.min(card.y + card.height, 780) - 10);
+    await expect(view(page)).toBeVisible();
+    // タブを移って戻る・開き直す
+    await page.getByRole('tab', { name: '交通IC' }).click();
+    await page.getByRole('tab', { name: '新しいメモ' }).click();
+    await expect(view(page)).toBeVisible();
+    await expect.poll(() => savedActive(page)).not.toBe('ic');
+    await page.reload();
+    await expect(view(page)).toBeVisible();
+    await expect(bold(page)).toHaveCount(0);
+    expect(await text(page)).toBe(BODY);
+    // 「# 」の行がなくなると、今までどおりの入力欄。空のときも同じ
+    await area(page).fill('# なし'); await area(page).fill('ふつう'); await outside(page);
+    await expect(view(page)).toHaveCount(0);
+    await expect(area(page)).toHaveCSS('opacity', '1');
+    await area(page).fill(''); await outside(page);
+    await expect(view(page)).toHaveCount(0);
+    await area(page).tap();
+    await expect(area(page)).toBeFocused();
+  });
+
+  test('表示中の文字は選択でき、長押しや、選んでいる間のタップでは入力に変わらない。スワイプはタブの移動', async ({ page }) => {
+    await memo(page, '# groceries today\nmilk bread');
+    await outside(page);
+    await longPress(page, '.page .memo-view b');
+    // 長押しで文字が選ばれる動きはスマホだけのもの（テスト用のブラウザーでは起きない）。選べる設定になっていることを確かめる
+    await expect(view(page)).toHaveCSS('user-select', 'text');
+    await expect(area(page)).not.toBeFocused();
+    await expect(view(page)).toBeVisible();
+    await page.evaluate(() => getSelection()!.selectAllChildren(document.querySelector('.memo-view')!));
+    expect(await page.evaluate(() => String(getSelection()))).toBe('groceries today\nmilk bread');
+    const p = await pointAt(page, 3);
+    await page.touchscreen.tap(p.x, p.y);
+    await expect(area(page)).not.toBeFocused();
+    await page.evaluate(() => getSelection()!.removeAllRanges());
+    await swipe(page, 250, 0, { x: 100, y: p.y });
+    await expect(activeTab(page)).toHaveText('交通IC');
+  });
+
+  test('「B」ボタン：入力中だけ出る。カーソルの行・選んだ行をまとめて付け外しし、カーソルは同じ文字に残り、保存される', async ({ page }) => {
+    await memo(page, 'あいう\n# かきく\nさしす\n');
+    const select = (a: number, b = a) => area(page).evaluate((ta: HTMLTextAreaElement, [a, b]) => ta.setSelectionRange(a, b), [a, b]);
+    const press = async (value: string, range: number[], on: boolean) => {
+      await bold(page).tap();
+      await expect(area(page)).toHaveValue(value);
+      expect(await selection(page)).toEqual(range);
+      await expect(area(page)).toBeFocused();
+      await expect(bold(page)).toHaveAttribute('aria-pressed', String(on));
+    };
+    await select(1);
+    await expect(bold(page)).toHaveAttribute('aria-pressed', 'false');
+    const css = (name: string) => page.evaluate(n => { const e = document.createElement('i'); e.style.color = `var(${n})`; document.body.append(e); const c = getComputedStyle(e).color; e.remove(); return c; }, name);
+    await expect(bold(page)).toHaveCSS('color', await css('--s-text-soft'));
+    await press('# あいう\n# かきく\nさしす\n', [3, 3], true);
+    await expect(bold(page)).toHaveCSS('color', await css('--accent-text'));
+    await press('あいう\n# かきく\nさしす\n', [1, 1], false);
+    await select(6);                                                // カーソルを動かすだけで、選択中の見た目が変わる
+    await expect(bold(page)).toHaveAttribute('aria-pressed', 'true');
+    await select(1, 12);                                            // 一部だけ付いている → 全部に付く
+    await expect(bold(page)).toHaveAttribute('aria-pressed', 'false');
+    await press('# あいう\n# かきく\n# さしす\n', [3, 16], true);
+    await press('あいう\nかきく\nさしす\n', [1, 10], false);
+    await select(12);                                               // 最後の空の行
+    await press('あいう\nかきく\nさしす\n# ', [14, 14], true);
+    await page.keyboard.type('end');
+    await expect.poll(() => text(page)).toBe('あいう\nかきく\nさしす\n# end');
+    await outside(page);
+    await expect(bold(page)).toHaveCount(0);
+    await page.reload();
+    await expect(view(page).locator('b')).toHaveText(['end']);
+    // ほかの画面には出ない
+    await menuItem(page, '新規リストを作成');
+    await page.keyboard.press('Enter');
+    await page.getByRole('button', { name: '項目を追加' }).tap();
+    await page.keyboard.type('# 卵');
+    await expect(bold(page)).toHaveCount(0);
+    await page.keyboard.press('Enter'); await page.keyboard.press('Enter');
+    await expect(page.locator('.todo-card .row .text').first()).toHaveText('# 卵');
+  });
+
+  test('キーボードを閉じたとき・アプリを離れたときは、表示に戻る', async ({ page }) => {
+    await page.addInitScript(() => {
+      const viewport = Object.assign(new EventTarget(), { height: innerHeight, scale: 1, offsetTop: 0, offsetLeft: 0, width: innerWidth });
+      Object.defineProperty(window, 'visualViewport', { value: viewport });
+    });
+    const keyboard = (height: number) => page.evaluate(h => { const v = window.visualViewport as unknown as { height: number } & EventTarget; v.height = innerHeight - h; v.dispatchEvent(new Event('resize')); }, height);
+    await memo(page, '# 見出し\n本文');
+    await keyboard(300); await keyboard(350);
+    await page.waitForTimeout(300);
+    await expect(area(page)).toBeFocused();
+    await keyboard(0);
+    await expect(view(page)).toBeVisible();
+    await expect(area(page)).not.toBeFocused();
+    await view(page).tap();
+    await expect(area(page)).toBeFocused();
+    await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+    await expect(view(page)).toBeVisible();
+  });
+
+  for (const width of [320, 390, 412]) test(`幅${width}px：表示中と入力中で折り返し・行の位置が同じ。「B」は本文に重ならず、下へスクロールしても見える`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    await page.setViewportSize({ width, height: 740 });
+    const LONG = '長い行の折り返しを確かめるための文章です。English words and long-long-words を混ぜて、'.repeat(3), URL = 'https://example.com/' + 'abcdefghij'.repeat(9);
+    const lines = ['# 見出し', LONG, '', '# ', '  字下げ  と   空白', URL, '# 二つめ', '終わり', ''];
+    await memo(page, lines.join('\n'));
+    // 入力欄と同じ文字の置き方を測るため、入力欄の見た目をそのまま写した箱で、各行の始まりの高さを比べる
+    const tops = (root: string) => page.evaluate(root => {
+      const el = document.querySelector<HTMLElement>(root)!, base = el.getBoundingClientRect(), walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), out: number[][] = [];
+      for (let n = walk.nextNode() as Text | null; n; n = walk.nextNode() as Text | null) for (let i = 0; i < n.length; i++) {
+        if (n.data[i] === '\n') continue;
+        const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + 1);
+        const b = r.getBoundingClientRect(); if (!n.parentElement!.closest('b')) out.push([b.left - base.left, b.top - base.top]);
+      }
+      return out;
+    }, root);
+    const before = await area(page).evaluate((ta: HTMLTextAreaElement) => { const b = ta.getBoundingClientRect(); return [b.left, b.top + scrollY, b.width, ta.scrollHeight]; });
+    const bb = (await bold(page).boundingBox())!;
+    expect([bb.width, bb.height]).toEqual([44, 44]);
+    expect(bb.x).toBeGreaterThanOrEqual(before[0] + before[2]);
+    expect(bb.x + bb.width).toBeLessThanOrEqual(width);
+    await outside(page);
+    await expect(view(page)).toBeVisible();
+    const after = await view(page).evaluate(e => { const b = e.getBoundingClientRect(); return [b.left, b.top + scrollY, b.width]; });
+    expect(after).toEqual(before.slice(0, 3));
+    expect(await area(page).evaluate(ta => ta.scrollHeight)).toBe(before[3]);
+    await page.evaluate(lines => {
+      const ta = document.querySelector('.page .memo-text')!, s = getComputedStyle(ta), box = document.createElement('div');
+      box.id = 'mirror'; box.style.position = 'absolute'; box.style.left = '0'; box.style.top = '0';
+      for (const p of ['width', 'font', 'letterSpacing', 'wordSpacing', 'whiteSpace', 'overflowWrap', 'wordBreak', 'lineBreak', 'textIndent', 'tabSize', 'textRendering'] as const) box.style[p] = s[p];
+      box.append(...lines.map((l): Node => { const t = document.createTextNode(`${l}\n`); if (!l.startsWith('# ')) return t; const b = document.createElement('b'); b.style.fontWeight = '400'; b.append(t); return b; }));
+      document.body.append(box);
+    }, lines);
+    const shown = await tops('.page .memo-view');
+    expect(shown.length).toBeGreaterThan(200);
+    const typed = await tops('#mirror');
+    expect(shown.length).toBe(typed.length);
+    expect(Math.max(...shown.flatMap((p, i) => [Math.abs(p[0] - typed[i][0]), Math.abs(p[1] - typed[i][1])]))).toBeLessThan(1); // ずれは1px未満
+    // 写した箱が、本物の入力欄と同じ高さになっている（最後の改行の後の空の行の分だけ、入力欄が高い）
+    const lineHeight = 16 * 1.65;
+    const mirror = await page.evaluate(() => { const h = document.querySelector('#mirror')!.getBoundingClientRect().height; document.querySelector('#mirror')!.remove(); return h; });
+    expect(Math.abs(mirror - before[3])).toBeLessThan(lineHeight / 2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    // 長いメモを下へスクロールしても、「B」はタブ列のすぐ下に留まる
+    await area(page).fill(Array.from({ length: 80 }, (_, i) => `${i}行目`).join('\n'));
+    await page.evaluate(() => window.scrollTo(0, 900));
+    const bar = (await page.locator('.tabbar-wrap').boundingBox())!, far = (await bold(page).boundingBox())!;
+    expect(far.y).toBeGreaterThanOrEqual(bar.y + bar.height);
+    expect(far.y).toBeLessThan(bar.y + bar.height + 12);
+    await bold(page).tap();
+    await expect(area(page)).toBeFocused();
+    expect(await area(page).inputValue()).toContain('# 79行目');
+    expect(errors).toEqual([]);
   });
 });
 
@@ -755,7 +963,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     await sheet(page).getByRole('button', { name: '更新履歴' }).click();
     const history = page.getByRole('dialog', { name: '更新履歴' });
     // 統合前の2つのアプリの履歴（古い順）と、最後に統合の記録。開いたときは一番下（最新）が見える
-    await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15', '2026.12.16', '2026.12.18', '2026.12.19', '2026.12.20', '2026.12.25', '2026.12.26', '2026.12.27']);
+    await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15', '2026.12.16', '2026.12.18', '2026.12.19', '2026.12.20', '2026.12.25', '2026.12.26', '2026.12.27', '2026.12.28']);
     const days = await history.locator('.changelog-day h2').allInnerTexts();
     expect(days).toEqual([...days].sort());
     const entriesOn = (date: string) => history.locator('.changelog-day').filter({ has: page.getByRole('heading', { name: date, exact: true }) }).locator('li');
@@ -768,7 +976,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '日曜日に、その週のバックアップがまだのときはお知らせを出し、すぐに書き出せるようにしました',
       '新しく始めたときに、バックアップのファイルから元に戻せるようにしました',
     ]);
-    await expect(history.locator('.changelog-day li')).toHaveCount(108);
+    await expect(history.locator('.changelog-day li')).toHaveCount(109);
     await expect(entriesOn('2026.12.26')).toHaveText([
       '「亀崎駅出発」を入れると10分前に「出発」を、「出発」を入れると90分前に「起床」を、自動で追加するようにしました',
       '「起床」と「出発」の間の経過時間に、「準備」が自動で入るようにしました',
@@ -787,6 +995,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '残高確認で、同じ月の同じ名前の入出金を1行にまとめ、押すと内訳が見られるようにしました',
       'この更新で、残高確認のこれまでのデータを消して、空から始めるようにしました',
     ]);
+    await expect(entriesOn('2026.12.28')).toHaveText(['メモで、行の先頭に「# 」（半角）を付けると、その行を太字で表示するようにしました。入力中に出る「B」ボタンでも付け外しできます']);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);

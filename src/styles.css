@@ -201,9 +201,20 @@ svg { display: block; }
   flex: 1 0 auto;
   min-height: calc(100dvh - 120px);
   margin-bottom: 16px;
-  padding: 16px 18px;
+  padding: 16px 48px 16px 18px; /* 右側は「B」ボタンの場所。入力中と表示中で折り返しが変わらないよう、いつも空ける */
+  position: relative;
+  overflow: visible; /* 「B」ボタンを留める（position: sticky）ため */
   cursor: text;
 }
+.memo-body { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
+.memo-body > * { grid-area: 1 / 1; }
+.memo-text.covered { opacity: 0; pointer-events: none; }
+/* 入力欄と同じ位置・同じ折り返しで見せる */
+.memo-view { min-height: 100%; font-size: 16px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: break-word; user-select: text; -webkit-user-select: text; }
+.memo-view b { font-weight: 700; }
+.memo-tools { position: absolute; top: 6px; right: 2px; bottom: 6px; width: 44px; pointer-events: none; }
+.memo-bold { position: sticky; display: block; width: 44px; height: 44px; border-radius: 10px; font-size: 18px; font-weight: 700; color: var(--s-text-soft); pointer-events: auto; }
+.memo-bold.on { color: var(--accent-text); }
 .memo-text {
   display: block;
   width: 100%;

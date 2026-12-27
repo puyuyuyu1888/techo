@@ -357,6 +357,42 @@ export function moveTab(data: Data, from: number, to: number): Data {
   return { ...data, tabs };
 }
 
+/* ---------- メモの太字の行（先頭が半角の「# 」の行。データは文字のまま） ---------- */
+const BOLD_MARK = '# ';
+export const isBoldLine = (line: string): boolean => line.startsWith(BOLD_MARK);
+export const hasBoldLine = (text: string): boolean => text.split('\n').some(isBoldLine);
+/** 表示中の行。太字の行は「# 」を除く。 */
+export const memoLines = (text: string): { text: string; bold: boolean }[] =>
+  text.split('\n').map(line => isBoldLine(line) ? { text: line.slice(BOLD_MARK.length), bold: true } : { text: line, bold: false });
+/** 表示中（「# 」を隠した形）の文字の位置を、元の文字の位置に直す。 */
+export function memoOffset(text: string, shown: number): number {
+  let raw = 0;
+  for (const line of memoLines(text)) {
+    if (line.bold) raw += BOLD_MARK.length;
+    if (shown <= line.text.length) return raw + shown;
+    shown -= line.text.length + 1; raw += line.text.length + 1;
+  }
+  return text.length;
+}
+/** 選んでいる範囲にかかる行の先頭の位置（選択が次の行の先頭で終わるとき、その行は含めない）。 */
+function touchedLines(text: string, start: number, end: number): number[] {
+  const last = end > start && text[end - 1] === '\n' ? end - 1 : end, starts = [text.lastIndexOf('\n', start - 1) + 1];
+  if (start === 0) starts[0] = 0; // lastIndexOf は負の位置を 0 として扱うため
+  for (let i = text.indexOf('\n', start); i >= 0 && i < last; i = text.indexOf('\n', i + 1)) starts.push(i + 1);
+  return starts;
+}
+/** カーソルのある行（選んでいる範囲にかかるすべての行）が太字か。 */
+export const isBoldAt = (text: string, start: number, end: number): boolean => touchedLines(text, start, end).every(i => text.startsWith(BOLD_MARK, i));
+/** 「B」ボタン：かかる行がすべて太字なら「# 」を外し、そうでなければ付いていない行に付ける。カーソル・選択は同じ文字の位置に残す。 */
+export function toggleBold(text: string, start: number, end: number): { text: string; start: number; end: number } {
+  const size = BOLD_MARK.length, remove = isBoldAt(text, start, end);
+  const lines = touchedLines(text, start, end).filter(i => remove || !text.startsWith(BOLD_MARK, i));
+  const shift = (pos: number) => lines.reduce((to, i) => i > pos ? to : remove ? to - Math.min(size, pos - i) : to + size, pos);
+  let next = text;
+  for (const i of [...lines].reverse()) next = next.slice(0, i) + (remove ? next.slice(i + size) : BOLD_MARK + next.slice(i));
+  return { text: next, start: shift(start), end: shift(end) };
+}
+
 /* ---------- リストの項目（メモアプリと同じ） ---------- */
 /** 未完了の項目数（件数バッジ。空の項目は数えない）。 */
 export function pendingCount(tab: ListTab): number {
