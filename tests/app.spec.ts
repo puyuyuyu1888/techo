@@ -976,7 +976,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '日曜日に、その週のバックアップがまだのときはお知らせを出し、すぐに書き出せるようにしました',
       '新しく始めたときに、バックアップのファイルから元に戻せるようにしました',
     ]);
-    await expect(history.locator('.changelog-day li')).toHaveCount(117);
+    await expect(history.locator('.changelog-day li')).toHaveCount(118);
     await expect(entriesOn('2026.12.26')).toHaveText([
       '「亀崎駅出発」を入れると10分前に「出発」を、「出発」を入れると90分前に「起床」を、自動で追加するようにしました',
       '「起床」と「出発」の間の経過時間に、「準備」が自動で入るようにしました',
@@ -1006,6 +1006,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       'リストで、チェックした項目を「実行済み」へ移すのをやめ、リストの下へ移すようにしました',
       'リストで、子を持つ項目の長押しから、チェック済みの子項目をまとめて削除できるようにしました',
       'リストの ⋮ メニューに「チェック済みを削除」を追加し、チェック済みの項目をまとめて削除できるようにしました',
+      '交通ICの ⋮ メニューに「新家計簿用CSVを書き出す」を追加し、PASMO と Suica の利用の記録を、パソコンの「新家計簿」で読み込めるファイルに書き出せるようにしました',
     ]);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
@@ -6439,7 +6440,7 @@ test.describe('交通IC', () => {
       await expect(area.locator('.cash-row')).toHaveCount(count);
       await expect(area.locator('.cash-kind')).toHaveCount(0);
       await expect(area.locator('.cash-row .bal-sub')).toHaveCount(count);
-      await expect.poll(() => area.locator('.cash-row').first().evaluate(e => e.getBoundingClientRect().right <= innerWidth)).toBe(true); // 画面が出てくる動きを待つ
+      await page.waitForFunction(() => document.getAnimations().length === 0); // タブや画面が出てくる動きが終わってから測る
       const got = await area.locator('.cash-row').evaluateAll(rows => {
         const lum = (c: string) => { const v = c.match(/[\d.]+/g)!.slice(0, 3).map(n => { const x = Number(n) / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
         const probe = (name: string) => { const e = document.createElement('i'); e.style.color = `var(${name})`; document.body.append(e); const c = getComputedStyle(e).color; e.remove(); return c; };
@@ -6464,6 +6465,104 @@ test.describe('交通IC', () => {
     await menuItem(page, '前月以前の記録');
     await page.locator('.screen .cash-month-row').click();
     await check('.screen .cash-detail', 5);
+  });
+
+  const CSV = '新家計簿用CSVを書き出す';
+  const CSV_TEXT = '\uFEFF' + ['"取引ID","日付","カード","内容","金額"', '"p1","2026-11-05","PASMO","バス","540"', '"p3","2026-12-27","PASMO","交通費","178"', '"s1","2026-12-27","Suica","交通費","210"'].map(l => `${l}\r\n`).join('');
+  const csvData = (d: any) => {
+    d.ic.pasmo = { start: 1000, records: [R('p1', '2026-11-05', 'out', 540, 'バス'), R('p2', TODAY, 'in', 3000, '駅'), R('p3', TODAY, 'out', 178)] };
+    d.ic.suica = { start: 0, records: [R('s1', TODAY, 'out', 210)] };
+  };
+  const fakeShare = (page: Page, mode: string) => page.addInitScript(mode => {
+    (window as any).shared = [];
+    Object.defineProperty(navigator, 'canShare', { configurable: true, value: mode === 'none' ? undefined : () => true });
+    Object.defineProperty(navigator, 'share', { configurable: true, value: mode === 'none' ? undefined : async (d: ShareData) => {
+      const file = d.files![0], active = navigator.userActivation.isActive;
+      (window as any).shared.push({ name: file.name, type: file.type, bytes: [...new Uint8Array(await file.arrayBuffer())], active });
+      if (mode !== 'ok') throw new DOMException('x', mode);
+    } });
+  }, mode);
+
+  test('新家計簿用CSV：どのカードを選んでいても両方の利用をすべて共有の画面に渡す。データとバックアップの記録は変わらない。現金管理には出ない', async ({ page }) => {
+    await fakeShare(page, 'ok');
+    await put(page, csvData);
+    const before = await savedData(page), notice = await page.evaluate(() => localStorage.getItem('techo-v1:backup-notice'));
+    await tab(page).click();
+    const menu = page.getByRole('dialog', { name: 'メニュー' });
+    for (const name of ['すべて', 'PASMO', 'Suica'] as const) {
+      await card(page, name).tap();
+      await page.getByRole('button', { name: 'メニュー', exact: true }).click();
+      const labels = (await menu.getByRole('button').allInnerTexts()).map(t => t.trim()), at = labels.indexOf('前月以前の記録');
+      expect(labels.slice(at, at + (name === 'すべて' ? 2 : 3))).toEqual(name === 'すべて' ? ['前月以前の記録', CSV] : ['前月以前の記録', '最初の残高を変更', CSV]);
+      await menu.getByRole('button', { name: CSV }).tap();
+      await expect(menu).toHaveCount(0);
+      await expect(page.locator('.toast')).toHaveText('書き出しました（利用 3件）');
+      await page.locator('.toast').click();
+      await expect(page.locator('.toast')).toHaveCount(0);
+    }
+    const shared = await page.evaluate(() => (window as any).shared);
+    expect(shared).toHaveLength(3);
+    for (const f of shared) {
+      expect(f).toMatchObject({ name: 'shinkakeibo-ic-20261227.csv', type: 'text/csv', active: true });
+      expect(Buffer.from(f.bytes).toString('utf8')).toBe(CSV_TEXT);
+    }
+    expect((await savedData(page)).ic).toEqual(before.ic);
+    expect((await savedData(page)).cash).toEqual(before.cash);
+    expect(await page.evaluate(() => localStorage.getItem('techo-v1:backup-notice'))).toBe(notice);
+    await page.getByRole('tab', { name: '現金管理' }).click();
+    await page.getByRole('button', { name: 'メニュー', exact: true }).click();
+    await expect(menu.getByRole('button', { name: '前月以前の記録' })).toBeVisible();
+    await expect(menu.getByRole('button', { name: CSV })).toHaveCount(0);
+  });
+
+  for (const mode of ['none', 'NotAllowedError']) test(`新家計簿用CSV：共有が${mode === 'none' ? '使えない' : '断られた'}ときはダウンロードする`, async ({ page }) => {
+    await fakeShare(page, mode);
+    await put(page, csvData);
+    await tab(page).click();
+    const wait = page.waitForEvent('download');
+    await menuItem(page, CSV);
+    const file = await wait, chunks: Buffer[] = [];
+    expect(file.suggestedFilename()).toBe('shinkakeibo-ic-20261227.csv');
+    for await (const c of await file.createReadStream()) chunks.push(c as Buffer);
+    expect(Buffer.concat(chunks).toString('utf8')).toBe(CSV_TEXT);
+    await expect(page.locator('.toast')).toHaveText('書き出しました（利用 3件）');
+  });
+
+  test('新家計簿用CSV：共有をやめたら何もしない。利用がなければファイルを作らずに知らせる', async ({ page }) => {
+    await fakeShare(page, 'AbortError');
+    let downloads = 0;
+    page.on('download', () => { downloads++; });
+    await put(page, csvData);
+    await tab(page).click();
+    await menuItem(page, CSV);
+    await expect.poll(() => page.evaluate(() => (window as any).shared.length)).toBe(1);
+    await page.waitForTimeout(500);
+    await expect(page.locator('.toast')).toHaveCount(0);
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    await put(page, d => { d.ic = { pasmo: { start: 0, records: [R('c', TODAY, 'in', 1000)] }, suica: { start: null, records: [] } }; });
+    await tab(page).click();
+    await menuItem(page, CSV);
+    await expect(page.locator('.toast')).toHaveText('書き出す利用の記録がありません');
+    expect(await page.evaluate(() => (window as any).shared.length)).toBe(0);
+    expect(downloads).toBe(0);
+  });
+
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：新家計簿用CSVの項目が1行に収まり、メニューが崩れない`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 700 });
+    await put(page, csvData);
+    await tab(page).click();
+    await card(page, 'PASMO').tap();
+    await page.getByRole('button', { name: 'メニュー', exact: true }).click();
+    const item = (name: string) => page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name, exact: true });
+    await expect(item(CSV)).toBeVisible();
+    await page.waitForFunction(() => document.getAnimations().length === 0);
+    const [a, b] = [(await item(CSV).boundingBox())!, (await item('最初の残高を変更').boundingBox())!];
+    expect(Math.abs(a.height - b.height)).toBeLessThan(1);
+    expect(a.x).toBeGreaterThanOrEqual(0);
+    expect(a.x + a.width).toBeLessThanOrEqual(width);
+    expect(await item(CSV).evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    if (process.env.TECHO_SHOT) await page.screenshot({ path: `.cache/shots/csv-${width}.png` });
   });
 
   test('「すべて」：片方だけ最初の残高がないときは0円として合計して知らせ、そのカードには追加できない', async ({ page }) => {

@@ -1310,6 +1310,18 @@ export function removeCashRecord(data: Data, id: string, key: CashKey = 'cash'):
 export function moveCashRecord(data: Data, record: CashRecord, today: string, from: CashKey, to: CashKey): Data {
   return saveCashRecord(from === to ? data : removeCashRecord(data, record.id, from), record, today, to);
 }
+/**
+ * パソコンの「新家計簿」で読み込むCSV：交通ICの2枚の「利用」をすべて（チャージは含めない）。列の名前・順番・書き方は新家計簿と合わせているので変えない。
+ * 日付の古い順で、同じ日は PASMO、Suica の順（カードの中は追加した順）。先頭に BOM を付け、改行は CRLF。
+ */
+export function icCsv(data: Data): { text: string; count: number } {
+  const rows = IC_CARDS.flatMap(c => data.ic[c.id].records.filter(r => r.kind === 'out')
+    .map(r => [r.id, r.date, c.name, r.memo.replace(/[\r\n]+/g, ' ').trim() || IC_DEFAULT_MEMO, String(r.amount)]));
+  rows.sort((a, b) => a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0); // 同じ日付は、並べた順のまま
+  const line = (cells: string[]) => `${cells.map(v => `"${v.replaceAll('"', '""')}"`).join(',')}\r\n`;
+  return { text: `\uFEFF${[['取引ID', '日付', 'カード', '内容', '金額'], ...rows].map(line).join('')}`, count: rows.length };
+}
+export const icCsvFilename = (now = new Date()) => `shinkakeibo-ic-${todayKey(now).replaceAll('-', '')}.csv`;
 /** 「過去のデータを削除」で消える範囲（前月以前の記録がなければ null）。 */
 export function cashPastInfo(cash: Cash, today: string): { from: string; to: string; count: number } | null {
   const months = cashPastMonths(cash, today);

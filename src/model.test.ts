@@ -14,7 +14,7 @@ import {
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup, emptyBalance,
   accountsTotal, balanceClosing, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, balanceRuleDate, clearBalancePast, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule,
-  fillIcMemo, icCardOf, moveCashRecord, hasBoldLine, isBoldAt, memoLines, memoOffset, toggleBold, groupBalanceRows, removeBalanceAccount, validateBalance, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, backupDue, isUntouched, shiftMonth, type Balance, type BalanceRule,
+  fillIcMemo, icCsv, icCsvFilename, icCardOf, moveCashRecord, hasBoldLine, isBoldAt, memoLines, memoOffset, toggleBold, groupBalanceRows, removeBalanceAccount, validateBalance, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, backupDue, isUntouched, shiftMonth, type Balance, type BalanceRule,
   cashOf, emptyCash, emptyIc, cashMonth, cashOpening, cashPastInfo, cashPastMonths, clearCashPast, formatYen, parseYen, removeCashRecord, saveCashRecord, setCashStart, cashBalance, toggleCashCheck, type CashRecord,
   chosenStartTab, inTodaySchedule, minutesToNext, openStartTab, setStartTab, startTabChoices, TODAY_LEAD_MIN,
 } from './model';
@@ -1078,6 +1078,27 @@ it('「今日の予定」で隠す時刻：直前の時刻（ちょうどを含�
 describe('交通IC', () => {
   const R = (id: string, date: string, kind: 'out' | 'in', amount: number): CashRecord => ({ id, date, kind, amount, memo: kind === 'out' ? '交通費' : '' });
   const T = '2026-12-27';
+  it('新家計簿用CSV：見出し・並び順・" と改行・空の内容。チャージは含めない。先頭に BOM、改行は CRLF', () => {
+    const r = (id: string, date: string, kind: 'out' | 'in', amount: number, memo: string): CashRecord => ({ id, date, kind, amount, memo });
+    const d: Data = { ...initialData(), cash: { start: 1, records: [r('cash', T, 'out', 9, '現金')] }, ic: {
+      pasmo: { start: 1, records: [r('p1', '2026-12-02', 'out', 1264, 'A"B",C'), r('p2', '2026-12-01', 'out', 540, 'ファミリーマート'), r('p3', '2026-12-01', 'in', 3000, 'チャージ機'), r('p4', '2026-12-01', 'out', 1, '一\r\n二\n\n三')] },
+      suica: { start: null, records: [r('s1', '2026-12-01', 'out', 210, ''), r('s2', '2026-11-30', 'out', 100, ' 　')] },
+    } };
+    const before = structuredClone(d), { text, count } = icCsv(d);
+    expect(count).toBe(5);
+    expect(text).toBe('\uFEFF' + [
+      '"取引ID","日付","カード","内容","金額"',
+      '"s2","2026-11-30","Suica","交通費","100"',
+      '"p2","2026-12-01","PASMO","ファミリーマート","540"',
+      '"p4","2026-12-01","PASMO","一 二 三","1"',
+      '"s1","2026-12-01","Suica","交通費","210"',
+      '"p1","2026-12-02","PASMO","A""B"",C","1264"',
+    ].map(l => `${l}\r\n`).join(''));
+    expect([...new TextEncoder().encode(text).slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(d).toEqual(before);
+    expect(icCsv(initialData())).toEqual({ text: '\uFEFF"取引ID","日付","カード","内容","金額"\r\n', count: 0 });
+    expect(icCsvFilename(new Date(2026, 0, 3, 0, 5))).toBe('shinkakeibo-ic-20260103.csv');
+  });
   it('内容が空の利用は「交通費」にする（保存・開いたとき・インポート）。チャージと現金管理は空のまま', () => {
     const blank = (id: string, kind: 'out' | 'in', memo = ''): CashRecord => ({ id, date: T, kind, amount: 1, memo });
     let d = setCashStart(setCashStart(setCashStart(initialData(), 1, 'pasmo'), 1, 'suica'), 1);

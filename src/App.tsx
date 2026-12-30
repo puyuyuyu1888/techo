@@ -13,7 +13,7 @@ import {
   activeTitles, applyPreset, buildAiReview, clearEntries, findPreset, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries,
   removePreset, removeTitle, renamePreset, savePreset, setPresetEntries, upsertEntry, type Preset,
   changeChecklist, commitCheck, dropEmptyChecks, fillIcMemo, IC_DEFAULT_MEMO, dropOldChecklists, insertCheck, presetViewChecklist, setCheckText, setPresetChecklist, toggleCheck, type CheckItem,
-  backupFilename, parseBackup, serializeBackup,
+  backupFilename, icCsv, icCsvFilename, parseBackup, serializeBackup,
   cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, toggleCashCheck,
   accountsTotal, BALANCE_YEARS, balanceClosing, balanceDateRange, balanceFromRange, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, balanceAccountUsed, carryTotal, groupBalanceRows, type BalanceGroup, type BalanceRow, type BalanceScope, clearBalancePast, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, type Countdown, backupDue, emptyBalance, isUntouched, isMonthKey,
   removeBalanceAccount, removeBalanceRecord, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule, type Balance, type BalanceAccount, type BalanceRecord, type BalanceRule,
@@ -1853,6 +1853,7 @@ const CHANGELOG: readonly ChangelogDay[] = [
     'リストで、チェックした項目を「実行済み」へ移すのをやめ、リストの下へ移すようにしました',
     'リストで、子を持つ項目の長押しから、チェック済みの子項目をまとめて削除できるようにしました',
     'リストの ⋮ メニューに「チェック済みを削除」を追加し、チェック済みの項目をまとめて削除できるようにしました',
+    '交通ICの ⋮ メニューに「新家計簿用CSVを書き出す」を追加し、PASMO と Suica の利用の記録を、パソコンの「新家計簿」で読み込めるファイルに書き出せるようにしました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -2339,20 +2340,18 @@ function BalanceClearConfirm({ balance, today, onSave, onCancel }: Omit<BalanceE
   </Modal>;
 }
 
-/* ---------- バックアップ（エクスポート・インポート）。画像は含めない ---------- */
-function downloadBackup(data: Data, balance: Balance): void {
+/* ---------- ファイルの書き出し（バックアップと、交通ICの新家計簿用CSVで共通） ---------- */
+function downloadFile(text: string, name: string, type: string): void {
   if (typeof Blob === 'undefined' || typeof URL.createObjectURL !== 'function' || !('download' in document.createElement('a'))) throw new Error('このブラウザーではファイルを保存できません。');
-  const now = new Date(), url = URL.createObjectURL(new Blob([serializeBackup(data, balance, now)], { type: 'application/json;charset=utf-8' }));
+  const url = URL.createObjectURL(new Blob([text], { type }));
   const link = document.createElement('a');
-  link.href = url; link.download = backupFilename(now);
+  link.href = url; link.download = name;
   try { document.body.appendChild(link); link.click(); } finally { link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 30_000); }
 }
-/** バックアップのファイルを Android の共有の画面に渡す。共有した・やめた・この環境では使えない、のどれかを返す。 */
-async function shareBackup(data: Data, balance: Balance): Promise<'shared' | 'cancelled' | 'unavailable'> {
+/** ファイルを Android の共有の画面に渡す。共有した・やめた・この環境では使えない、のどれかを返す。 */
+async function shareFile(text: string, name: string, type: string): Promise<'shared' | 'cancelled' | 'unavailable'> {
   try {
-    const now = new Date();
-    // 中身はエクスポートと同じ。.json は Chrome で共有できる種類に入っていないので、共有のときだけ .txt にする（インポートではどちらも選べる）
-    const file = new File([serializeBackup(data, balance, now)], backupFilename(now).replace(/\.json$/, '.txt'), { type: 'text/plain' });
+    const file = new File([text], name, { type });
     if (!navigator.share || !navigator.canShare?.({ files: [file] })) return 'unavailable';
     await navigator.share({ files: [file] });
     return 'shared';
@@ -2360,6 +2359,16 @@ async function shareBackup(data: Data, balance: Balance): Promise<'shared' | 'ca
     const name = (e as Error)?.name;
     return name === 'AbortError' || name === 'InvalidStateError' ? 'cancelled' : 'unavailable'; // InvalidStateError：共有の画面をすでに開いている
   }
+}
+/* ---------- バックアップ（エクスポート・インポート）。画像は含めない ---------- */
+function downloadBackup(data: Data, balance: Balance): void {
+  const now = new Date();
+  downloadFile(serializeBackup(data, balance, now), backupFilename(now), 'application/json;charset=utf-8');
+}
+/** 中身はエクスポートと同じ。.json は Chrome で共有できる種類に入っていないので、共有のときだけ .txt にする（インポートではどちらも選べる）。 */
+function shareBackup(data: Data, balance: Balance) {
+  const now = new Date();
+  return shareFile(serializeBackup(data, balance, now), backupFilename(now).replace(/\.json$/, '.txt'), 'text/plain');
 }
 /** 新しく始めたときの「バックアップから戻しますか？」。ファイルの選択をやめても、このカードは出たまま。 */
 function RestoreCard({ onFile, onStart, onClose }: { onFile: () => void; onStart: () => void; onClose: () => void }) {
@@ -3209,6 +3218,16 @@ export default function App() {
     try { if (result === 'unavailable') downloadBackup(dataRef.current!, balanceRef.current); } catch (e) { setInfo({ title: 'エクスポートできません', message: (e as Error).message }); return; }
     if (markExported()) setToast('書き出しました');
   };
+  /** 交通ICの利用（どのカードを選んでいても2枚とも）を、新家計簿用のCSVで書き出す。共有の画面を開けるように、押した直後に渡す。データは変えない。 */
+  const exportIcCsv = async () => {
+    closeMenu();
+    const { text, count } = icCsv(dataRef.current!), name = icCsvFilename();
+    if (!count) { setToast('書き出す利用の記録がありません'); return; }
+    const result = await shareFile(text, name, 'text/csv');
+    if (result === 'cancelled') return;
+    try { if (result === 'unavailable') downloadFile(text, name, 'text/csv;charset=utf-8'); } catch (e) { setInfo({ title: '書き出せません', message: (e as Error).message }); return; }
+    setToast(`書き出しました（利用 ${count}件）`);
+  };
   const startImport = () => {
     try {
       if (typeof FileReader === 'undefined' || !importInput.current) throw new Error();
@@ -3275,6 +3294,7 @@ export default function App() {
         <MenuItem icon="history" label="前月以前の記録" onClick={() => { closeMenu(); setCashPastOpen(true); }} />
         {/* 交通ICの「すべて」では、どちらのカードか決まらないので出さない */}
         {cashKey !== 'all' && <MenuItem icon="edit" label="最初の残高を変更" onClick={() => openEditor('cash')} />}
+        {activeTab.type === 'ic' && <MenuItem icon="download" label="新家計簿用CSVを書き出す" onClick={() => void exportIcCsv()} />}
       </>;
       case 'balance': return <>
         <MenuItem icon="history" label="前月以前の記録" onClick={() => { closeMenu(); setBalanceScreen('past'); }} />
