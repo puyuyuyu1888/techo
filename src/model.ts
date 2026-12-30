@@ -408,7 +408,6 @@ export function pendingCount(tab: ListTab): number {
   }
   return n;
 }
-export const doneCount = (tab: ListTab) => tab.done.reduce((n, p) => n + 1 + p.children.length, 0);
 const firstDoneIndex = (kids: ListChild[]) => { const i = kids.findIndex(c => c.done); return i < 0 ? kids.length : i; };
 
 type Found = { item: ListItem | ListChild; section: 'todo' | 'done'; parent: ListItem | null; index: number; list: (ListItem | ListChild)[] };
@@ -509,7 +508,10 @@ export function insertAfter(tab: ListTab, id: string, newId: string): ListTab | 
   });
 }
 
-/** ○ を押したとき。親を実行済みにすると子も一緒に「実行済み」へ。子だけなら親の中で下へ。実行済みの ○ は未完了に戻す。 */
+/**
+ * ○ を押したとき。チェックした項目は、チェック済みのまとまりの一番下へ（親は子と一緒にリストの下の done へ、子は親の中で下へ）。
+ * チェックを外すと、チェックしていない項目の一番下へ戻す。チェック済みの親の子を外したときは、親ごと戻す。
+ */
 export function toggleItem(tab: ListTab, id: string): ListTab {
   return edit(tab, t => {
     const f = find(t, id);
@@ -581,7 +583,16 @@ export function deleteItem(tab: ListTab, id: string, now = Date.now()): ListTab 
   });
 }
 
-/** 実行済みの項目をすべて削除済みにする（並び順のまま、まとめて削除済みの先頭へ）。 */
+/** チェックしていない親の、チェック済みの子だけを削除済みにする（並び順のまま、まとめて削除済みの先頭へ）。 */
+export function clearDoneChildren(tab: ListTab, id: string, now = Date.now()): ListTab {
+  return edit(tab, t => {
+    const p = t.todo.find(i => i.id === id), done = p?.children.filter(c => c.done) ?? [];
+    if (!p || !done.length) return false;
+    p.children = p.children.filter(c => !c.done);
+    t.removed = [...done.map(c => ({ item: { ...c, children: [] }, deletedAt: now, parentId: id })), ...(t.removed ?? [])];
+  });
+}
+/** チェック済みの親を子と一緒にすべて削除済みにする（並び順のまま、まとめて削除済みの先頭へ）。 */
 export function clearDone(tab: ListTab, now = Date.now()): ListTab {
   if (!tab.done.length) return tab;
   return { ...tab, done: [], removed: [...tab.done.map(item => ({ item, deletedAt: now, parentId: null })), ...(tab.removed ?? [])] };

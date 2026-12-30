@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react';
 import { flushSync } from 'react-dom';
 import {
-  addItem, canIndent, clearDone, commitItem, createId, createUserTab, deleteItem, deleteTab, doneCount, findItem, indentItem, insertAfter,
+  addItem, canIndent, clearDone, clearDoneChildren, commitItem, createId, createUserTab, deleteItem, deleteTab, findItem, indentItem, insertAfter,
   isUserTab, hasBoldLine, isBoldAt, memoLines, memoOffset, toggleBold, dayHasSchedule, moveChild, moveParent, moveTab, neighborTab, outdentItem, pendingCount, purgeTrash, renameTab, restoreTab, setActive, setItemText,
   tabTitle, toggleItem, updateUserTab, TRASH_TTL, TYPE_LABEL, appendPasted, parsePastedList, type PastedItem, REMOVED_TTL, removedItems, restoreItem,
   ALL_MONTHS, DOW, MONTH_PRESETS, WEEK_LABEL, allOccurrences, changeRule, cleanText, commitDailyItem, curRule, dailyDoneCount, dailyFirstDay,
@@ -42,7 +42,6 @@ const ICON = {
   reorder: 'M3 15h18v-2H3v2zm0 4h18v-2H3v2zm0-8h18V9H3v2zm0-6v2h18V5H3z',
   close: 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
   trash: 'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM8 9h8v10H8V9zm7.5-5l-1-1h-5l-1 1H5v2h14V4z',
-  chevron: 'M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z',
   check: 'M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z',
   handle: 'M4 9h16V7H4v2zm0 4h16v-2H4v2zm0 4h16v-2H4v2z',
   memo: 'M3 18h12v-2H3v2zM3 6v2h18V6H3zm0 7h18v-2H3v2z',
@@ -427,8 +426,8 @@ function MemoView({ tab, preview, onText }: { tab: MemoTab; preview: boolean; on
 
 /* ---------- リストタブ ---------- */
 type ListRole = 'todoParent' | 'todoChild' | 'doneParent' | 'doneChild';
-function ListView({ tab, preview, doneOpen, onToggleDone, isOpen, setOpen, change, latest, openPopup }: {
-  tab: ListTab; preview: boolean; doneOpen: boolean; onToggleDone: () => void;
+function ListView({ tab, preview, isOpen, setOpen, change, latest, openPopup }: {
+  tab: ListTab; preview: boolean;
   isOpen: (id: string) => boolean; setOpen: (id: string, open: boolean) => void; // 子項目の開閉（初めは折りたたみ。保存しない）
   change: (fn: (tab: ListTab) => ListTab, immediate?: boolean) => void; latest: () => ListTab | undefined; openPopup: (popup: PopupState) => void;
 }) {
@@ -507,22 +506,20 @@ function ListView({ tab, preview, doneOpen, onToggleDone, isOpen, setOpen, chang
     return createSorter({ groups: groups as HTMLElement[][], index, clientY: y, scroller: null, edges: () => ({ top: tabbarBottom(), bottom: window.innerHeight }), onDrop });
   };
   /** 文字の長押し：メニュー。 */
-  const openRowMenu = (key: string, role: ListRole | 'doneHead', x: number, y: number) => {
+  const openRowMenu = (key: string, role: ListRole, x: number, y: number) => {
     const t = latest();
     if (!t) return;
-    let items: PopupItem[];
-    if (role === 'doneHead') items = [{ label: '実行済みの項目を削除する', danger: true, run: () => change(clearDone) }];
-    else {
-      const del: PopupItem = { label: '削除', danger: true, run: () => change(x => deleteItem(x, key)) };
-      if (role === 'todoParent') items = [{ label: 'インデント', disabled: !canIndent(t, key), run: () => {
+    const items: PopupItem[] = [];
+    if (role === 'todoParent') {
+      items.push({ label: 'インデント', disabled: !canIndent(t, key), run: () => {
         change(x => indentItem(x, key));
         // 折りたたんでいる親の子にしたときは、入れた項目が見えるようにその親を開く
         const f = latest() && findItem(latest()!, key);
         if (f?.parentId) setOpen(f.parentId, true);
-      } }, del];
-      else if (role === 'todoChild') items = [{ label: 'インデント解除', run: () => change(x => outdentItem(x, key)) }, del];
-      else items = [del];
-    }
+      } });
+      if (t.todo.find(p => p.id === key)?.children.some(c => c.done)) items.push({ label: 'チェック済みの子項目を削除', danger: true, run: () => change(x => clearDoneChildren(x, key)) });
+    } else if (role === 'todoChild') items.push({ label: 'インデント解除', run: () => change(x => outdentItem(x, key)) });
+    items.push({ label: '削除', danger: true, run: () => change(x => deleteItem(x, key)) });
     setPressed(key);
     openPopup({ items, x, y, onClose: () => setPressed(null) });
   };
@@ -558,27 +555,21 @@ function ListView({ tab, preview, doneOpen, onToggleDone, isOpen, setOpen, chang
   const onTextPress = (e: ReactPointerEvent) => {
     if (preview) return;
     const row = (e.target as Element).closest<HTMLElement>('.row');
-    if (!row || !(e.target as Element).closest('.text, .done-head .row-main')) return;
-    const id = row.dataset.id, roleOf = (): ListRole | 'doneHead' => {
-      if (row.classList.contains('done-head')) return 'doneHead';
-      const f = findItem(latest()!, id!);
+    if (!row || !(e.target as Element).closest('.text')) return;
+    const id = row.dataset.id!, roleOf = (): ListRole => {
+      const f = findItem(latest()!, id);
       return f ? `${f.section}${f.parentId ? 'Child' : 'Parent'}` as ListRole : 'doneParent';
     };
-    startPress(e, row, y => { openRowMenu(id ?? 'doneHead', roleOf(), press?.x ?? e.clientX, y); return 'menu'; });
+    startPress(e, row, y => { openRowMenu(id, roleOf(), press?.x ?? e.clientX, y); return 'menu'; });
   };
 
   return <div ref={root} className="list" onPointerDown={onTextPress}>
     {tab.todo.length > 0 && <div className="card todo-card">
       {tab.todo.map(p => [renderRow(p, 'todoParent', null, p.children.length), ...(isOpen(p.id) ? p.children.map(c => renderRow(c, 'todoChild', p.id)) : [])])}
     </div>}
-    {tab.done.length > 0 && <div className={`card done-card${doneOpen ? ' open' : ''}`}>
-      <div className={`row done-head${pressed === 'doneHead' ? ' pressed' : ''}`}>
-        <div className="row-main" role="button" aria-expanded={doneOpen} onClick={preview ? undefined : onToggleDone}>
-          <div className="chev"><Icon name="chevron" /></div>
-          <div className="done-label">実行済み（{doneCount(tab)}件）</div>
-        </div>
-      </div>
-      {doneOpen && tab.done.map(p => [renderRow(p, 'doneParent', null, p.children.length), ...(isOpen(p.id) ? p.children.map(c => renderRow(c, 'doneChild', p.id)) : [])])}
+    {/* チェック済みのまとまり（いつも下に出す） */}
+    {tab.done.length > 0 && <div className="card done-card">
+      {tab.done.map(p => [renderRow(p, 'doneParent', null, p.children.length), ...(isOpen(p.id) ? p.children.map(c => renderRow(c, 'doneChild', p.id)) : [])])}
     </div>}
     <div className="blank" onClick={() => { if (!preview && !typingAtDown) add(); }} />
     <button type="button" className="fab" data-keep aria-label="項目を追加" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : add}><Icon name="add" /></button>
@@ -1859,6 +1850,9 @@ const CHANGELOG: readonly ChangelogDay[] = [
     '交通ICの画面で、残高とその月のチャージ・利用の合計を上にまとめ、その下に明細を新しい順で表示するようにしました',
     '交通ICで、内容を空にした利用を「交通費」として記録するようにしました（これまでの記録も「交通費」にしました）',
     '交通ICの明細の「利用」「チャージ」の文字をなくし、内容の色（利用は赤、チャージは青）で見分けられるようにして、金額を右で揃えました',
+    'リストで、チェックした項目を「実行済み」へ移すのをやめ、リストの下へ移すようにしました',
+    'リストで、子を持つ項目の長押しから、チェック済みの子項目をまとめて削除できるようにしました',
+    'リストの ⋮ メニューに「チェック済みを削除」を追加し、チェック済みの項目をまとめて削除できるようにしました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -2411,8 +2405,6 @@ type ViewContext = {
   finishTitle: (id: string, text: string) => void;
   change: (id: string, fn: (tab: UserTab) => UserTab, immediate?: boolean) => void;
   latest: (id: string) => Tab | undefined;
-  doneOpen: Set<string>;
-  toggleDone: (id: string) => void;
   openParents: Set<string>;
   setParentOpen: (id: string, open: boolean) => void;
   openPopup: (popup: PopupState) => void;
@@ -2445,7 +2437,7 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
   if (tab.type === 'memo') {
     body = <MemoView tab={tab} preview={preview} onText={text => ctx.change(tab.id, t => ({ ...t, text } as MemoTab), false)} />;
   } else if (tab.type === 'list') {
-    body = <ListView tab={tab} preview={preview} doneOpen={ctx.doneOpen.has(tab.id)} onToggleDone={() => ctx.toggleDone(tab.id)}
+    body = <ListView tab={tab} preview={preview}
       isOpen={id => ctx.openParents.has(id)} setOpen={ctx.setParentOpen}
       change={(fn, immediate) => ctx.change(tab.id, t => fn(t as ListTab), immediate)} latest={() => ctx.latest(tab.id) as ListTab | undefined} openPopup={ctx.openPopup} />;
   } else if (tab.type === 'daily') {
@@ -2628,7 +2620,6 @@ export default function App() {
   const [menu, setMenu] = useState(false), [menuView, setMenuView] = useState<MenuView>('main');
   const [version] = useState(appVersion);
   const [titleEdit, setTitleEdit] = useState<{ id: string; selectAll: boolean } | null>(null);
-  const [doneOpen, setDoneOpen] = useState<Set<string>>(() => new Set());  // 「実行済み」を開いているリスト（保存しない）
   // リストの子項目を開いている親（保存しない。起動したときは空＝すべて折りたたみ）
   const [openParents, setOpenParents] = useState<Set<string>>(() => new Set());
   const setParentOpen = useCallback((id: string, open: boolean) => setOpenParents(cur => {
@@ -3132,10 +3123,8 @@ export default function App() {
     },
     change: (id, fn, immediate = true) => { if (dataRef.current) update(updateUserTab(dataRef.current, id, fn), immediate); },
     latest: id => dataRef.current?.tabs.find(t => t.id === id),
-    doneOpen,
     openParents,
     setParentOpen,
-    toggleDone: id => setDoneOpen(cur => { const next = new Set(cur); if (!next.delete(id)) next.add(id); return next; }),
     openPopup: p => setPopup(p),
   };
 
@@ -3153,7 +3142,6 @@ export default function App() {
     closeMenu();
     const current = dataRef.current!;
     const id = current.activeId;
-    setDoneOpen(cur => { const next = new Set(cur); next.delete(id); return next; });
     update(deleteTab(current, id, Date.now(), hiddenRef.current));
     window.scrollTo(0, 0);
   };
@@ -3248,7 +3236,7 @@ export default function App() {
     setImporting(null); setEntryEditor(null); setPresetEditor(null); setPresetView(null); setPresetsOpen(false); setTitlesOpen(null); setElapsedEditor(null);
     setDailyEditor(false); setRecEditor(false); setRuleDetail(null); setChangelogOpen(false); setRemovedOpen(null); setPresetDialog(null); setClearing(null);
     setDayOpen({ calendar: null, agenda: null }); setCalMonth(monthOf(todayKey())); agendaPos.current = null;
-    setTitleEdit(null); setDoneOpen(new Set()); setOpenParents(new Set()); setRecScroll(n => n + 1); setImageVersion(v => v + 1);
+    setTitleEdit(null); setOpenParents(new Set()); setRecScroll(n => n + 1); setImageVersion(v => v + 1);
     setCashEditor(null); setCashStartOpen(false); setCashPastOpen(false); setCashClearing(false); setIcCard('all'); setPaste(null); setCountdownsOpen(false); setCountdownEditor(null);
     window.scrollTo(0, 0);
     setToast('インポートしました');
@@ -3278,6 +3266,7 @@ export default function App() {
       case 'list': return <>
         <MenuItem icon="paste" label="貼り付けて追加" onClick={() => void startPaste(activeTab.id)} />
         <MenuItem icon="trash" label="削除済みを表示" onClick={() => { closeMenu(); update(purgeTrash(dataRef.current!)); setRemovedOpen(activeTab.id); }} />
+        {activeTab.done.length > 0 && <MenuItem icon="sweep" label="チェック済みを削除" danger onClick={() => { closeMenu(); update(updateUserTab(dataRef.current!, activeTab.id, t => clearDone(t as ListTab))); }} />}
         {removeTab}
       </>;
       case 'daily': return <MenuItem icon="edit" label="毎日の編集" onClick={() => openEditor('daily')} />;

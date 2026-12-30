@@ -161,13 +161,20 @@ test('メニューの一番下に版と「最新版に更新」。新しい版�
   const menu = page.getByRole('dialog', { name: 'メニュー' });
   await expect(menu.getByText(/^版 \d{4}\.\d{2}\.\d{2} \d{2}:\d{2}$/)).toBeVisible();
   await expect(menu.getByRole('status')).toHaveCount(0);   // メニューの中には結果の文字を出さない
+  // 出ていた時間は、テストの混み具合で変わらないように、画面の中で出た瞬間から消えた瞬間までを計る
+  await page.evaluate(() => {
+    const w = window as unknown as { shownFor?: number }; let from = 0;
+    new MutationObserver(() => {
+      const on = document.body.innerText.includes('すでに最新版です');
+      if (on && !from) from = performance.now(); else if (!on && from && w.shownFor === undefined) w.shownFor = performance.now() - from;
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
   await menu.getByRole('button', { name: '最新版に更新' }).click();
   await expect(toast(page)).toHaveText('すでに最新版です');
   await expect(menu).toHaveCount(0);
   expect(await bg(page)).toBe(await cssVar(page, '--accent'));
-  const shown = Date.now();
   await expect(toast(page)).toHaveCount(0, { timeout: 5000 });
-  expect(Date.now() - shown).toBeGreaterThan(2500);       // 3秒ほど出ている
+  expect(await page.evaluate(() => (window as unknown as { shownFor?: number }).shownFor)).toBeGreaterThan(2900); // 3秒出ている
   await pressUpdate(page);
   await expect(toast(page)).toHaveText('すでに最新版です');
   await toast(page).click();

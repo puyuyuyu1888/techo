@@ -397,7 +397,7 @@ test.describe('リストタブ', () => {
     expect(await texts(page)).toEqual(['卵', '牛乳']);
   });
 
-  test('○で実行済みへ移り、見出しで開閉。実行済みの ○ で未完了に戻る', async ({ page }) => {
+  test('○ でリストの下のチェック済みへ移り、もう一度押すと未完了に戻る。「実行済み」の見出しはない', async ({ page }) => {
     await newList(page);
     await page.getByRole('button', { name: '項目を追加' }).tap();
     await page.keyboard.type('卵');
@@ -405,10 +405,10 @@ test.describe('リストタブ', () => {
     await page.keyboard.type('牛乳');
     await page.locator('.blank').tap();
     await page.getByRole('checkbox', { name: '卵' }).tap();
-    await expect(page.getByRole('button', { name: '実行済み（1件）' })).toBeVisible();
+    await expect(page.locator('.done-card .row .text')).toHaveText(['卵']);
     expect(await texts(page)).toEqual(['牛乳']);
+    await expect(page.locator('.page')).not.toContainText('実行済み');
     await expect(activeTab(page).locator('.badge')).toHaveText('1');
-    await page.getByRole('button', { name: '実行済み（1件）' }).tap();
     await page.getByRole('checkbox', { name: '卵', checked: true }).tap();
     expect(await texts(page)).toEqual(['牛乳', '卵']);
     await expect(page.locator('.done-card')).toHaveCount(0);
@@ -976,7 +976,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '日曜日に、その週のバックアップがまだのときはお知らせを出し、すぐに書き出せるようにしました',
       '新しく始めたときに、バックアップのファイルから元に戻せるようにしました',
     ]);
-    await expect(history.locator('.changelog-day li')).toHaveCount(114);
+    await expect(history.locator('.changelog-day li')).toHaveCount(117);
     await expect(entriesOn('2026.12.26')).toHaveText([
       '「亀崎駅出発」を入れると10分前に「出発」を、「出発」を入れると90分前に「起床」を、自動で追加するようにしました',
       '「起床」と「出発」の間の経過時間に、「準備」が自動で入るようにしました',
@@ -1003,6 +1003,9 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     await expect(entriesOn('2026.12.30')).toHaveText(['交通ICの画面で、残高とその月のチャージ・利用の合計を上にまとめ、その下に明細を新しい順で表示するようにしました',
       '交通ICで、内容を空にした利用を「交通費」として記録するようにしました（これまでの記録も「交通費」にしました）',
       '交通ICの明細の「利用」「チャージ」の文字をなくし、内容の色（利用は赤、チャージは青）で見分けられるようにして、金額を右で揃えました',
+      'リストで、チェックした項目を「実行済み」へ移すのをやめ、リストの下へ移すようにしました',
+      'リストで、子を持つ項目の長押しから、チェック済みの子項目をまとめて削除できるようにしました',
+      'リストの ⋮ メニューに「チェック済みを削除」を追加し、チェック済みの項目をまとめて削除できるようにしました',
     ]);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
@@ -1469,11 +1472,10 @@ test.describe('リストの折りたたみ', () => {
     // 開き直すと、すべて折りたたみに戻る
     await page.reload();
     expect(await texts(page)).toEqual(['野菜', '肉', '卵']);
-    // 実行済みの一覧でも使える（見出しの開閉は今まで通り）
-    await page.getByRole('button', { name: '実行済み（2件）' }).tap();
-    await expect(page.locator('.done-card .row:not(.done-head) .text')).toHaveText(['済んだ']);
+    // チェック済みの項目でも使える
+    await expect(page.locator('.done-card .row .text')).toHaveText(['済んだ']);
     await page.locator('.done-card .fold').tap();
-    await expect(page.locator('.done-card .row:not(.done-head) .text')).toHaveText(['済んだ', '済んだ子']);
+    await expect(page.locator('.done-card .row .text')).toHaveText(['済んだ', '済んだ子']);
   });
 
   test('マークを押しても、チェック・編集・長押しメニュー・並べ替えは起きない。入力中に押すと、入力を確定してから開閉する', async ({ page }) => {
@@ -3353,7 +3355,7 @@ test.describe('リストの削除済み', () => {
   const entries = (page: Page) => view(page).locator('.removed-entry').evaluateAll(els => els.map(e => (e as HTMLElement).innerText.replace(/\s*\n\s*/g, '｜')));
   const restore = (page: Page, text: string) => view(page).getByRole('button', { name: `${text}を元に戻す` }).click();
 
-  test('長押しの「削除」と「実行済みの項目を削除する」で削除済みになり、一覧にチェックの状態と残り時間が出る。空で消えた項目は出ない。件数に数えない。元に戻すと元の状態の位置へ戻る', async ({ page }) => {
+  test('長押しの「削除」と⋮ の「チェック済みを削除」で削除済みになり、一覧にチェックの状態と残り時間が出る。空で消えた項目は出ない。件数に数えない。元に戻すと元の状態の位置へ戻る', async ({ page }) => {
     await page.clock.setFixedTime(T(10));
     await seed(page);
     await expect(activeTab(page).locator('.badge')).toHaveText('4');
@@ -3367,12 +3369,10 @@ test.describe('リストの削除済み', () => {
     await fold(page, '牛乳').tap();
     await expect(fold(page, '牛乳')).toHaveText('1');
     await expect(activeTab(page).locator('.badge')).toHaveText('2');
-    // 実行済みをまとめて削除（11時）
+    // チェック済みをまとめて削除（11時）
     await page.clock.setFixedTime(T(11));
-    await page.getByRole('button', { name: '実行済み（3件）' }).waitFor();
-    await longPress(page, '.done-head .row-main');
-    await page.getByRole('menuitem', { name: '実行済みの項目を削除する' }).tap();
-    await expect(page.locator('.done-head')).toHaveCount(0);
+    await menuItem(page, 'チェック済みを削除');
+    await expect(page.locator('.done-card')).toHaveCount(0);
     // 文字を空のまま確定して消えた項目は、削除済みにならない
     await page.getByRole('button', { name: '項目を追加' }).tap();
     await page.keyboard.type('一時');
@@ -3413,7 +3413,7 @@ test.describe('リストの削除済み', () => {
     await expect.poll(async () => { const t = await savedTab(page); return [ids(t.todo), ids(t.done), t.removed.length]; })
       .toEqual([['p1 c1 c2✓', 'p3', 'p2'], ['d1 d1c✓', 'd2'], 0]);           // 未完了は一番下、実行済みは一番上（米を後に戻したので米が上）
     await expect(activeTab(page).locator('.badge')).toHaveText('4');
-    await expect(page.getByRole('button', { name: '実行済み（3件）' })).toBeVisible();
+    await expect(page.locator('.done-card .row .text')).toHaveText(['米', '塩']);
   });
 
   test('親を戻すと子も戻る。子だけを戻すと元の親の子の一番下へ。親が削除済みなら親の項目として戻す', async ({ page }) => {
@@ -3503,6 +3503,133 @@ test.describe('リストの削除済み', () => {
     expect(await entries(page)).toEqual(['卵｜未完了・あと24時間0分で完全に削除｜元に戻す']);
   });
 
+  const shown = (page: Page) => page.locator('.page .card .row .text').allInnerTexts();
+  const state = async (page: Page) => { const t = await savedTab(page); return [ids(t.todo), ids(t.done)]; };
+  const check = (page: Page, name: string) => page.locator('.page').getByRole('checkbox', { name, exact: true }).tap();
+
+  test('チェック済みのまとまり：今の順で一番下に出す。親をチェックすると子と一緒に一番下へ、外すとチェックしていない項目の一番下へ。＋・貼り付けはその上に追加', async ({ page }) => {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await seed(page);
+    expect(await shown(page)).toEqual(['牛乳', '卵', 'パン', '米', '塩']);
+    await expect(page.locator('.page')).not.toContainText('実行済み');
+    // 子：チェックすると親の中の一番下、外すとチェックしていない子の一番下（今までどおり）
+    await fold(page, '牛乳').tap();
+    await check(page, '低脂肪');
+    await expect.poll(() => state(page)).toEqual([['p1 c2✓ c1✓', 'p2', 'p3'], ['d1 d1c✓', 'd2']]);
+    await check(page, '小');
+    await expect.poll(() => state(page)).toEqual([['p1 c2 c1✓', 'p2', 'p3'], ['d1 d1c✓', 'd2']]);
+    // 親：チェックを一瞬見せてから、子と一緒にチェック済みの一番下へ
+    await check(page, '牛乳');
+    await expect(page.locator('.todo-card .row.checking').first()).toBeVisible();
+    await expect.poll(() => state(page)).toEqual([['p2', 'p3'], ['d1 d1c✓', 'd2', 'p1 c2✓ c1✓']]);
+    expect(await shown(page)).toEqual(['卵', 'パン', '米', '塩', '牛乳', '小', '低脂肪']);
+    // 外す：チェック済みの子を押すと、親ごとチェックしていない項目の一番下へ。親でも同じ
+    await check(page, '低脂肪');
+    await expect.poll(() => state(page)).toEqual([['p2', 'p3', 'p1 c2 c1'], ['d1 d1c✓', 'd2']]);
+    await check(page, '米');
+    await expect.poll(() => state(page)).toEqual([['p2', 'p3', 'p1 c2 c1', 'd1 d1c'], ['d2']]);
+    // ＋ と貼り付け
+    await page.getByRole('button', { name: '項目を追加' }).tap();
+    await expect(page.getByRole('textbox', { name: '項目' })).toBeFocused();
+    await page.keyboard.type('新しい');
+    await page.locator('.blank').tap();
+    await page.evaluate(() => navigator.clipboard.writeText('・貼り付け'));
+    await menuItem(page, '貼り付けて追加');
+    await page.getByRole('button', { name: '追加', exact: true }).tap();
+    await expect(page.locator('.todo-card .row .text').last()).toHaveText('貼り付け');
+    expect((await shown(page)).slice(-4)).toEqual(['米', '新しい', '貼り付け', '塩']);
+    await page.reload();
+    await expect.poll(async () => (await shown(page)).slice(-4)).toEqual(['米', '新しい', '貼り付け', '塩']);
+  });
+
+  test('チェック済みがたくさんあっても、一番下までスクロールして ＋ を押すと、追加した項目が見える位置に出る', async ({ page }) => {
+    await seed(page, { ...seedTab(), done: Array.from({ length: 40 }, (_, i) => P(`x${i}`, `済み${i}`, [], true)) });
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await page.getByRole('button', { name: '項目を追加' }).tap();
+    const box = page.getByRole('textbox', { name: '項目' });
+    await expect(box).toBeFocused();
+    await expect(box).toBeInViewport({ ratio: 1 });
+    const top = (await box.boundingBox())!.y, bar = (await page.locator('.tabbar-wrap').boundingBox())!;
+    expect(top).toBeGreaterThanOrEqual(bar.y + bar.height);
+  });
+
+  test('ドラッグ：チェックしていない項目どうし・チェック済みどうしで並べ替え、まとまりはまたがない', async ({ page }) => {
+    await seed(page, { ...seedTab(), done: [...seedTab().done, P('d3', '酢', [], true)] });
+    const drag = async (id: string, to: number) => {
+      const h = (await page.locator(`.row[data-id="${id}"] .handle`).boundingBox())!, x = h.x + h.width / 2, y = h.y + h.height / 2;
+      const session = await page.context().newCDPSession(page);
+      await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      await page.waitForTimeout(600);
+      for (let i = 1; i <= 10; i++) await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + (to - y) * i / 10 }] });
+      await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await session.detach();
+    };
+    const bottom = async () => { const b = (await page.locator('.done-card').boundingBox())!; return b.y + b.height - 4; };
+    await drag('p1', await bottom()); // 一番下まで動かしても、チェックしていない項目の一番下で止まる
+    await expect.poll(() => state(page)).toEqual([['p2', 'p3', 'p1 c1 c2✓'], ['d1 d1c✓', 'd2', 'd3']]);
+    await drag('d3', (await page.locator('.todo-card').boundingBox())!.y + 4);
+    await expect.poll(() => state(page)).toEqual([['p2', 'p3', 'p1 c1 c2✓'], ['d3', 'd1 d1c✓', 'd2']]);
+    await drag('d1', await bottom());
+    await expect.poll(() => state(page)).toEqual([['p2', 'p3', 'p1 c1 c2✓'], ['d3', 'd2', 'd1 d1c✓']]);
+  });
+
+  test('「チェック済みの子項目を削除」は、チェック済みの子があるチェックしていない親だけ。⋮ の「チェック済みを削除」は、チェック済みの親と子だけを消す。どちらも元に戻せる', async ({ page }) => {
+    await seed(page, { ...seedTab(), todo: [P('p1', '牛乳', [C('c1', '低脂肪'), C('c2', '小', true), C('c3', '大', true)]), P('p2', '卵', [C('e1', '赤玉', true)]), P('p3', 'パン', [C('b1', '食パン')]), P('p4', '茶')] });
+    const items = page.getByRole('menuitem');
+    const menu = async (text: string) => { await longPress(page, `.page .card .text:text-is("${text}")`); await expect(items.first()).toBeVisible(); return items.allInnerTexts(); };
+    const close = async () => { await page.goBack(); await expect(items).toHaveCount(0); };
+    expect(await menu('パン')).toEqual(['インデント', '削除']); await close();
+    expect(await menu('茶')).toEqual(['インデント', '削除']); await close();
+    expect(await menu('米')).toEqual(['削除']); await close();
+    await fold(page, '牛乳').tap();
+    expect(await menu('小')).toEqual(['インデント解除', '削除']); await close();
+    expect(await menu('牛乳')).toEqual(['インデント', 'チェック済みの子項目を削除', '削除']);
+    const color = (name: string) => page.getByRole('menuitem', { name, exact: true }).evaluate(e => getComputedStyle(e).color);
+    expect(await color('チェック済みの子項目を削除')).toBe(await color('削除'));
+    await page.getByRole('menuitem', { name: 'チェック済みの子項目を削除' }).tap();
+    await expect.poll(() => state(page)).toEqual([['p1 c1', 'p2 e1✓', 'p3 b1', 'p4'], ['d1 d1c✓', 'd2']]);
+    // ⋮ メニュー：並びと、消えるもの
+    await page.getByRole('button', { name: 'メニュー', exact: true }).click();
+    const sheet = page.getByRole('dialog', { name: 'メニュー' }), names = async () => (await sheet.getByRole('button').allInnerTexts()).filter(t => /貼り付けて|削除/.test(t)).map(t => t.trim());
+    expect(await names()).toEqual(['貼り付けて追加', '削除済みを表示', 'チェック済みを削除', 'このタブを削除']);
+    await sheet.getByRole('button', { name: 'チェック済みを削除' }).click();
+    await expect.poll(() => state(page)).toEqual([['p1 c1', 'p2 e1✓', 'p3 b1', 'p4'], []]);
+    await expect(page.locator('.done-card')).toHaveCount(0);
+    await page.getByRole('button', { name: 'メニュー', exact: true }).click();
+    expect(await names()).toEqual(['貼り付けて追加', '削除済みを表示', 'このタブを削除']);
+    await page.goBack();
+    await openRemoved(page);
+    expect((await entries(page)).map(t => t.split('｜')[0])).toEqual(['米', '塩', '小', '大']);
+    for (const t of ['小', '大', '塩', '米']) await restore(page, t);
+    await expect.poll(() => state(page)).toEqual([['p1 c1 c2✓ c3✓', 'p2 e1✓', 'p3 b1', 'p4'], ['d1 d1c✓', 'd2']]);
+  });
+
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：チェック済みのまとまりと長押しメニューが崩れない`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 700 });
+    const long = 'とても長い名前の項目をここに書いて折り返しを確かめるためのテキストです';
+    await seed(page, { ...seedTab(), todo: [P('p1', long, [C('c1', '低脂肪'), C('c2', long, true)]), P('p2', '卵')], done: [P('d1', long, [C('d1c', '5kg', true)], true), P('d2', '塩', [], true)] });
+    await fold(page, long).first().tap();
+    const cards = await page.locator('.page .card').evaluateAll(els => els.map(e => { const r = e.getBoundingClientRect(); return [r.left, r.right, r.top, r.bottom]; }));
+    expect(cards).toHaveLength(2);
+    expect(cards[1].slice(0, 2)).toEqual(cards[0].slice(0, 2));
+    expect(cards[1][2]).toBeGreaterThan(cards[0][3]);
+    const rights = await page.locator('.page .card .handle').evaluateAll(els => els.map(e => Math.round(e.getBoundingClientRect().right)));
+    expect(new Set(rights).size).toBe(1);
+    if (process.env.TECHO_SHOT) await page.screenshot({ path: `.cache/shots/list-${width}.png` });
+    await longPress(page, '.page .row[data-id="p1"] .text');
+    await expect(page.getByRole('menuitem')).toHaveCount(3);
+    await page.waitForFunction(() => document.getAnimations().length === 0);
+    for (const b of await page.getByRole('menuitem').all()) {
+      const r = (await b.boundingBox())!;
+      expect(r.x).toBeGreaterThanOrEqual(0);
+      expect(r.x + r.width).toBeLessThanOrEqual(width);
+      expect(r.height).toBeLessThan(60); // 1行に収まる
+      expect(await b.evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
+    }
+    if (process.env.TECHO_SHOT) await page.screenshot({ path: `.cache/shots/menu-${width}.png` });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  });
+
   test('メモタブのメニューに「削除済みを表示」はない', async ({ page }) => {
     await open(page);
     await menuItem(page, '新規メモを作成');
@@ -3517,9 +3644,7 @@ test.describe('リストの削除済み', () => {
     await page.clock.setFixedTime(T(10));
     await seed(page, { ...seedTab(), todo: [P('p1', 'とても長い名前の項目をここに書いて折り返しを確かめるためのテキストです', [C('c1', '子の項目もそれなりに長い文字にして折り返しを確かめます')]), P('p2', '卵')] });
     await remove(page, 'とても長い名前の項目をここに書いて折り返しを確かめるためのテキストです');
-    await page.getByRole('button', { name: '実行済み（3件）' }).waitFor();
-    await longPress(page, '.done-head .row-main');
-    await page.getByRole('menuitem', { name: '実行済みの項目を削除する' }).tap();
+    await menuItem(page, 'チェック済みを削除');
     await openRemoved(page);
     await expect(view(page).locator('.removed-entry')).toHaveCount(3);
     await page.waitForFunction(() => document.getAnimations().length === 0);
@@ -4670,7 +4795,7 @@ test.describe('残高確認', () => {
     // 口座が1つ：切り替え・選ぶ欄・「移動」・行の口座名が出ない
     await db(page, 'balance', { version: 2, accounts: [{ id: 'A', name: 'A銀行', start: 10 }], records: [R('x', TODAY, 'out', 1, '本')], rules: [], carry: null });
     await page.reload();
-    expect(await rows(page, '2026-12')).toEqual(['12/15　本　−1円']);
+    await expect.poll(() => rows(page, '2026-12')).toEqual(['12/15　本　−1円']);
     await expect(page.locator('.page .bal-scopes')).toHaveCount(0);
     await add();
     await expect(dialog(page).getByRole('radio')).toHaveText(['出金', '入金']);

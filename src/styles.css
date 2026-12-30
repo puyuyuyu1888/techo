@@ -332,19 +332,6 @@ textarea.text {
 .row.pressed .row-main { background: #34343a; }
 .row.lifted { z-index: 10; overflow: visible; }
 .row.lifted .row-main { background: var(--card-lifted); box-shadow: 0 6px 16px rgba(0, 0, 0, .55); }
-/* 実行済み */
-.done-head .row-main { align-items: center; cursor: pointer; }
-.done-head .chev {
-  flex: none;
-  width: 52px;
-  height: var(--row-h);
-  display: grid;
-  place-items: center;
-  color: var(--text-sub);
-  transition: transform .2s;
-}
-.done-card.open .done-head .chev { transform: rotate(180deg); }
-.done-label { flex: 1; font-size: 15px; font-weight: 500; color: var(--text); }
 /* 追加用の空白 */
 .blank { flex: 1 0 auto; min-height: calc(var(--row-h) + 96px); }
 /* 右下の＋ボタン */
@@ -881,7 +868,7 @@ textarea.text {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .scrim, .menu-card, .popup, .row-main, .done-head .chev, .screen, .switch, .knob { transition: none; }
+  .scrim, .menu-card, .popup, .row-main, .screen, .switch, .knob { transition: none; }
 }
 
 /* ---------- 現金管理タブ。金額は白、「出金」「入金」の文字だけカレンダーの日曜・土曜の色。残高がマイナスなら日曜の色 ---------- */

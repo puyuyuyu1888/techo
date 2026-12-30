@@ -5,7 +5,7 @@ import {
   FIXED_TABS, TRASH_TTL, addItem, canIndent, clearDone, commitItem, createUserTab, deleteItem, deleteTab, indentItem, initialData, insertAfter,
   moveChild, moveParent, moveTab, neighborTab, outdentItem, pendingCount, purgeTrash, renameTab, restoreTab, setActive, setItemText, tabTitle,
   toggleItem, validateData, type Data, type ListItem, type ListTab,
-  REMOVED_TTL, removedItems, restoreItem, purgeRemovedItems, doneCount,
+  REMOVED_TTL, removedItems, restoreItem, purgeRemovedItems, clearDoneChildren,
   allOccurrences, changeRule, commitDailyItem, dailyItemsOn, dailyPendingCount, dateLabel, deleteDailyItem, deleteRule, finishRule,
   isDailyChecked, moveDailyItem, newDailyItem, newRule, nthWeekday, occurrencesOf, recDueCount, ruleText, setDailyCheck, setDailyName,
   setRuleName, toggleOccurrence,
@@ -353,13 +353,16 @@ describe('リストの項目', () => {
     expect(insertAfter(list([P('a', ' ')]), 'a', 'n')).toBeNull();
     expect(ids(addItem(t, 'n').todo)).toEqual(['a,b', 'c', 'n']);
   });
-  it('親を実行済みにすると子も一緒に「実行済み」へ。戻すと未完了の末尾へ', () => {
+  it('親をチェックすると子も一緒に、チェック済みの一番下へ（子のときと同じ）。外すと未完了の末尾へ', () => {
     let t = toggleItem(list([P('a', 'a', [C('b', 'b')]), P('c', 'c')]), 'a');
     expect(ids(t.todo)).toEqual(['c']);
     expect(t.done).toEqual([P('a', 'a', [C('b', 'b', true)], true)]);
     t = toggleItem(t, 'b'); // 実行済みの子を押すと、親ごと未完了に戻る
     expect(ids(t.todo)).toEqual(['c', 'a,b']);
     expect(t.todo[1].done || t.todo[1].children[0].done).toBe(false);
+    t = toggleItem(toggleItem(list([P('a', 'a'), P('c', 'c')], [P('x', 'x', [], true)]), 'c'), 'a');
+    expect([ids(t.todo), ids(t.done)]).toEqual([[], ['x', 'c', 'a']]);
+    expect(ids(toggleItem(addItem(t, 'n'), 'x').todo)).toEqual(['n', 'x']);
   });
   it('子だけを実行済みにすると親の中で下へ。戻すと実行済みの子の前へ', () => {
     let t = toggleItem(list([P('a', 'a', [C('b', 'b'), C('c', 'c'), C('d', 'd')])]), 'b');
@@ -673,13 +676,23 @@ describe('リストの削除済みの項目（24時間残して元に戻せる�
     t = deleteItem(t, 'd1', T0 + 1);
     expect(t.removed![0]).toEqual({ item: { ...P('d1'), done: true }, deletedAt: T0 + 1, parentId: 'd' });
     expect(pendingCount(t)).toBe(2);
-    expect(doneCount(t)).toBe(2);
     // 空のまま確定して消えた項目は、削除済みにしない
     const empty = commitItem(setItemText(addItem(t, 'z'), 'z', ''), 'z', '');
     expect(empty.removed).toHaveLength(2);
     expect(empty.todo.map(p => p.id)).toEqual(['b', 'c']);
   });
-  it('実行済みの項目を削除する：まとめて削除済み（並び順のまま）', () => {
+  it('チェック済みの子項目を削除：その親のチェック済みの子だけが、並び順のまま削除済みになり、元に戻せる', () => {
+    const t0: ListTab = { ...tab(), todo: [P('a', [C('a1'), C('a2', true), C('a3', true)]), P('b', [C('b1', true)])] };
+    let t = clearDoneChildren(t0, 'a', T0);
+    expect(t.todo).toEqual([P('a', [C('a1')]), P('b', [C('b1', true)])]);
+    expect(t.done).toEqual(t0.done);
+    expect(removedItems(t)).toEqual(['a2', 'a3'].map(id => ({ item: P(id, [], true), deletedAt: T0, parentId: 'a' })));
+    t = restoreItem(restoreItem(t, 'a2'), 'a3');
+    expect(t.todo).toEqual(t0.todo);
+    expect(clearDoneChildren(tab(), 'd', T0)).toEqual(tab()); // チェック済みの親・子のない親には何もしない
+    expect(clearDoneChildren(tab(), 'b', T0).removed).toBeUndefined();
+  });
+  it('チェック済みを削除：まとめて削除済み（並び順のまま）', () => {
     const t = clearDone(deleteItem(tab(), 'b', T0), T0 + 5);
     expect(t.done).toEqual([]);
     expect(removedItems(t).map(r => [r.item.id, r.item.done, r.deletedAt])).toEqual([['d', true, T0 + 5], ['e', true, T0 + 5], ['b', false, T0]]);
