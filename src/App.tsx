@@ -1855,6 +1855,9 @@ const CHANGELOG: readonly ChangelogDay[] = [
     '交通ICに、PASMO と Suica を合わせた「すべて」の表示を追加し、開いたときは「すべて」を表示するようにしました',
     '交通ICで、月ごとのチャージと利用の合計を表示するようにしました',
   ] },
+  { date: '2026.12.30', items: [
+    '交通ICの画面で、残高とその月のチャージ・利用の合計を上にまとめ、その下に明細を新しい順で表示するようにしました',
+  ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
   const body = useRef<HTMLDivElement>(null);
@@ -1883,27 +1886,47 @@ function cashMonthLabel(month: string, today: string, withYear = false): string 
 const Yen = ({ value, className = '' }: { value: number; className?: string }) =>
   <span className={`cash-yen ${className}${value < 0 ? ' minus' : ''}`}>{formatYen(value)}</span>;
 const kindLabel = (kind: CashKind, words = CASH_WORDS) => words[kind];
-/** 1か月分の表示：月初の残高、記録（古い順）、最後の残高（今月は「現在の残高」、過去の月は「月末の残高」）。check は現在の残高の右に置く残高チェック。
- * 交通IC（words.card がある）では、一番下に月ごとのチャージ・利用の合計も出す。cardName は行に出すカードの名前（「すべて」のときだけ）、note は残高の下の小さなお知らせ。 */
-function CashMonthBlock({ summary, words, today, lastLabel, preview = false, onEdit, check, cardName, note }: { summary: CashMonth; words: CashWords; today: string; lastLabel: string; preview?: boolean; onEdit: (r: CashRecord) => void; check?: ReactNode; cardName?: (r: CashRecord) => string; note?: string }) {
+type CashMonthProps = {
+  summary: CashMonth; words: CashWords; today: string; preview?: boolean; onEdit: (r: CashRecord) => void;
+  /** 最後の残高の名前（今月は「現在の残高」、過去の月は月末の残高）。 */
+  lastLabel: string;
+};
+/** 記録のカード。渡した順に並べる。cardName は行に出すカードの名前（交通ICの「すべて」のときだけ）。 */
+function CashRecords({ records, empty, words, preview, onEdit, cardName }: { records: CashRecord[]; empty: string; words: CashWords; preview: boolean; onEdit: (r: CashRecord) => void; cardName?: (r: CashRecord) => string }) {
+  return <div className="card cash-records">
+    {records.length ? records.map(r => {
+      const [, m, d] = r.date.split('-').map(Number), card = cardName?.(r);
+      return <button key={`${card ?? ''}${r.id}`} type="button" className="cash-row" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : () => onEdit(r)}
+        aria-label={`${m}/${d}　${r.memo ? `${r.memo}　` : ''}${card ? `${card}　` : ''}${formatYen(r.amount)}　${kindLabel(r.kind, words)}`}>
+        <span className="cash-date">{m}/{d}</span>
+        <span className="cash-memo">{r.memo}{card && <span className="bal-sub">{card}</span>}</span>
+        <span className="cash-money"><span className="cash-yen">{formatYen(r.amount)}</span><span className={`cash-kind ${r.kind}`}>{kindLabel(r.kind, words)}</span></span>
+      </button>;
+    }) : <div className="cash-empty">{empty}</div>}
+  </div>;
+}
+/** 現金管理の1か月分：月初の残高、記録（古い順）、最後の残高。check は現在の残高の右に置く残高チェック。 */
+function CashMonthBlock({ summary, words, today, lastLabel, preview = false, onEdit, check }: CashMonthProps & { check?: ReactNode }) {
   const name = cashMonthLabel(summary.month, today);
   return <>
     <div className="cash-opening"><span>{name}の月初の残高</span><Yen value={summary.opening} /></div>
-    <div className="card cash-records">
-      {summary.records.length ? summary.records.map(r => {
-        const [, m, d] = r.date.split('-').map(Number), card = cardName?.(r);
-        return <button key={`${card ?? ''}${r.id}`} type="button" className="cash-row" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : () => onEdit(r)}
-          aria-label={`${m}/${d}　${r.memo ? `${r.memo}　` : ''}${card ? `${card}　` : ''}${formatYen(r.amount)}　${kindLabel(r.kind, words)}`}>
-          <span className="cash-date">{m}/{d}</span>
-          <span className="cash-memo">{r.memo}{card && <span className="bal-sub">{card}</span>}</span>
-          <span className="cash-money"><span className="cash-yen">{formatYen(r.amount)}</span><span className={`cash-kind ${r.kind}`}>{kindLabel(r.kind, words)}</span></span>
-        </button>;
-      }) : <div className="cash-empty">{name}の記録はありません</div>}
-    </div>
+    <CashRecords records={summary.records} empty={`${name}の記録はありません`} words={words} preview={preview} onEdit={onEdit} />
     <div className="cash-last"><div className="cash-last-label">{lastLabel}</div><Yen value={summary.closing} className="cash-last-value" />{check}</div>
-    {note && <p className="cash-last-note">{note}</p>}
-    {words.card && <div className="cash-totals">{([['in', summary.inTotal], ['out', summary.outTotal]] as const).map(([k, total]) =>
-      <div key={k}><span>{name}の{words[k]}</span><span className={`cash-total ${k}`}>{formatYen(total)}</span></div>)}</div>}
+  </>;
+}
+/** 交通ICの1か月分：残高と合計のカード、明細（新しい順。同じ日は後から追加したものが上）。note は残高の下の小さなお知らせ。 */
+function IcMonthBlock({ summary, words, today, lastLabel, preview = false, onEdit, cardName, note }: CashMonthProps & { cardName?: (r: CashRecord) => string; note?: string }) {
+  const name = cashMonthLabel(summary.month, today);
+  return <>
+    <section className="card ic-summary" aria-label="残高と合計">
+      <div className="ic-line opening"><span>{name}の月初の残高</span><Yen value={summary.opening} /></div>
+      <div className="ic-line in"><span>{name}の{words.in}</span><span className="cash-total in">{formatYen(summary.inTotal)}</span></div>
+      <div className="ic-line out"><span>{name}の{words.out}</span><span className="cash-total out">{formatYen(summary.outTotal)}</span></div>
+      <div className="ic-line last"><span>{lastLabel}</span><Yen value={summary.closing} className="cash-last-value" /></div>
+      {note && <p className="cash-last-note">{note}</p>}
+    </section>
+    <h2 className="ic-heading">明細</h2>
+    <CashRecords records={[...summary.records].reverse()} empty={`${name}の記録はありません`} words={words} preview={preview} onEdit={onEdit} cardName={cardName} />
   </>;
 }
 /** 残高チェック：財布の中身と現在の残高を照合した印と、照合した日付（今年でなければ年も付ける）。押すたびに付け外しする。 */
@@ -1927,17 +1950,20 @@ function CashView({ cash, words, today, preview, scrollKey, onStart, onAdd, onEd
 }) {
   const root = useRef<HTMLDivElement>(null), form = useRef<HTMLFormElement>(null);
   const [text, setText] = useState(''), { error, saving, run } = useSubmit();
-  // 開いたときは一番下（最新の記録と現在の残高）から表示する。タブ切り替えの動きの間は画面の大きさが変わることがあるため、動きが終わったらもう一度
+  const ic = !!words.card;
+  // 交通ICは、開いたとき・カードを切り替えたとき（key が変わる）に一番上から表示する。記録を追加しても動かさない。
+  // 現金管理は、開いたときは一番下（最新の記録と現在の残高）から表示する。タブ切り替えの動きの間は画面の大きさが変わることがあるため、動きが終わったらもう一度
   useLayoutEffect(() => {
     const peek = (root.current ?? form.current)?.closest<HTMLElement>('.peek');
-    if (peek) { peek.scrollTop = peek.scrollHeight; return; }
+    if (peek) { peek.scrollTop = ic ? 0 : peek.scrollHeight; return; }
     if (preview) return;
+    if (ic) { window.scrollTo(0, 0); return; }
     const toBottom = () => window.scrollTo(0, document.documentElement.scrollHeight);
     toBottom();
     let alive = true;
     void Promise.all(document.getAnimations().map(a => a.finished.catch(() => {}))).then(() => { if (alive) toBottom(); });
     return () => { alive = false; };
-  }, [scrollKey, cash.start === null]);
+  }, [ic ? 0 : scrollKey, cash.start === null]);
   if (cash.start === null && guide) return <div ref={root} className="cash-start"><p className="cash-start-text">{guide}</p></div>;
   if (cash.start === null) {
     const start = parseYen(text, true);
@@ -1950,9 +1976,10 @@ function CashView({ cash, words, today, preview, scrollKey, onStart, onAdd, onEd
       {error && <p className="field-error" role="alert">{error}</p>}
     </form>;
   }
+  const month: CashMonthProps = { summary: cashMonth(cash, today.slice(0, 7)), words, today, lastLabel: '現在の残高', preview, onEdit };
   return <div ref={root} className="cash">
-    <CashMonthBlock summary={cashMonth(cash, today.slice(0, 7))} words={words} today={today} lastLabel="現在の残高" preview={preview} onEdit={onEdit} cardName={cardName} note={note}
-      check={onCheck && <CashCheck checkedAt={cash.checkedAt} today={today} preview={preview} onToggle={onCheck} />} />
+    {ic ? <IcMonthBlock {...month} cardName={cardName} note={note} />
+      : <CashMonthBlock {...month} check={onCheck && <CashCheck checkedAt={cash.checkedAt} today={today} preview={preview} onToggle={onCheck} />} />}
     <div className="cash-spacer cash-spacer-tight" />
     <button type="button" className="fab" aria-label={`${words.out}・${words.in}を記録`} tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : onAdd}><Icon name="add" size={28} /></button>
   </div>;
@@ -1962,7 +1989,7 @@ function icNote(data: Data, scope: CashScope): string | undefined {
   const missing = IC_CARDS.filter(c => data.ic[c.id].start === null);
   return scope === 'all' && missing.length === 1 ? `${missing[0].name}は最初の残高が未入力のため、0円として合計しています` : undefined;
 }
-/** 交通ICタブ：「すべて」・PASMO・Suica の切り替えと、選んでいるものの現金管理と同じ画面。切り替えは、記録が多くても見えるよう、タブ列のすぐ下に留める。 */
+/** 交通ICタブ：「すべて」・PASMO・Suica の切り替えと、選んでいるものの残高・明細。切り替えは、下へスクロールしても見えるよう、タブ列のすぐ下に留める。 */
 function IcView({ card, preview, onCard, children }: { card: IcScope; preview: boolean; onCard: (card: IcScope) => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -2072,7 +2099,8 @@ function CashPast({ cash, words, today, cardName, note, onEdit, onClear, onBack 
     </Screen>
     {month && <Screen title={`${prefix}${cashMonthLabel(month, today, true)}`} onBack={() => setMonth(null)}>
       <div className="screen-body cash cash-detail">
-        <CashMonthBlock summary={cashMonth(cash, month)} words={words} today={today} lastLabel={`${cashMonthLabel(month, today)}の月末の残高`} onEdit={onEdit} cardName={cardName} note={note} />
+        {words.card ? <IcMonthBlock summary={cashMonth(cash, month)} words={words} today={today} lastLabel={`${cashMonthLabel(month, today)}末の残高`} onEdit={onEdit} cardName={cardName} note={note} />
+          : <CashMonthBlock summary={cashMonth(cash, month)} words={words} today={today} lastLabel={`${cashMonthLabel(month, today)}の月末の残高`} onEdit={onEdit} />}
       </div>
     </Screen>}
   </>;
@@ -2607,7 +2635,7 @@ export default function App() {
   const [dailyEditor, setDailyEditor] = useState(false), [recEditor, setRecEditor] = useState(false);
   const [ruleDetail, setRuleDetail] = useState<{ id: string; isNew: boolean; origName: string } | null>(null);
   const [recScroll, setRecScroll] = useState(0);   // 増やすと、定期タブを直近の未実行の予定の位置へスクロールする
-  // 現金管理・交通IC（表示しているほうが対象。下の cashKey）：入力カード、最初の残高の変更、「前月以前」の画面、過去のデータの削除の確認。cashScroll を増やすと一番下へスクロールする
+  // 現金管理・交通IC（表示しているほうが対象。下の cashKey）：入力カード、最初の残高の変更、「前月以前」の画面、過去のデータの削除の確認。cashScroll を増やすと、現金管理を一番下へスクロールする
   // 残高確認（ほかのデータとは別のキーに保存する）：データ、全画面の画面、入力カード・確認カード
   const [balance, setBalance] = useState<Balance>(emptyBalance), balanceRef = useRef(balance);
   const [balanceScreen, setBalanceScreen] = useState<'past' | 'accounts' | 'rules' | null>(null), [balanceCard, setBalanceCard] = useState<BalanceCardState | null>(null);
@@ -3387,11 +3415,11 @@ export default function App() {
         setToast('元に戻しました');
       }} />;
     })()}
-    {data && cashPastOpen && <CashPast cash={cashOf(data, cashKey)} words={words} today={today} cardName={cashKey === 'all' ? r => icName(icCardOf(data, r)) : undefined} note={icNote(data, cashKey)} onEdit={r => ctx.openCash(r)} onClear={() => setCashClearing(true)} onBack={() => setCashPastOpen(false)} />}
+    {data && cashPastOpen && <CashPast cash={cashOf(data, cashKey)} words={words} today={today} cardName={cashKey === 'all' ? r => icName(icCardOf(data, r)) : undefined} note={icNote(data, cashKey)} onEdit={r => ctx.openCash(r)} onClear={() => setCashClearing(true)} onBack={() => { setCashPastOpen(false); if (cashKey !== 'cash') window.scrollTo(0, 0); }} />}
     {data && cashEditor && <CashEditor key={cashEditor.record.id} state={cashEditor} data={data} today={today} onCancel={() => setCashEditor(null)}
       onSave={async (record, key) => {
         await commitNow(moveCashRecord(dataRef.current!, record, todayKey(), cashEditor.key, key)); setCashEditor(null);
-        if (cashEditor.mode === 'new') setCashScroll(n => n + 1); // 追加した記録と現在の残高が見えるように
+        if (cashEditor.mode === 'new') setCashScroll(n => n + 1); // 追加した記録と現在の残高が見えるように（現金管理だけ）
       }}
       onDelete={async () => { await commitNow(removeCashRecord(dataRef.current!, cashEditor.record.id, cashEditor.key)); setCashEditor(null); }} />}
     {data && cashStartOpen && cashKey !== 'all' && <CashStartEditor cash={cashOf(data, cashKey)} words={words} onCancel={() => setCashStartOpen(false)}

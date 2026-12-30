@@ -912,13 +912,16 @@ textarea.text {
 /* 交通IC：カードの切り替え（形と色は、ほかの選択ボタンと同じ） */
 .ic-cards { position: sticky; top: 0; z-index: 5; margin: 0 -12px 8px; padding: 4px 20px 8px; background: var(--bg); }
 .ic-cards button { min-height: 44px; font-size: 15px; }
-.cash-last-note { margin: 2px 8px 0; font-size: 12px; line-height: 1.5; color: var(--text-sub); }
-/* 交通IC：月ごとのチャージ・利用の合計。残高とは線で分ける */
-.cash-totals { margin: 14px 8px 0; padding-top: 10px; border-top: 1px solid var(--s-border); display: grid; gap: 4px; font-size: 14px; color: var(--text-sub); }
-.cash-totals > div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 12px; }
-.cash-total { margin-left: auto; font-size: 17px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+/* 交通IC：残高と合計のカード。現在の残高は線で分けて大きくする */
+.ic-summary { flex: none; padding: 12px 14px; }
+.ic-line { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 12px; padding: 4px 0; font-size: 14px; color: var(--text-sub); }
+.ic-line .cash-yen, .cash-total { margin-left: auto; font-size: 17px; font-variant-numeric: tabular-nums; white-space: normal; overflow-wrap: anywhere; text-align: right; }
 .cash-total.in { color: var(--s-saturday); }
 .cash-total.out { color: var(--red); }
+.ic-line.last { margin-top: 8px; padding: 10px 0 0; border-top: 1px solid var(--s-border); }
+.ic-line.last .cash-last-value { margin-top: 0; font-size: 28px; }
+.cash-last-note { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: var(--text-sub); }
+.ic-heading { margin: 8px 8px 8px; font-size: 14px; font-weight: 500; color: var(--text-sub); }
 .cash-spacer { flex: none; height: calc(96px + env(safe-area-inset-bottom)); }
 .cash-spacer-tight { height: calc(84px + env(safe-area-inset-bottom)); } /* 現金管理：＋ ボタン（下から76px）と重ならない分だけ */
 .cash-start { padding: 8px 8px 0; }

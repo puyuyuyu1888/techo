@@ -963,7 +963,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     await sheet(page).getByRole('button', { name: '更新履歴' }).click();
     const history = page.getByRole('dialog', { name: '更新履歴' });
     // 統合前の2つのアプリの履歴（古い順）と、最後に統合の記録。開いたときは一番下（最新）が見える
-    await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15', '2026.12.16', '2026.12.18', '2026.12.19', '2026.12.20', '2026.12.25', '2026.12.26', '2026.12.27', '2026.12.28']);
+    await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15', '2026.12.16', '2026.12.18', '2026.12.19', '2026.12.20', '2026.12.25', '2026.12.26', '2026.12.27', '2026.12.28', '2026.12.30']);
     const days = await history.locator('.changelog-day h2').allInnerTexts();
     expect(days).toEqual([...days].sort());
     const entriesOn = (date: string) => history.locator('.changelog-day').filter({ has: page.getByRole('heading', { name: date, exact: true }) }).locator('li');
@@ -976,7 +976,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '日曜日に、その週のバックアップがまだのときはお知らせを出し、すぐに書き出せるようにしました',
       '新しく始めたときに、バックアップのファイルから元に戻せるようにしました',
     ]);
-    await expect(history.locator('.changelog-day li')).toHaveCount(111);
+    await expect(history.locator('.changelog-day li')).toHaveCount(112);
     await expect(entriesOn('2026.12.26')).toHaveText([
       '「亀崎駅出発」を入れると10分前に「出発」を、「出発」を入れると90分前に「起床」を、自動で追加するようにしました',
       '「起床」と「出発」の間の経過時間に、「準備」が自動で入るようにしました',
@@ -1000,6 +1000,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '交通ICに、PASMO と Suica を合わせた「すべて」の表示を追加し、開いたときは「すべて」を表示するようにしました',
       '交通ICで、月ごとのチャージと利用の合計を表示するようにしました',
     ]);
+    await expect(entriesOn('2026.12.30')).toHaveText(['交通ICの画面で、残高とその月のチャージ・利用の合計を上にまとめ、その下に明細を新しい順で表示するようにしました']);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
@@ -6050,7 +6051,7 @@ test.describe('交通IC', () => {
     await begin('1000');
     await record('PASMO', '178', '電車');
     await record('PASMO', '3000', '駅', true);
-    expect(await rows(page)).toEqual(['12/27　電車　178円　利用', '12/27　駅　3,000円　チャージ']);
+    expect(await rows(page)).toEqual(['12/27　駅　3,000円　チャージ', '12/27　電車　178円　利用']);
     await expect(now(page)).toHaveText('3,822円');
     const color = (s: string) => page.locator(s).first().evaluate(e => getComputedStyle(e).color);
     const cssVar = (name: string) => page.evaluate(n => { const e = document.createElement('span'); e.style.color = `var(${n})`; document.body.append(e); const c = getComputedStyle(e).color; e.remove(); return c; }, name);
@@ -6071,7 +6072,7 @@ test.describe('交通IC', () => {
     await expect(now(page)).toHaveText('200円');
     await card(page, 'PASMO').tap();
     await expect(now(page)).toHaveText('3,822円');
-    await page.locator('.page .cash-row').first().tap();
+    await page.getByRole('button', { name: '12/27　電車' }).tap();
     await dialog(page, 'PASMOの記録の修正').getByRole('button', { name: '削除' }).click();
     await dialog(page, 'PASMOの記録を削除').getByRole('button', { name: '削除' }).click();
     await expect(now(page)).toHaveText('4,000円');
@@ -6120,16 +6121,16 @@ test.describe('交通IC', () => {
     await all();
   });
 
-  const totals = (page: Page, root = '.page') => page.locator(`${root} .cash-totals > div`);
-  const opening = (page: Page) => page.locator('.page .cash-opening .cash-yen');
+  const totals = (page: Page, root = '.page') => page.locator(`${root} .ic-line.in, ${root} .ic-line.out`);
+  const opening = (page: Page) => page.locator('.page .ic-line.opening .cash-yen');
 
   test('「すべて」：残高は2枚の合計、記録は混ぜてカードの名前を出す。月ごとのチャージ・利用の合計。現金管理には出ない', async ({ page }) => {
     await put(page, d => { FULL(d); d.ic.pasmo.records.push(R('p4', '2026-12-02', 'in', 1000, 'チャージ機')); });
     await tab(page).click();
     await expect(opening(page)).toHaveText('4,200円');
     await expect(now(page)).toHaveText('7,022円');
-    expect(await rows(page)).toEqual(['12/2　チャージ機　PASMO　1,000円　チャージ', '12/27　電車　PASMO　178円　利用', '12/27　駅　Suica　2,000円　チャージ']);
-    await expect(page.locator('.page .cash-row .bal-sub')).toHaveText(['PASMO', 'PASMO', 'Suica']);
+    expect(await rows(page)).toEqual(['12/27　駅　Suica　2,000円　チャージ', '12/27　電車　PASMO　178円　利用', '12/2　チャージ機　PASMO　1,000円　チャージ']);
+    await expect(page.locator('.page .cash-row .bal-sub')).toHaveText(['Suica', 'PASMO', 'PASMO']);
     await expect(totals(page)).toHaveText(['12月のチャージ3,000円', '12月の利用178円']);
     await expect(page.locator('.page .cash-last-note')).toHaveCount(0);
     const color = (s: string) => page.locator(s).first().evaluate(e => getComputedStyle(e).color);
@@ -6137,16 +6138,93 @@ test.describe('交通IC', () => {
     expect(await color('.page .cash-total.out')).toBe(await color('.page .cash-kind.out'));
     await card(page, 'PASMO').tap();
     await expect(totals(page)).toHaveText(['12月のチャージ1,000円', '12月の利用178円']);
-    expect(await rows(page)).toEqual(['12/2　チャージ機　1,000円　チャージ', '12/27　電車　178円　利用']);
+    expect(await rows(page)).toEqual(['12/27　電車　178円　利用', '12/2　チャージ機　1,000円　チャージ']);
     await expect(page.locator('.page .bal-sub')).toHaveCount(0);
     await card(page, 'Suica').tap();
     await expect(totals(page)).toHaveText(['12月のチャージ2,000円', '12月の利用0円']);
     // 現金管理：合計も、カードの名前も、前月以前の「入金の合計」も出ない
     await page.getByRole('tab', { name: '現金管理' }).click();
     await expect(page.locator('.page .cash-check')).toBeVisible();
-    await expect(page.locator('.page .cash-totals, .page .ic-cards, .page .bal-sub, .page .cash-last-note')).toHaveCount(0);
+    await expect(page.locator('.page .ic-summary, .page .ic-heading, .page .ic-cards, .page .bal-sub, .page .cash-last-note')).toHaveCount(0);
     await page.locator('.page .cash-row').tap();
     await expect(dialog(page, '記録の修正').getByRole('radio')).toHaveText(['出金', '入金']);
+  });
+
+  test('並びは、切り替え・残高と合計のカード・明細（新しい順、同じ日は後から追加したものが上）。現金管理は今までどおり古い順で一番下から', async ({ page }) => {
+    const many = (n: number, id: string) => Array.from({ length: n }, (_, i) => R(`${id}${i}`, '2026-12-10', 'out', 1, `${id}${i}`));
+    await put(page, d => {
+      d.cash = { start: 100, records: [R('c1', '2026-12-05', 'out', 1, '先'), ...many(30, 'c'), R('c9', TODAY, 'out', 1, '後')] };
+      d.ic.pasmo = { start: 5000, records: [R('a', TODAY, 'out', 10, '一'), R('b', '2026-12-01', 'in', 1000, '月初'), R('c', TODAY, 'out', 20, '二'), ...many(30, 'p'), R('old', '2026-11-30', 'in', 1, '前')] };
+      d.ic.suica = { start: 7000, records: [] };
+    });
+    const y = () => page.evaluate(() => Math.round(scrollY)), down = async (to = 400) => { await page.evaluate(v => window.scrollTo(0, v), to); expect(await y()).toBe(to); };
+    await tab(page).click();
+    expect(await y()).toBe(0);
+    expect(await page.locator('.page .content').evaluate(el => [...el.querySelectorAll('.ic-cards, .ic-line, .ic-heading, .cash-records')].map(e => e.className.replace('cash-kinds bal-every ', '')))).toEqual(['ic-cards', 'ic-line opening', 'ic-line in', 'ic-line out', 'ic-line last', 'ic-heading', 'card cash-records']);
+    await expect(page.locator('.page .ic-heading')).toHaveText('明細');
+    await expect(page.locator('.page .ic-line')).toHaveText(['12月の月初の残高12,001円', '12月のチャージ1,000円', '12月の利用60円', '現在の残高12,941円']);
+    const size = (s: string) => page.locator(s).evaluate(e => parseFloat(getComputedStyle(e).fontSize));
+    expect(await size('.page .ic-line.last .cash-yen')).toBeGreaterThan(await size('.page .ic-line.opening .cash-yen'));
+    await expect(page.locator('.page .ic-line.last')).toHaveCSS('border-top-width', '1px');
+    // 切り替えると一番上から
+    await down();
+    await card(page, 'PASMO').tap();
+    await expect(card(page, 'PASMO')).toHaveAttribute('aria-checked', 'true');
+    expect(await y()).toBe(0);
+    const names = async () => (await rows(page)).map(r => r!.split('　').slice(0, 2).join(' '));
+    expect((await names()).slice(0, 4)).toEqual(['12/27 二', '12/27 一', '12/10 p29', '12/10 p28']);
+    expect((await names()).at(-1)).toBe('12/1 月初');
+    await expect(page.locator('.page .ic-line')).toHaveText(['12月の月初の残高5,001円', '12月のチャージ1,000円', '12月の利用60円', '現在の残高5,941円']);
+    // 追加・修正・削除の後は、その場の位置のまま
+    await down();
+    await add(page).tap();
+    await dialog(page, 'PASMOの記録').getByLabel('金額', { exact: true }).fill('5');
+    await dialog(page, 'PASMOの記録').getByLabel('内容').fill('三');
+    await dialog(page, 'PASMOの記録').getByRole('button', { name: '決定' }).click();
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    expect((await names()).slice(0, 3)).toEqual(['12/27 三', '12/27 二', '12/27 一']);
+    const near = async (at: number) => { await page.waitForTimeout(100); expect(Math.abs(await y() - at)).toBeLessThanOrEqual(80); }; // 1行分は、見えている行を保つためにずれることがある
+    await near(400);
+    let at = await y();
+    await page.getByRole('button', { name: '12/10　p22　' }).tap();
+    await dialog(page, 'PASMOの記録の修正').getByLabel('金額', { exact: true }).fill('9');
+    await dialog(page, 'PASMOの記録の修正').getByRole('button', { name: '決定' }).click();
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    await near(at);
+    at = await y();
+    await page.getByRole('button', { name: '12/10　p22　' }).tap();
+    await dialog(page, 'PASMOの記録の修正').getByRole('button', { name: '削除' }).click();
+    await dialog(page, 'PASMOの記録を削除').getByRole('button', { name: '削除' }).click();
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    await near(at);
+    // 前月以前から戻ると一番上から
+    await menuItem(page, '前月以前の記録');
+    await page.goBack();
+    await expect(page.locator('.screen')).toHaveCount(0);
+    expect(await y()).toBe(0);
+    // 記録がない月
+    await card(page, 'Suica').tap();
+    await expect(page.locator('.page .cash-empty')).toHaveText('12月の記録はありません');
+    await expect(page.locator('.page .ic-line')).toHaveText(['12月の月初の残高7,000円', '12月のチャージ0円', '12月の利用0円', '現在の残高7,000円']);
+    // 現金管理は変わらない：月初の残高・記録（古い順）・現在の残高の順で、一番下から
+    await page.getByRole('tab', { name: '現金管理' }).click();
+    await expect(page.locator('.page .cash-check')).toBeVisible();
+    expect(await page.locator('.page .cash > *').evaluateAll(els => els.slice(0, 3).map(e => e.className))).toEqual(['cash-opening', 'card cash-records', 'cash-last']);
+    expect([(await names())[0], (await names()).at(-1)]).toEqual(['12/5 先', '12/27 後']);
+    await expect.poll(() => page.evaluate(() => Math.abs(document.documentElement.scrollHeight - innerHeight - scrollY) <= 1 && scrollY > 0)).toBe(true);
+    // 下までスクロールしたタブから移っても、スワイプで移っても、交通ICは一番上から
+    await tab(page).click();
+    expect(await y()).toBe(0);
+    await down();
+    await swipe(page, 250); await swipe(page, -250);
+    await expect(activeTab(page)).toHaveText('交通IC');
+    expect(await y()).toBe(0);
+    await down();
+    await expect.poll(() => savedActive(page)).toBe('ic');
+    await page.reload();
+    await expect(now(page)).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await y()).toBe(0);
   });
 
   test('「すべて」：片方だけ最初の残高がないときは0円として合計して知らせ、そのカードには追加できない', async ({ page }) => {
@@ -6226,9 +6304,10 @@ test.describe('交通IC', () => {
     await expect(past.locator('.cash-month-row')).toHaveText(['2026年11月月末の残高 4,200円チャージの合計 3,000円利用の合計 100円', '2026年10月月末の残高 1,300円チャージの合計 0円利用の合計 200円']);
     await past.locator('.cash-month-row').first().click();
     const month = dialog(page, 'すべて 2026年11月');
-    await expect(month.locator('.cash-row .bal-sub')).toHaveText(['PASMO', 'Suica']);
-    await expect(month.locator('.cash-totals > div')).toHaveText(['11月のチャージ3,000円', '11月の利用100円']);
-    await month.locator('.cash-row').last().click();
+    await expect(month.locator('.cash-row .bal-sub')).toHaveText(['Suica', 'PASMO']);
+    await expect(month.locator('.ic-line')).toHaveText(['11月の月初の残高1,300円', '11月のチャージ3,000円', '11月の利用100円', '11月末の残高4,200円']);
+    expect(await month.locator('.cash-detail > *').evaluateAll(els => els.map(e => e.className))).toEqual(['card ic-summary', 'ic-heading', 'card cash-records']);
+    await month.locator('.cash-row').first().click();
     await expect(dialog(page, 'Suicaの記録の修正').getByRole('radio', { name: 'Suica' })).toHaveAttribute('aria-checked', 'true');
     await page.goBack(); await page.goBack();
     await expect(month).toHaveCount(0);
@@ -6272,7 +6351,7 @@ test.describe('交通IC', () => {
     await expect(suicaPast.locator('.cash-none')).toBeVisible();
     await page.goBack();
     await expect(now(page)).toHaveText('2,400円');
-    await expect(page.locator('.page .cash-opening .cash-yen')).toHaveText('400円');
+    await expect(opening(page)).toHaveText('400円');
     await expect.poll(async () => (await savedData(page)).ic).toEqual({ pasmo: before.ic.pasmo, suica: { start: 400, records: [before.ic.suica.records[1]] } });
     await menuItem(page, '最初の残高を変更');
     const start = dialog(page, 'Suicaの最初の残高');
@@ -6309,7 +6388,7 @@ test.describe('交通IC', () => {
     await expect(now(page)).toHaveText('6,022円');
   });
 
-  for (const width of [320, 390, 412]) test(`幅 ${width}px：切り替え・記録・カードが崩れない。記録が多くても一番下から表示し、切り替えは見えたまま`, async ({ page }) => {
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：切り替え・残高と合計・明細・カードが崩れない。下へスクロールしても切り替えは見えたままで、最後の行は ＋ に隠れない`, async ({ page }) => {
     const errors: string[] = [];
     page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
     page.on('pageerror', e => errors.push(String(e)));
@@ -6322,10 +6401,11 @@ test.describe('交通IC', () => {
     const settle = () => page.waitForFunction(() => document.getAnimations().length === 0);
     const inside = (sel: string) => page.locator(sel).evaluateAll(els => document.documentElement.scrollWidth <= innerWidth && els.length > 0 && els.every(e => { const r = e.getBoundingClientRect(); return r.left >= -0.5 && r.right <= innerWidth + 0.5; }));
     await settle();
-    expect(await inside('.page .ic-cards button, .page .cash-row *, .page .cash-totals *')).toBe(true);
+    expect(await inside('.page .ic-cards button, .page .cash-row *, .page .ic-summary, .page .ic-summary *')).toBe(true);
     await expect(page.locator('.page .cash-row .bal-sub')).toHaveCount(31);
-    const clear = async () => { const t = (await page.locator('.page .cash-totals').boundingBox())!, f = (await page.locator('.page .fab').boundingBox())!; expect(t.y + t.height).toBeLessThanOrEqual(f.y + 0.5); };
-    await clear();                                                 // 合計の行は ＋ に隠れない
+    const clear = async () => { await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight)); const t = (await page.locator('.page .cash-row').last().boundingBox())!, f = (await page.locator('.page .fab').boundingBox())!; expect(t.y + t.height).toBeLessThanOrEqual(f.y + 0.5); };
+    await clear();                                                 // 明細の最後の行は ＋ に隠れない
+    await page.evaluate(() => window.scrollTo(0, 0));
     await add(page).tap();
     expect(await inside('dialog[open] section *')).toBe(true);
     await page.goBack();
@@ -6338,16 +6418,14 @@ test.describe('交通IC', () => {
     await page.goBack(); await page.goBack();
     await expect(page.locator('.screen')).toHaveCount(0);
     await card(page, 'Suica').tap();
-    await clear();
     await expect(now(page)).toBeInViewport({ ratio: 1 });
+    await clear();
     await expect(card(page, 'PASMO')).toBeInViewport({ ratio: 1 });
     expect(await inside('.page .ic-cards button, .page .cash-row *')).toBe(true);
     const box = async (sel: string) => (await page.locator(sel).boundingBox())!;
     const bar = await box('.tabbar-wrap'), cards = await box('.page .ic-cards'), b = (await card(page, 'Suica').boundingBox())!;
     expect(Math.abs(cards.y - bar.y - bar.height)).toBeLessThanOrEqual(1);
     expect(b.height).toBeGreaterThanOrEqual(44);
-    const yen = await box('.page .cash-last-value'), fab = await box('.page .fab');
-    expect(yen.y + yen.height).toBeLessThanOrEqual(fab.y + 0.5);
     await add(page).tap();
     expect(await inside('dialog[open] section *')).toBe(true);
     await page.goBack();
