@@ -921,6 +921,10 @@ textarea.text {
 .ic-line.last { margin-top: 8px; padding: 10px 0 0; border-top: 1px solid var(--s-border); }
 .ic-line.last .cash-last-value { margin-top: 0; font-size: 28px; }
 .cash-last-note { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: var(--text-sub); }
+/* 明細の行：内容の色で利用・チャージを見分け、金額は右で揃える（長い内容は折り返し、金額は折り返さない） */
+.ic-item.out { color: var(--red); }
+.ic-item.in { color: var(--s-saturday); }
+.ic-amount { flex: none; text-align: right; }
 .ic-heading { margin: 8px 8px 8px; font-size: 14px; font-weight: 500; color: var(--text-sub); }
 .cash-spacer { flex: none; height: calc(96px + env(safe-area-inset-bottom)); }
 .cash-spacer-tight { height: calc(84px + env(safe-area-inset-bottom)); } /* 現金管理：＋ ボタン（下から76px）と重ならない分だけ */

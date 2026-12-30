@@ -14,7 +14,7 @@ import {
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup, emptyBalance,
   accountsTotal, balanceClosing, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, balanceRuleDate, clearBalancePast, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule,
-  icCardOf, moveCashRecord, hasBoldLine, isBoldAt, memoLines, memoOffset, toggleBold, groupBalanceRows, removeBalanceAccount, validateBalance, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, backupDue, isUntouched, shiftMonth, type Balance, type BalanceRule,
+  fillIcMemo, icCardOf, moveCashRecord, hasBoldLine, isBoldAt, memoLines, memoOffset, toggleBold, groupBalanceRows, removeBalanceAccount, validateBalance, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, backupDue, isUntouched, shiftMonth, type Balance, type BalanceRule,
   cashOf, emptyCash, emptyIc, cashMonth, cashOpening, cashPastInfo, cashPastMonths, clearCashPast, formatYen, parseYen, removeCashRecord, saveCashRecord, setCashStart, cashBalance, toggleCashCheck, type CashRecord,
   chosenStartTab, inTodaySchedule, minutesToNext, openStartTab, setStartTab, startTabChoices, TODAY_LEAD_MIN,
 } from './model';
@@ -1063,8 +1063,21 @@ it('「今日の予定」で隠す時刻：直前の時刻（ちょうどを含�
 });
 
 describe('交通IC', () => {
-  const R = (id: string, date: string, kind: 'out' | 'in', amount: number): CashRecord => ({ id, date, kind, amount, memo: '' });
+  const R = (id: string, date: string, kind: 'out' | 'in', amount: number): CashRecord => ({ id, date, kind, amount, memo: kind === 'out' ? '交通費' : '' });
   const T = '2026-12-27';
+  it('内容が空の利用は「交通費」にする（保存・開いたとき・インポート）。チャージと現金管理は空のまま', () => {
+    const blank = (id: string, kind: 'out' | 'in', memo = ''): CashRecord => ({ id, date: T, kind, amount: 1, memo });
+    let d = setCashStart(setCashStart(setCashStart(initialData(), 1, 'pasmo'), 1, 'suica'), 1);
+    for (const key of ['cash', 'pasmo', 'suica'] as const) for (const r of [blank('a', 'out', ' 　'), blank('b', 'in', ' '), blank('c', 'out', ' バス ')]) d = saveCashRecord(d, r, T, key);
+    expect((['cash', 'pasmo', 'suica'] as const).map(k => cashOf(d, k).records.map(r => r.memo))).toEqual([['', '', 'バス'], ['交通費', '', 'バス'], ['交通費', '', 'バス']]);
+    expect(saveCashRecord(d, blank('c', 'out'), T, 'suica').ic.suica.records[2].memo).toBe('交通費');
+    expect(fillIcMemo(d)).toBe(d);
+    const old: Data = { ...d, cash: { start: 1, records: [blank('x', 'out')], checkedAt: 3 }, ic: { pasmo: { start: 1, records: [blank('p', 'out'), blank('q', 'in')] }, suica: { start: 1, records: [blank('s', 'out', '　 '), blank('t', 'out', '電車')] } } };
+    const filled = fillIcMemo(old);
+    expect(filled.ic).toEqual({ pasmo: { start: 1, records: [blank('p', 'out', '交通費'), blank('q', 'in')] }, suica: { start: 1, records: [blank('s', 'out', '交通費'), blank('t', 'out', '電車')] } });
+    expect(filled.cash).toBe(old.cash);
+    expect(parseBackup(serializeBackup(old)).data).toEqual(filled);
+  });
   it('カードごとに別々に計算し、現金管理やもう1枚のカードを変えない。過去のデータの削除も1枚だけ', () => {
     let d = setCashStart(setCashStart(initialData(), 1000, 'pasmo'), 5000);
     expect(d.ic).toEqual({ pasmo: { start: 1000, records: [] }, suica: emptyCash() });

@@ -53,6 +53,8 @@ export const IC_CARDS: readonly { id: IcCard; name: string }[] = [{ id: 'pasmo',
 export const emptyIc = (): Record<IcCard, Cash> => ({ pasmo: emptyCash(), suica: emptyCash() });
 // 現金管理の計算・操作の対象：'cash' は現金管理、それ以外は交通ICのカード。
 export type CashKey = 'cash' | IcCard;
+/** 交通ICで、内容を空にした「利用」に入れる内容。 */
+export const IC_DEFAULT_MEMO = '交通費';
 // 表示の対象。'all' は、交通ICの2枚を表示の上で合わせた「すべて」（データとしては持たない）。
 export type IcScope = 'all' | IcCard;
 export type CashScope = CashKey | IcScope;
@@ -1168,7 +1170,7 @@ export function parseBackup(source: string): { data: Data; balance: Balance } {
   if (!isObject(value) || value.format !== BACKUP_FORMAT) throw new Error('手帳のバックアップではありません。');
   if (value.schemaVersion !== BACKUP_SCHEMA_VERSION) throw new Error('対応していないバックアップの版です。');
   // 残高確認がない・版が違う（口座を分けていない）バックアップは、空の残高確認として読み込む
-  try { return { data: validateData(value.data), balance: isCurrentBalance(value.balance) ? validateBalance(value.balance) : emptyBalance() }; } catch { throw new Error('バックアップの中身が正しくありません。'); }
+  try { return { data: fillIcMemo(validateData(value.data)), balance: isCurrentBalance(value.balance) ? validateBalance(value.balance) : emptyBalance() }; } catch { throw new Error('バックアップの中身が正しくありません。'); }
 }
 
 /** 経過時間の表示：「1時間30分」（0の部分は省略）。 */
@@ -1273,13 +1275,20 @@ export function setCashStart(data: Data, start: number, key: CashKey = 'cash'): 
   if (!Number.isSafeInteger(start) || Math.abs(start) > CASH_MAX) throw new Error('金額を正しく入力してください。');
   return withCash(data, key, { start });
 }
-/** 記録を追加・修正する（同じ ID があれば置き換える）。日付は今日以前ならいつでもよい。 */
+/** 交通ICの、内容が空の「利用」の記録を「交通費」にする（アプリを開いたとき・インポートしたとき）。なければ同じデータを返す。 */
+export function fillIcMemo(data: Data): Data {
+  const empty = (r: CashRecord) => r.kind === 'out' && !r.memo.trim();
+  if (!IC_CARDS.some(c => data.ic[c.id].records.some(empty))) return data;
+  const fill = (cash: Cash): Cash => ({ ...cash, records: cash.records.map(r => empty(r) ? { ...r, memo: IC_DEFAULT_MEMO } : r) });
+  return { ...data, ic: { pasmo: fill(data.ic.pasmo), suica: fill(data.ic.suica) } };
+}
+/** 記録を追加・修正する（同じ ID があれば置き換える）。日付は今日以前ならいつでもよい。交通ICの利用で内容が空なら「交通費」を入れる。 */
 export function saveCashRecord(data: Data, record: CashRecord, today: string, key: CashKey = 'cash'): Data {
   const { start, records } = cashOf(data, key);
   if (start === null) throw new Error('先に最初の残高を入力してください。');
   if (!isDateKey(record.date) || record.date > today) throw new Error('日付は今日までの日を選んでください。');
   if (!Number.isSafeInteger(record.amount) || record.amount < 1 || record.amount > CASH_MAX) throw new Error('金額は1円以上で入力してください。');
-  const rec = { ...record, memo: record.memo.trim() };
+  const rec = { ...record, memo: record.memo.trim() || (key !== 'cash' && record.kind === 'out' ? IC_DEFAULT_MEMO : '') };
   const exists = records.some(r => r.id === rec.id);
   return withCash(data, key, { records: exists ? records.map(r => r.id === rec.id ? rec : r) : [...records, rec] });
 }

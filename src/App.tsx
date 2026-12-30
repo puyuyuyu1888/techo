@@ -12,7 +12,7 @@ import {
   saveTitle, setDay, setElapsedTitle, shiftDay, timelineRows, type Entry, type TitleOption, elapsedDisplay, hasElapsedTitle, fillElapsedTitles, addAutoEntries, withElapsedTitle, type TitleListKey,
   activeTitles, applyPreset, buildAiReview, clearEntries, findPreset, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries,
   removePreset, removeTitle, renamePreset, savePreset, setPresetEntries, upsertEntry, type Preset,
-  changeChecklist, commitCheck, dropEmptyChecks, dropOldChecklists, insertCheck, presetViewChecklist, setCheckText, setPresetChecklist, toggleCheck, type CheckItem,
+  changeChecklist, commitCheck, dropEmptyChecks, fillIcMemo, IC_DEFAULT_MEMO, dropOldChecklists, insertCheck, presetViewChecklist, setCheckText, setPresetChecklist, toggleCheck, type CheckItem,
   backupFilename, parseBackup, serializeBackup,
   cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, toggleCashCheck,
   accountsTotal, BALANCE_YEARS, balanceClosing, balanceDateRange, balanceFromRange, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, balanceAccountUsed, carryTotal, groupBalanceRows, type BalanceGroup, type BalanceRow, type BalanceScope, clearBalancePast, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, type Countdown, backupDue, emptyBalance, isUntouched, isMonthKey,
@@ -1857,6 +1857,8 @@ const CHANGELOG: readonly ChangelogDay[] = [
   ] },
   { date: '2026.12.30', items: [
     '交通ICの画面で、残高とその月のチャージ・利用の合計を上にまとめ、その下に明細を新しい順で表示するようにしました',
+    '交通ICで、内容を空にした利用を「交通費」として記録するようにしました（これまでの記録も「交通費」にしました）',
+    '交通ICの明細の「利用」「チャージ」の文字をなくし、内容の色（利用は赤、チャージは青）で見分けられるようにして、金額を右で揃えました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -1873,11 +1875,11 @@ function Changelog({ onBack }: { onBack: () => void }) {
 
 /* ---------- 現金管理タブ（交通ICタブも、言葉とカード名を変えて同じ部品を使う） ---------- */
 /** 画面に出す言葉。card は交通ICのカード名（現金管理では空）。 */
-type CashWords = { card: string; out: string; in: string; example: string };
-const CASH_WORDS: CashWords = { card: '', out: '出金', in: '入金', example: '例：自販機' };
+type CashWords = { card: string; out: string; in: string; example: Record<CashKind, string> }; // example は、内容の入力欄の薄い文字
+const CASH_WORDS: CashWords = { card: '', out: '出金', in: '入金', example: { out: '例：自販機', in: '例：自販機' } };
 const IC_SCOPES: readonly { id: IcScope; name: string }[] = [{ id: 'all', name: 'すべて' }, ...IC_CARDS];
 const icName = (id: IcScope) => IC_SCOPES.find(c => c.id === id)!.name;
-const cashWords = (key: CashScope): CashWords => key === 'cash' ? CASH_WORDS : { card: icName(key), out: '利用', in: 'チャージ', example: '例：電車' };
+const cashWords = (key: CashScope): CashWords => key === 'cash' ? CASH_WORDS : { card: icName(key), out: '利用', in: 'チャージ', example: { out: IC_DEFAULT_MEMO, in: 'チャージ' } };
 /** 「12月」（今年でなければ「2025年12月」）。 */
 function cashMonthLabel(month: string, today: string, withYear = false): string {
   const [y, m] = month.split('-').map(Number);
@@ -1891,7 +1893,7 @@ type CashMonthProps = {
   /** 最後の残高の名前（今月は「現在の残高」、過去の月は月末の残高）。 */
   lastLabel: string;
 };
-/** 記録のカード。渡した順に並べる。cardName は行に出すカードの名前（交通ICの「すべて」のときだけ）。 */
+/** 記録のカード。渡した順に並べる。交通ICでは、利用・チャージの文字の代わりに内容の色で見分け、金額を右で揃える（内容が空のチャージは「チャージ」と出す）。cardName は行に出すカードの名前（交通ICの「すべて」のときだけ）。 */
 function CashRecords({ records, empty, words, preview, onEdit, cardName }: { records: CashRecord[]; empty: string; words: CashWords; preview: boolean; onEdit: (r: CashRecord) => void; cardName?: (r: CashRecord) => string }) {
   return <div className="card cash-records">
     {records.length ? records.map(r => {
@@ -1899,8 +1901,13 @@ function CashRecords({ records, empty, words, preview, onEdit, cardName }: { rec
       return <button key={`${card ?? ''}${r.id}`} type="button" className="cash-row" tabIndex={preview ? -1 : undefined} onClick={preview ? undefined : () => onEdit(r)}
         aria-label={`${m}/${d}　${r.memo ? `${r.memo}　` : ''}${card ? `${card}　` : ''}${formatYen(r.amount)}　${kindLabel(r.kind, words)}`}>
         <span className="cash-date">{m}/{d}</span>
-        <span className="cash-memo">{r.memo}{card && <span className="bal-sub">{card}</span>}</span>
-        <span className="cash-money"><span className="cash-yen">{formatYen(r.amount)}</span><span className={`cash-kind ${r.kind}`}>{kindLabel(r.kind, words)}</span></span>
+        {words.card ? <>
+          <span className="cash-memo"><span className={`ic-item ${r.kind}`}>{r.memo.trim() || kindLabel(r.kind, words)}</span>{card && <span className="bal-sub">{card}</span>}</span>
+          <span className="cash-yen ic-amount">{formatYen(r.amount)}</span>
+        </> : <>
+          <span className="cash-memo">{r.memo}</span>
+          <span className="cash-money"><span className="cash-yen">{formatYen(r.amount)}</span><span className={`cash-kind ${r.kind}`}>{kindLabel(r.kind, words)}</span></span>
+        </>}
       </button>;
     }) : <div className="cash-empty">{empty}</div>}
   </div>;
@@ -2045,7 +2052,7 @@ function CashEditor({ state, data, today, onSave, onDelete, onCancel }: {
         </div>
         <label className="cash-field"><span>日付</span><input aria-label="日付" type="date" max={today} required value={date} onChange={e => setDate(e.target.value)} /></label>
         <label className="cash-field"><span>金額</span><YenInput inputRef={amountRef} value={amount} label="金額" onChange={setAmount} /></label>
-        <label className="cash-field"><span>内容</span><input aria-label="内容" placeholder={words.example} value={memo} onChange={e => setMemo(e.target.value)} /></label>
+        <label className="cash-field"><span>内容</span><input aria-label="内容" placeholder={words.example[kind]} value={memo} onChange={e => setMemo(e.target.value)} /></label>
         {!dateOk && <p className="field-error">日付は今日までの日を選んでください。</p>}
         <div className="editor-control-row">
           <button className="primary" type="submit" disabled={!ok}>決定</button>
@@ -2746,7 +2753,7 @@ export default function App() {
       showBalance(loadedBalance.balance);
       setNotice(notices.join(''));
       const initial = saver.initialize(loaded.data);
-      let purged = openStartTab(dropEmptyChecks(purgeTrash(initial)));
+      let purged = openStartTab(fillIcMemo(dropEmptyChecks(purgeTrash(initial))));
       // 開くタブ（前回のタブ）が「今日の予定」で、今日に何もなく非表示のときは、カレンダーから開く
       if (purged.activeId === 'today') {
         const now = todayKey(), images = !dayHasSchedule(purged, now) && await countImages(db.current, now).catch(() => 0);

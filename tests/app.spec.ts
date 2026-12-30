@@ -976,7 +976,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '日曜日に、その週のバックアップがまだのときはお知らせを出し、すぐに書き出せるようにしました',
       '新しく始めたときに、バックアップのファイルから元に戻せるようにしました',
     ]);
-    await expect(history.locator('.changelog-day li')).toHaveCount(112);
+    await expect(history.locator('.changelog-day li')).toHaveCount(114);
     await expect(entriesOn('2026.12.26')).toHaveText([
       '「亀崎駅出発」を入れると10分前に「出発」を、「出発」を入れると90分前に「起床」を、自動で追加するようにしました',
       '「起床」と「出発」の間の経過時間に、「準備」が自動で入るようにしました',
@@ -1000,7 +1000,10 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '交通ICに、PASMO と Suica を合わせた「すべて」の表示を追加し、開いたときは「すべて」を表示するようにしました',
       '交通ICで、月ごとのチャージと利用の合計を表示するようにしました',
     ]);
-    await expect(entriesOn('2026.12.30')).toHaveText(['交通ICの画面で、残高とその月のチャージ・利用の合計を上にまとめ、その下に明細を新しい順で表示するようにしました']);
+    await expect(entriesOn('2026.12.30')).toHaveText(['交通ICの画面で、残高とその月のチャージ・利用の合計を上にまとめ、その下に明細を新しい順で表示するようにしました',
+      '交通ICで、内容を空にした利用を「交通費」として記録するようにしました（これまでの記録も「交通費」にしました）',
+      '交通ICの明細の「利用」「チャージ」の文字をなくし、内容の色（利用は赤、チャージは青）で見分けられるようにして、金額を右で揃えました',
+    ]);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
@@ -5993,7 +5996,7 @@ test.describe('交通IC', () => {
   const rows = (page: Page) => page.locator('.page .cash-row').evaluateAll(els => els.map(e => e.getAttribute('aria-label')));
   const dialog = (page: Page, name: string | RegExp) => page.getByRole('dialog', { name, exact: true });
   const add = (page: Page) => page.getByRole('button', { name: '利用・チャージを記録' });
-  const R = (id: string, date: string, kind: 'out' | 'in', amount: number, memo = '') => ({ id, date, kind, amount, memo });
+  const R = (id: string, date: string, kind: 'out' | 'in', amount: number, memo = kind === 'out' ? '交通費' : '') => ({ id, date, kind, amount, memo });
   async function put(page: Page, change: (data: any) => void) {
     await page.clock.setFixedTime(new Date(`${TODAY}T10:00:00+09:00`));
     await open(page);
@@ -6055,8 +6058,8 @@ test.describe('交通IC', () => {
     await expect(now(page)).toHaveText('3,822円');
     const color = (s: string) => page.locator(s).first().evaluate(e => getComputedStyle(e).color);
     const cssVar = (name: string) => page.evaluate(n => { const e = document.createElement('span'); e.style.color = `var(${n})`; document.body.append(e); const c = getComputedStyle(e).color; e.remove(); return c; }, name);
-    expect(await color('.page .cash-kind.out')).toBe(await cssVar('--red'));
-    expect(await color('.page .cash-kind.in')).toBe(await cssVar('--s-saturday'));
+    expect(await color('.page .ic-item.out')).toBe(await cssVar('--red'));
+    expect(await color('.page .ic-item.in')).toBe(await cssVar('--s-saturday'));
     expect(await color('.page .ic-cards .on')).toBe(await cssVar('--accent-text'));
     await expect(page.locator('.page .cash-check')).toHaveCount(0);
     // Suica は別
@@ -6134,8 +6137,8 @@ test.describe('交通IC', () => {
     await expect(totals(page)).toHaveText(['12月のチャージ3,000円', '12月の利用178円']);
     await expect(page.locator('.page .cash-last-note')).toHaveCount(0);
     const color = (s: string) => page.locator(s).first().evaluate(e => getComputedStyle(e).color);
-    expect(await color('.page .cash-total.in')).toBe(await color('.page .cash-kind.in'));
-    expect(await color('.page .cash-total.out')).toBe(await color('.page .cash-kind.out'));
+    expect(await color('.page .cash-total.in')).toBe(await color('.page .ic-item.in'));
+    expect(await color('.page .cash-total.out')).toBe(await color('.page .ic-item.out'));
     await card(page, 'PASMO').tap();
     await expect(totals(page)).toHaveText(['12月のチャージ1,000円', '12月の利用178円']);
     expect(await rows(page)).toEqual(['12/27　電車　178円　利用', '12/2　チャージ機　1,000円　チャージ']);
@@ -6227,6 +6230,117 @@ test.describe('交通IC', () => {
     expect(await y()).toBe(0);
   });
 
+  test('内容が空の利用は「交通費」として保存し、空のチャージは「チャージ」と出すだけ。薄い文字は利用・チャージで変わる', async ({ page }) => {
+    await put(page, d => { d.cash = { start: 10, records: [] }; d.ic.pasmo = { start: 1000, records: [] }; });
+    await tab(page).click();
+    await card(page, 'PASMO').tap();
+    const c = page.locator('dialog[open]'), memo = c.getByLabel('内容'), items = page.locator('.page .ic-item');
+    const saved = async () => (await savedData(page)).ic.pasmo.records.map((r: any) => [r.kind, r.memo]);
+    const ok = async () => { await c.getByRole('button', { name: '決定' }).click(); await expect(c).toHaveCount(0); };
+    await add(page).tap();
+    await expect(memo).toHaveAttribute('placeholder', '交通費');
+    const faint = (l: Locator) => l.evaluate(e => { const s = getComputedStyle(e, '::placeholder'); return [s.color, s.opacity, s.fontSize, s.fontWeight]; });
+    const look = await faint(memo);
+    await c.getByRole('radio', { name: 'チャージ' }).tap();
+    await expect(memo).toHaveAttribute('placeholder', 'チャージ');
+    await c.getByRole('radio', { name: '利用' }).tap();
+    await expect(memo).toHaveAttribute('placeholder', '交通費');
+    await c.getByLabel('金額', { exact: true }).fill('180');
+    await ok();
+    await add(page).tap();
+    await c.getByLabel('金額', { exact: true }).fill('200');
+    await memo.fill(' 　');
+    await ok();
+    await add(page).tap();
+    await c.getByRole('radio', { name: 'チャージ' }).tap();
+    await c.getByLabel('金額', { exact: true }).fill('3000');
+    await ok();
+    expect(await saved()).toEqual([['out', '交通費'], ['out', '交通費'], ['in', '']]);
+    await expect(items).toHaveText(['チャージ', '交通費', '交通費']);
+    // 修正：カードには「交通費」と入っている。空にしても「交通費」になる
+    await page.locator('.page .cash-row').last().tap();
+    await expect(memo).toHaveValue('交通費');
+    await memo.fill('バス'); await ok();
+    await expect(items.last()).toHaveText('バス');
+    await page.locator('.page .cash-row').last().tap();
+    await memo.fill(''); await ok();
+    await expect(items.last()).toHaveText('交通費');
+    await page.locator('.page .cash-row').first().tap();
+    await expect(memo).toHaveValue('');
+    await page.goBack();
+    // 現金管理は今までどおり（薄い文字の見た目も同じ）
+    await page.getByRole('tab', { name: '現金管理' }).click();
+    await page.getByRole('button', { name: '出金・入金を記録' }).tap();
+    await expect(memo).toHaveAttribute('placeholder', '例：自販機');
+    expect(await faint(memo)).toEqual(look);
+    await c.getByRole('radio', { name: '入金' }).tap();
+    await expect(memo).toHaveAttribute('placeholder', '例：自販機');
+    await c.getByLabel('金額', { exact: true }).fill('5');
+    await ok();
+    await expect(page.locator('.page .cash-kind')).toHaveText(['入金']);
+    expect((await savedData(page)).cash.records[0].memo).toBe('');
+  });
+
+  test('今ある記録・インポートした記録：内容が空の利用だけが「交通費」になり、保存される', async ({ page }) => {
+    const OLD = (d: any) => {
+      d.cash = { start: 9, records: [R('x', TODAY, 'out', 1, '')], checkedAt: 5 };
+      d.ic = { pasmo: { start: 1000, records: [R('p1', '2026-11-05', 'out', 200, ''), R('p2', TODAY, 'in', 3000, ''), R('p3', TODAY, 'out', 178, '電車')] }, suica: { start: 500, records: [R('s1', TODAY, 'out', 100, ' 　'), R('s2', TODAY, 'in', 10, ' ')] } };
+    };
+    const memos = async () => { const { ic, cash } = await savedData(page); return [ic.pasmo, ic.suica, cash].map((c: any) => c.records.map((r: any) => r.memo)); };
+    const WANT = [['交通費', '', '電車'], ['交通費', ' '], ['']];
+    await put(page, OLD);
+    await expect.poll(memos).toEqual(WANT);
+    const data = await savedData(page);
+    expect(data.cash.checkedAt).toBe(5);
+    await page.reload();
+    await expect(page.getByRole('tablist')).toBeVisible();
+    expect(await memos()).toEqual(WANT);
+    const old = structuredClone(data); OLD(old);
+    await page.getByLabel('バックアップのファイル').setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ format: 'techo-backup', schemaVersion: 1, data: old })) });
+    await page.locator('dialog[open]').getByRole('button', { name: '置き換える' }).click();
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    expect(await memos()).toEqual(WANT);
+    await tab(page).click();
+    await expect(page.locator('.page .ic-item')).toHaveText(['チャージ', '交通費', '電車', 'チャージ']);
+  });
+
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：明細は内容の色で見分け、桁数や内容の長さが違っても金額が右で揃う。前月以前の月も同じ`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 700 });
+    const make = (day: string) => [R(`a${day}`, day, 'out', 180), R(`b${day}`, day, 'out', 1264, 'とても長い内容の項目'.repeat(4)), R(`c${day}`, day, 'in', 10000, ''), R(`d${day}`, day, 'out', 999999999999, 'W'.repeat(30)), R(`e${day}`, day, 'in', 1111, '駅')];
+    await put(page, d => { d.ic.pasmo = { start: 0, records: [...make('2026-11-10'), ...make(TODAY)] }; d.ic.suica = { start: 0, records: [R('s', TODAY, 'out', 7)] }; });
+    await tab(page).click();
+    const check = async (root: string, count: number) => {
+      const area = page.locator(root);
+      await expect(area.locator('.cash-row')).toHaveCount(count);
+      await expect(area.locator('.cash-kind')).toHaveCount(0);
+      await expect(area.locator('.cash-row .bal-sub')).toHaveCount(count);
+      await expect.poll(() => area.locator('.cash-row').first().evaluate(e => e.getBoundingClientRect().right <= innerWidth)).toBe(true); // 画面が出てくる動きを待つ
+      const got = await area.locator('.cash-row').evaluateAll(rows => {
+        const lum = (c: string) => { const v = c.match(/[\d.]+/g)!.slice(0, 3).map(n => { const x = Number(n) / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
+        const probe = (name: string) => { const e = document.createElement('i'); e.style.color = `var(${name})`; document.body.append(e); const c = getComputedStyle(e).color; e.remove(); return c; };
+        const back = lum(getComputedStyle(document.querySelector('.cash-records')!).backgroundColor), text = probe('--text'), red = probe('--red'), blue = probe('--s-saturday');
+        return rows.map(row => {
+          const item = row.querySelector('.ic-item')!, yen = row.querySelector('.ic-amount')!, node = yen.firstChild as Text, box = row.getBoundingClientRect(), color = getComputedStyle(item).color;
+          const at = (i: number) => { const r = document.createRange(); r.setStart(node, i); r.setEnd(node, i + 1); return r.getBoundingClientRect(); };
+          const last = node.length - 1, memo = row.querySelector('.cash-memo')!.getBoundingClientRect(), amount = yen.getBoundingClientRect();
+          return {
+            yenRight: at(last).right, digitRight: at(last - 1).right, digitWidth: at(last - 1).width, lines: yen.getClientRects().length === 1 && amount.height < 40, white: getComputedStyle(yen).color === text,
+            color: color === red ? 'out' : color === blue ? 'in' : color, kind: item.classList.contains('out') ? 'out' : 'in', contrast: (lum(color) + 0.05) / (back + 0.05), apart: memo.right <= amount.left && memo.width > 30, inside: box.left >= 0 && box.right <= innerWidth,
+          };
+        });
+      });
+      for (const key of ['yenRight', 'digitRight', 'digitWidth'] as const) { const v = got.map(g => g[key]); expect(Math.max(...v) - Math.min(...v)).toBeLessThan(0.1); }
+      for (const g of got) { expect(g).toMatchObject({ lines: true, white: true, color: g.kind, apart: true, inside: true }); expect(g.contrast).toBeGreaterThanOrEqual(4.5); }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+      expect((await area.locator('.cash-row').allInnerTexts()).join()).not.toContain('利用');
+    };
+    await check('.page', 6);
+    if (process.env.TECHO_SHOT) await page.screenshot({ path: `.cache/shots/row-${width}.png` });
+    await menuItem(page, '前月以前の記録');
+    await page.locator('.screen .cash-month-row').click();
+    await check('.screen .cash-detail', 5);
+  });
+
   test('「すべて」：片方だけ最初の残高がないときは0円として合計して知らせ、そのカードには追加できない', async ({ page }) => {
     await put(page, d => { FULL(d); d.ic.suica = { start: null, records: [] }; });
     await tab(page).click();
@@ -6261,7 +6375,7 @@ test.describe('交通IC', () => {
     await box('PASMOの記録').getByRole('radio', { name: 'Suica' }).tap();
     await ok('Suicaの記録');
     await expect(now(page)).toHaveText('5,622円');
-    expect((await savedData(page)).ic.suica.records.at(-1)).toEqual({ id: expect.any(String), date: TODAY, kind: 'out', amount: 400, memo: '' });
+    expect((await savedData(page)).ic.suica.records.at(-1)).toEqual({ id: expect.any(String), date: TODAY, kind: 'out', amount: 400, memo: '交通費' });
     // PASMO の記録を Suica へ移す。合計は変わらない
     await page.getByRole('button', { name: '12/27　電車　PASMO' }).tap();
     await box('PASMOの記録の修正').getByRole('radio', { name: 'Suica' }).tap();
@@ -6342,7 +6456,7 @@ test.describe('交通IC', () => {
     const suicaPast = dialog(page, 'Suica 前月以前');
     await expect(suicaPast.locator('.cash-month-name')).toHaveText(['2026年11月']);
     await suicaPast.locator('.cash-month-row').click();
-    await expect(dialog(page, 'Suica 2026年11月').locator('.cash-row')).toHaveAccessibleName('11/20　100円　利用');
+    await expect(dialog(page, 'Suica 2026年11月').locator('.cash-row')).toHaveAccessibleName('11/20　交通費　100円　利用');
     await page.goBack();
     await suicaPast.getByRole('button', { name: '過去のデータを削除' }).click();
     const confirm = dialog(page, '過去のデータを削除');
