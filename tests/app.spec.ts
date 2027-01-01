@@ -5,7 +5,7 @@ import { WEATHER_URL } from '../src/weather';
 test.describe('タブ列と起動', () => {
   test('初めての起動：固定タブ6つを初期の順に並べ、カレンダーを開く。右端に ⋮', async ({ page }) => {
     await open(page);
-    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '残高確認', '交通IC']);
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '残高確認', '交通IC', '残量']);
     await expect(activeTab(page)).toHaveText('カレンダー');
     await expect(page.getByRole('button', { name: 'メニュー', exact: true })).toBeVisible();
     // カレンダー・予定一覧ではタイトル行を表示しない。毎日・定期では表示する。
@@ -129,7 +129,7 @@ test.describe('メモタブ', () => {
     await page.keyboard.type('買い物');
     await page.keyboard.press('Enter');
     await expect(page.getByRole('heading', { level: 1, name: '買い物' })).toBeVisible();
-    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '残高確認', '交通IC', '買い物']);
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '残高確認', '交通IC', '残量', '買い物']);
     await page.getByRole('textbox', { name: 'メモ' }).fill('牛乳\nパン');
     await expect.poll(async () => (await savedData(page))?.tabs.at(-1)?.text).toBe('牛乳\nパン');
     await page.reload();
@@ -236,7 +236,7 @@ test.describe('メモタブ', () => {
     await expect(area(page)).not.toBeFocused();
     await page.evaluate(() => getSelection()!.removeAllRanges());
     await swipe(page, 250, 0, { x: 100, y: p.y });
-    await expect(activeTab(page)).toHaveText('交通IC');
+    await expect(activeTab(page)).toHaveText('残量');
   });
 
   test('「B」ボタン：入力中だけ出る。カーソルの行・選んだ行をまとめて付け外しし、カーソルは同じ文字に残り、保存される', async ({ page }) => {
@@ -963,7 +963,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     await sheet(page).getByRole('button', { name: '更新履歴' }).click();
     const history = page.getByRole('dialog', { name: '更新履歴' });
     // 統合前の2つのアプリの履歴（古い順）と、最後に統合の記録。開いたときは一番下（最新）が見える
-    await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15', '2026.12.16', '2026.12.18', '2026.12.19', '2026.12.20', '2026.12.25', '2026.12.26', '2026.12.27', '2026.12.28', '2026.12.30']);
+    await expect(history.locator('.changelog-day h2')).toHaveText(['2026.11.22', '2026.11.25', '2026.11.29', '2026.11.30', '2026.12.03', '2026.12.09', '2026.12.10', '2026.12.12', '2026.12.13', '2026.12.14', '2026.12.15', '2026.12.16', '2026.12.18', '2026.12.19', '2026.12.20', '2026.12.25', '2026.12.26', '2026.12.27', '2026.12.28', '2026.12.30', '2027.01.02']);
     const days = await history.locator('.changelog-day h2').allInnerTexts();
     expect(days).toEqual([...days].sort());
     const entriesOn = (date: string) => history.locator('.changelog-day').filter({ has: page.getByRole('heading', { name: date, exact: true }) }).locator('li');
@@ -976,7 +976,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '日曜日に、その週のバックアップがまだのときはお知らせを出し、すぐに書き出せるようにしました',
       '新しく始めたときに、バックアップのファイルから元に戻せるようにしました',
     ]);
-    await expect(history.locator('.changelog-day li')).toHaveCount(118);
+    await expect(history.locator('.changelog-day li')).toHaveCount(119);
     await expect(entriesOn('2026.12.26')).toHaveText([
       '「亀崎駅出発」を入れると10分前に「出発」を、「出発」を入れると90分前に「起床」を、自動で追加するようにしました',
       '「起床」と「出発」の間の経過時間に、「準備」が自動で入るようにしました',
@@ -1008,6 +1008,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       'リストの ⋮ メニューに「チェック済みを削除」を追加し、チェック済みの項目をまとめて削除できるようにしました',
       '交通ICの ⋮ メニューに「新家計簿用CSVを書き出す」を追加し、PASMO と Suica の利用の記録を、パソコンの「新家計簿」で読み込めるファイルに書き出せるようにしました',
     ]);
+    await expect(entriesOn('2027.01.02')).toHaveText(['モバイル回線や AI の残りを入力して、更新日までの残り時間と1日あたりの目安を見られる「残量」タブを追加しました']);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
@@ -1069,13 +1070,13 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
     await pick(Buffer.from(json));
     await confirm.getByRole('button', { name: '置き換える' }).click();
     await expect(page.getByRole('status').filter({ hasText: 'インポートしました' })).toBeVisible();
-    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '今日の予定', '残高確認', '交通IC', '日記']); // 今日に予定があるので「今日の予定」も出る
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '今日の予定', '残高確認', '交通IC', '残量', '日記']); // 今日に予定があるので「今日の予定」も出る
     await expect(page.locator('.month-navigation h2')).toHaveText('12月'); // 開いていた日別画面は閉じる
     await page.getByRole('button', { name: '2026-12-13 今日 予定あり' }).click();
     await expect(page.getByLabel('日付タイトル')).toHaveValue('旅行');
     await expect.poll(async () => (await savedData(page))?.days['2026-12-13'].title).toBe('旅行');
     await page.reload();
-    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '今日の予定', '残高確認', '交通IC', '日記']);
+    await expect.poll(() => tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '今日の予定', '残高確認', '交通IC', '残量', '日記']);
     await page.getByRole('tab', { name: '日記' }).click();
     await expect(page.locator('.memo-text')).toHaveValue('今日のこと');
   });
@@ -1092,15 +1093,15 @@ test.describe('タブの削除・ゴミ箱・並び替え', () => {
     await page.keyboard.type('買い物');
     await page.keyboard.press('Enter');
     await menuItem(page, 'このタブを削除');
-    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '残高確認', '交通IC']);
-    await expect(activeTab(page)).toHaveText('交通IC');
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '残高確認', '交通IC', '残量']);
+    await expect(activeTab(page)).toHaveText('残量');
     await menuItem(page, 'ゴミ箱');
     const sheet = page.getByRole('dialog', { name: 'メニュー' });
     await expect(sheet.locator('.trash-name')).toHaveText('買い物');
     await expect(sheet.locator('.trash-meta')).toHaveText(/^リスト・あと23時間59分で完全に削除$/);
     await sheet.getByRole('button', { name: '元に戻す' }).click();
     await expect(sheet.getByText('ゴミ箱は空です')).toBeVisible();
-    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '残高確認', '交通IC', '買い物']);
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '残高確認', '交通IC', '残量', '買い物']);
   });
 
   test('タブの並び替えで固定タブも動かせる。スワイプは新しい並び順の隣へ', async ({ page }) => {
@@ -1114,8 +1115,8 @@ test.describe('タブの削除・ゴミ箱・並び替え', () => {
     await page.mouse.move(from.x + from.width / 2, to.y + to.height - 2, { steps: 10 });
     await page.mouse.up();
     // 並び替えの画面には、非表示の「今日の予定」も出る（タブ列には出ない）
-    expect(await sheet.locator('.reorder-row .name').allInnerTexts()).toEqual(['カレンダー', '毎日', '予定一覧', '定期', '現金管理', '今日の予定', '残高確認', '交通IC']);
-    expect(await tabNames(page)).toEqual(['カレンダー', '毎日', '予定一覧', '定期', '現金管理', '残高確認', '交通IC']);
+    expect(await sheet.locator('.reorder-row .name').allInnerTexts()).toEqual(['カレンダー', '毎日', '予定一覧', '定期', '現金管理', '今日の予定', '残高確認', '交通IC', '残量']);
+    expect(await tabNames(page)).toEqual(['カレンダー', '毎日', '予定一覧', '定期', '現金管理', '残高確認', '交通IC', '残量']);
     await page.goBack();
     await swipe(page, 200); // カレンダーは左端になった
     await expect(activeTab(page)).toHaveText('カレンダー');
@@ -1123,7 +1124,7 @@ test.describe('タブの削除・ゴミ箱・並び替え', () => {
     await swipe(page, -200);
     await expect(activeTab(page)).toHaveText('予定一覧');
     await page.reload();
-    expect(await tabNames(page)).toEqual(['カレンダー', '毎日', '予定一覧', '定期', '現金管理', '残高確認', '交通IC']);
+    await expect.poll(() => tabNames(page)).toEqual(['カレンダー', '毎日', '予定一覧', '定期', '現金管理', '残高確認', '交通IC', '残量']);
   });
 });
 
@@ -2178,9 +2179,9 @@ test.describe('今日の予定', () => {
 
   test('今日に日付タイトル・時刻・画像のどれかがあるときだけ出る。非表示の間も並び順の位置を覚えていて、並び替えの画面には出る。非表示のときはスワイプで飛ばす', async ({ page }) => {
     await seed(page, afterDaily);
-    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '残高確認', '交通IC']);
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '残高確認', '交通IC', '残量']);
     await menuItem(page, 'タブの並び替え');
-    expect(await page.getByRole('dialog', { name: 'メニュー' }).locator('.reorder-row .name').allInnerTexts()).toEqual(['予定一覧', 'カレンダー', '毎日', '今日の予定', '定期', '現金管理', '残高確認', '交通IC']);
+    expect(await page.getByRole('dialog', { name: 'メニュー' }).locator('.reorder-row .name').allInnerTexts()).toEqual(['予定一覧', 'カレンダー', '毎日', '今日の予定', '定期', '現金管理', '残高確認', '交通IC', '残量']);
     await page.goBack();
     // 非表示のときはスワイプで飛ばす
     await expect(activeTab(page)).toHaveText('毎日');
@@ -2193,7 +2194,7 @@ test.describe('今日の予定', () => {
     await page.getByRole('tab', { name: 'カレンダー' }).click();
     await page.getByRole('button', { name: /^2026-12-14 今日/ }).click();
     await dayTitle(page).fill('出張');
-    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '今日の予定', '定期', '現金管理', '残高確認', '交通IC']); // 覚えていた位置に出る
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '今日の予定', '定期', '現金管理', '残高確認', '交通IC', '残量']); // 覚えていた位置に出る
     await dayTitle(page).fill('   ');
     await expect(todayTab(page)).toHaveCount(0);                // 空白だけのタイトルは数えない
     // 時刻
@@ -2258,7 +2259,11 @@ test.describe('今日の予定', () => {
     await expect(activeTab(page)).toHaveText('残高確認');
     await swipe(page, -200);
     await expect(activeTab(page)).toHaveText('交通IC');
+    await swipe(page, -200);
+    await expect(activeTab(page)).toHaveText('残量');
     await swipe(page, -200);                                       // 右端なので動かない
+    await expect(activeTab(page)).toHaveText('残量');
+    await swipe(page, 200);
     await expect(activeTab(page)).toHaveText('交通IC');
     await swipe(page, 200);
     await expect(activeTab(page)).toHaveText('残高確認');
@@ -2301,7 +2306,7 @@ test.describe('今日の予定', () => {
     await expect(activeTab(page)).toHaveText('今日の予定');
     await page.getByRole('tab', { name: '現金管理' }).click();
     await expect(todayTab(page)).toHaveCount(0);
-    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '残高確認', '交通IC']);
+    expect(await tabNames(page)).toEqual(['予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '残高確認', '交通IC', '残量']);
   });
 
   test('開いたまま0時を過ぎたら新しい今日になり、何もなければほかのタブへ移ったときに消える', async ({ page }) => {
@@ -4069,7 +4074,7 @@ test.describe('起動したときに開くタブ', () => {
     await launch(page, '10:00:00', await seed(page, d => { d.days[D] = { title: '旅行', entries: [] }; }));
     await expect(page.getByRole('tab', { name: '今日の予定' })).toBeVisible();
     await menuItem(page, '初めに開くタブを選ぶ');
-    await expect(choices(page)).toHaveText([NONE, '予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '残高確認', '交通IC', '買い物']); // 「今日の予定」は出ない
+    await expect(choices(page)).toHaveText([NONE, '予定一覧', 'カレンダー', '毎日', '定期', '現金管理', '残高確認', '交通IC', '残量', '買い物']); // 「今日の予定」は出ない
     await expect(checked(page)).toHaveText([NONE]);
     await choices(page).filter({ hasText: '毎日' }).tap();
     await expect(checked(page)).toHaveText(['毎日']);
@@ -4360,7 +4365,7 @@ test.describe('残高確認', () => {
     page.on('request', r => { const u = new URL(r.url()); if (/^https?:/.test(u.protocol) && u.hostname !== '127.0.0.1' && u.hostname !== 'api.open-meteo.com') outside.push(r.url()); });
     await page.clock.setFixedTime(at(TODAY));
     await open(page);
-    expect((await tabNames(page)).at(-2)).toBe('残高確認');
+    expect((await tabNames(page)).at(-3)).toBe('残高確認');
     await page.getByRole('button', { name: 'メニュー', exact: true }).click();
     await expect(page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: '定期引き落とし' })).toHaveCount(0);
     await page.goBack();
@@ -4563,8 +4568,8 @@ test.describe('残高確認', () => {
     await menu.getByRole('radio', { name: '残高確認' }).click();
     await menu.getByRole('button', { name: 'メニューに戻る' }).click();
     await menu.getByRole('button', { name: 'タブの並び替え' }).click();
-    await expect(menu.locator('.reorder-row .name').nth(-2)).toHaveText('残高確認');
-    const from = (await menu.locator('.handle').nth(-2).boundingBox())!, to = (await menu.locator('.handle').first().boundingBox())!;
+    await expect(menu.locator('.reorder-row .name').nth(-3)).toHaveText('残高確認');
+    const from = (await menu.locator('.handle').nth(-3).boundingBox())!, to = (await menu.locator('.handle').first().boundingBox())!;
     await page.mouse.move(from.x + 20, from.y + 28);
     await page.mouse.down();
     await page.mouse.move(to.x + 20, to.y - 5, { steps: 10 });
@@ -6231,13 +6236,14 @@ test.describe('交通IC', () => {
     await expect(page.getByRole('textbox', { name: 'タイトル' })).toBeFocused();
     await page.keyboard.press('Enter');
     await menuItem(page, 'このタブを削除');
-    await expect(activeTab(page)).toHaveText('交通IC');
+    await expect(activeTab(page)).toHaveText('残量');
+    await page.getByRole('tab', { name: '交通IC' }).click();
     await all(); await suica();
     await expect.poll(() => savedActive(page)).toBe('ic');
     await page.reload();
     await all();
     await menuItem(page, 'タブの並び替え');
-    await expect(page.locator('.reorder-row .name').last()).toHaveText('交通IC');
+    await expect(page.locator('.reorder-row .name').filter({ hasText: '交通IC' })).toHaveCount(1);
     await page.goBack();
     await menuItem(page, '初めに開くタブを選ぶ');
     await page.getByRole('dialog', { name: 'メニュー' }).getByText('交通IC', { exact: true }).click();
@@ -6772,5 +6778,232 @@ test.describe('交通IC', () => {
     await settle();
     expect(await inside('.screen .cash-month-row *')).toBe(true);
     expect(errors).toEqual([]);
+  });
+});
+
+/* ---------- 残量タブ（2027-01-02） ---------- */
+test.describe('残量', () => {
+  const at = (s: string) => new Date(`${s}+09:00`);
+  const NOW = at('2027-01-02T07:50:10');
+  const GB = { id: 'g', name: 'モバイル回線', unit: 'GB', total: 20, reset: { type: 'month' }, left: 8.4, at: NOW.getTime() };
+  const AI = { id: 'a', name: 'AI', unit: '%', total: null, reset: { type: 'week', dow: 1, hour: 13 }, left: 62, at: NOW.getTime() };
+  const tab = (page: Page) => page.getByRole('tab', { name: '残量' });
+  const cards = (page: Page) => page.locator('.page .quota-card');
+  const lines = (page: Page, i: number) => cards(page).nth(i).innerText().then(t => t.split(/\s*\n\s*/));
+  const box = (page: Page, name: string) => page.getByRole('dialog', { name, exact: true });
+  const quota = async (page: Page) => (await savedData(page)).quota;
+  const ok = async (page: Page) => { await page.locator('dialog[open]').getByRole('button', { name: '決定' }).click(); await expect(page.locator('dialog[open]')).toHaveCount(0); };
+  async function put(page: Page, items?: object[], change: (d: any) => void = () => {}) {
+    await page.clock.setFixedTime(NOW);
+    await open(page);
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await expect.poll(() => savedActive(page)).toBe('daily');
+    const data = await savedData(page);
+    if (items) data.quota = items;
+    change(data);
+    await page.evaluate(async value => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('techo-v1', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+      await new Promise<void>((resolve, reject) => { const tx = db.transaction('app', 'readwrite'); tx.objectStore('app').put(value, 'data'); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); });
+      db.close();
+    }, data);
+    await page.reload();
+    await expect(page.getByRole('tablist')).toBeVisible();
+  }
+
+  test('一番右のタブ。初めの2つは設定を案内し、押すと設定のカードが開く。「初めに開くタブ」に選べ、並べ替えられる', async ({ page }) => {
+    await put(page, undefined, d => { delete d.quota; d.tabs = d.tabs.filter((t: any) => t.id !== 'quota'); }); // 残量がない古いデータ
+    expect((await tabNames(page)).at(-1)).toBe('残量');
+    await tab(page).click();
+    await expect(page.locator('.titlebar h1')).toHaveText('残量');
+    await expect(activeTab(page).locator('.badge')).toHaveCount(0);
+    const guide = '⋮ メニューの「項目の編集」から設定してください';
+    expect([await lines(page, 0), await lines(page, 1)]).toEqual([['モバイル回線', guide], ['AI', guide]]);
+    // モバイル回線：全体の量だけ足りない。月末では、曜日と時の欄は出ない
+    await cards(page).first().tap();
+    const c = box(page, '項目の修正');
+    await expect(c.getByLabel('名前')).toHaveValue('モバイル回線');
+    await expect(c.getByRole('checkbox', { name: '月末' })).toBeChecked();
+    await expect(c.locator('select')).toHaveCount(0);
+    await expect(c.getByText('全体の量を入力してください。')).toBeVisible();
+    await expect(c.getByRole('button', { name: '決定' })).toBeDisabled();
+    await c.getByLabel('全体の量').fill('20.55');
+    await expect(c.getByRole('button', { name: '決定' })).toBeDisabled();
+    await c.getByLabel('全体の量').fill('20');
+    await ok(page);
+    expect(await lines(page, 0)).toEqual(['モバイル回線', '残りを入力してください', '更新まで あと29日16時間（1/31まで）']);
+    // AI：曜日が未設定。% では全体の量の欄は出ない。チェックはどちらか1つ
+    await cards(page).nth(1).tap();
+    await expect(c.getByLabel('全体の量')).toHaveCount(0);
+    const month = c.getByRole('checkbox', { name: '月末' }), week = c.getByRole('checkbox', { name: '曜日' });
+    await expect(week).toBeChecked();
+    await expect(c.getByText('曜日を選んでください。')).toBeVisible();
+    await month.tap();
+    await expect(week).not.toBeChecked();
+    await expect(c.locator('select')).toHaveCount(0);
+    await week.tap();
+    await expect(month).not.toBeChecked();
+    await expect(c.getByLabel('時', { exact: true }).locator('option')).toHaveCount(24);
+    await c.getByLabel('曜日を選ぶ').selectOption('月曜日');
+    await c.getByLabel('時', { exact: true }).selectOption('13時');
+    await ok(page);
+    expect(await lines(page, 1)).toEqual(['AI', '残りを入力してください', '更新まで あと2日5時間（1/4(月) 13:00）']);
+    expect((await quota(page))[1]).toMatchObject({ reset: { type: 'week', dow: 1, hour: 13 }, left: null, at: null });
+    // 初めに開くタブ・並べ替え
+    await menuItem(page, 'タブの並び替え');
+    await expect(page.locator('.reorder-row .name').last()).toHaveText('残量');
+    await page.goBack();
+    await menuItem(page, '初めに開くタブを選ぶ');
+    await page.getByRole('dialog', { name: 'メニュー' }).getByText('残量', { exact: true }).click();
+    await expect.poll(async () => (await savedData(page)).startTab).toBe('quota');
+    await page.goBack();
+    await page.getByRole('tab', { name: '毎日' }).click();
+    await page.reload();
+    await expect(activeTab(page)).toHaveText('残量');
+  });
+
+  test('残りの入力：カードの表示、範囲のチェック、ペースの色。分が変わると残り時間も変わる', async ({ page }) => {
+    await put(page, [{ ...GB, left: null, at: null }, AI]);
+    await tab(page).click();
+    await cards(page).first().tap();
+    const c = box(page, 'モバイル回線の残り'), input = c.getByLabel('残り', { exact: true }), done = c.getByRole('button', { name: '決定' });
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue('');
+    await expect(input).toHaveAttribute('inputmode', 'decimal');
+    await expect(c.getByText('残りを入力してください。')).toBeVisible();
+    for (const bad of ['20.1', '8.45', '-1', 'あ']) {
+      await input.fill(bad);
+      await expect(c.getByText('0〜20GB を、小数第1位までで入力してください。')).toBeVisible();
+      await expect(done).toBeDisabled();
+    }
+    await input.fill('8.4');
+    await expect(c.locator('.field-error')).toHaveCount(0);
+    await ok(page);
+    expect((await quota(page))[0]).toEqual(GB);
+    expect(await lines(page, 0)).toEqual(['モバイル回線', '残り 8.4GB / 20GB', '1/2 7:50 に入力', '更新まで あと29日16時間（1/31まで）', '1日あたり 約0.28GB', 'ペース：使いすぎ']);
+    expect(await lines(page, 1)).toEqual(['AI', '残り 62%', '1/2 7:50 に入力', '更新まで あと2日5時間（1/4(月) 13:00）', '1日あたり 約28.0%', 'ペース：余裕あり']);
+    const color = (i: number) => cards(page).nth(i).locator('.quota-pace').evaluate(e => getComputedStyle(e).color);
+    const css = (name: string) => page.evaluate(n => { const e = document.createElement('i'); e.style.color = `var(${n})`; document.body.append(e); const c = getComputedStyle(e).color; e.remove(); return c; }, name);
+    expect([await color(0), await color(1)]).toEqual([await css('--red'), await css('--s-saturday')]);
+    // %：今の残りが入っている。整数だけ。キャンセルでは変わらない
+    await cards(page).nth(1).tap();
+    const p = box(page, 'AIの残り');
+    await expect(p.getByLabel('残り', { exact: true })).toHaveValue('62');
+    for (const bad of ['101', '1.5']) { await p.getByLabel('残り', { exact: true }).fill(bad); await expect(p.getByText('0〜100% を、整数で入力してください。')).toBeVisible(); await expect(p.getByRole('button', { name: '決定' })).toBeDisabled(); }
+    await p.getByRole('button', { name: 'キャンセル' }).click();
+    expect((await quota(page))[1]).toEqual(AI);
+    // 時間がたつと変わる（1日未満では目安を出さない）
+    const later = async (s: string) => { await page.clock.setFixedTime(at(s)); await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); };
+    await later('2027-01-04T07:10:00');
+    await expect.poll(() => lines(page, 1)).toEqual(['AI', '残り 62%', '1/2 7:50 に入力', '更新まで あと5時間（1/4(月) 13:00）', 'ペース：余裕あり']);
+    await later('2027-01-04T12:20:00');
+    await expect.poll(async () => (await lines(page, 1))[3]).toBe('更新まで あと40分（1/4(月) 13:00）');
+    // ちょうど更新日時：残りを入力し直すまで案内を出す。自動では戻さない
+    await later('2027-01-04T13:00:00');
+    await expect.poll(() => lines(page, 1)).toEqual(['AI', '更新日を過ぎました。残りを入力してください', '更新まで あと7日（1/11(月) 13:00）']);
+    expect((await quota(page))[1]).toEqual(AI);
+    await cards(page).nth(1).tap();
+    await p.getByLabel('残り', { exact: true }).fill('100');
+    await ok(page);
+    await expect.poll(() => lines(page, 1)).toEqual(['AI', '残り 100%', '1/4 13:00 に入力', '更新まで あと7日（1/11(月) 13:00）', '1日あたり 約14.3%', 'ペース：余裕あり']);
+  });
+
+  test('1分ごとに残り時間が自動で変わる', async ({ page }) => {
+    await put(page, [AI]);
+    await page.clock.setFixedTime(at('2027-01-04T12:20:59'));
+    await page.reload();
+    await tab(page).click();
+    await expect.poll(async () => (await lines(page, 0))[3]).toBe('更新まで あと40分（1/4(月) 13:00）');
+    await page.clock.setFixedTime(at('2027-01-04T12:21:00'));
+    await expect.poll(async () => (await lines(page, 0))[3]).toBe('更新まで あと39分（1/4(月) 13:00）');
+  });
+
+  test('項目の編集：追加・変更・削除。全体の量や単位を変えて範囲の外になると未入力に戻る。0件なら案内を出す', async ({ page }) => {
+    await put(page, [GB, AI]);
+    await tab(page).click();
+    await menuItem(page, '項目の編集');
+    const screen = page.locator('.screen'), rows = screen.locator('.cash-row'), edit = box(page, '項目の修正');
+    await expect(screen.getByText('項目の編集')).toBeVisible();
+    const names = () => rows.evaluateAll(els => els.map(e => e.getAttribute('aria-label')));
+    expect(await names()).toEqual(['モバイル回線　GB・全体 20GB・月末', 'AI　%・毎週月曜 13時']);
+    await screen.getByRole('button', { name: '項目を追加' }).tap();
+    const add = box(page, '項目の追加');
+    await expect(add.getByText('名前を入力してください。')).toBeVisible();
+    await add.getByLabel('名前').fill('タブレット');
+    await add.getByLabel('全体の量').fill('3.5');
+    await add.getByRole('checkbox', { name: '月末' }).tap();
+    await expect(add.getByText('更新のタイミングを選んでください。')).toBeVisible();
+    await add.getByRole('checkbox', { name: '曜日' }).tap();
+    await add.getByLabel('曜日を選ぶ').selectOption('日曜日');
+    await ok(page);
+    await expect.poll(names).toEqual(['モバイル回線　GB・全体 20GB・月末', 'AI　%・毎週月曜 13時', 'タブレット　GB・全体 3.5GB・毎週日曜 0時']);
+    // 範囲の中なら残りはそのまま、外なら未入力
+    await rows.first().tap();
+    await edit.getByLabel('全体の量').fill('8.4');
+    await ok(page);
+    expect((await quota(page))[0]).toEqual({ ...GB, total: 8.4 });
+    await rows.first().tap();
+    await edit.getByLabel('全体の量').fill('8');
+    await ok(page);
+    expect((await quota(page))[0]).toEqual({ ...GB, total: 8, left: null, at: null });
+    await rows.nth(1).tap();
+    await edit.getByRole('radio', { name: 'GB' }).tap();
+    await edit.getByLabel('全体の量').fill('50');
+    await ok(page);
+    expect((await quota(page))[1]).toEqual({ ...AI, unit: 'GB', total: 50, left: null, at: null });
+    // 削除は確認あり
+    for (const left of [2, 1, 0]) {
+      await rows.first().tap();
+      await edit.getByRole('button', { name: '削除' }).click();
+      const confirm = page.locator('dialog[open]');
+      await expect(confirm).toContainText('を削除しますか？');
+      if (left === 2) { await confirm.getByRole('button', { name: 'キャンセル' }).first().click(); expect(await quota(page)).toHaveLength(3); await edit.getByRole('button', { name: '削除' }).click(); }
+      await confirm.getByRole('button', { name: '削除' }).first().click();
+      await expect(rows).toHaveCount(left);
+    }
+    await screen.getByRole('button', { name: '戻る' }).click();
+    await expect(page.locator('.page').getByText('⋮ メニューの「項目の編集」から項目を追加してください')).toBeVisible();
+    await page.reload();
+    await expect(page.locator('.page').getByText('⋮ メニューの「項目の編集」から項目を追加してください')).toBeVisible();
+    // ほかのタブのメニューには出ない
+    await page.getByRole('tab', { name: '交通IC' }).click();
+    await page.getByRole('button', { name: 'メニュー', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'メニュー' }).getByRole('button', { name: '前月以前の記録' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '項目の編集' })).toHaveCount(0);
+  });
+
+  test('保存に失敗したら、元のままにしてカードの中で知らせる', async ({ page }) => {
+    await put(page, [GB]);
+    await tab(page).click();
+    await expect.poll(() => savedActive(page)).toBe('quota');
+    await cards(page).first().tap();
+    await page.evaluate(() => { IDBObjectStore.prototype.put = function () { throw new DOMException('いっぱい', 'QuotaExceededError'); }; });
+    await page.locator('dialog[open]').getByLabel('残り', { exact: true }).fill('5');
+    await page.locator('dialog[open]').getByRole('button', { name: '決定' }).click();
+    await expect(page.locator('dialog[open]').getByRole('alert')).toBeVisible();
+    await page.locator('dialog[open]').getByRole('button', { name: 'キャンセル' }).click();
+    await expect(cards(page).first()).toContainText('残り 8.4GB / 20GB');
+  });
+
+  for (const width of [320, 390, 412]) test(`幅 ${width}px：カード・入力カード・項目の編集が崩れない`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 740 });
+    const long = 'とても長い名前の項目をここに書いて折り返しを確かめる';
+    await put(page, [GB, AI, { ...GB, id: 'l', name: long, total: 99999.9, left: 99999.9, reset: { type: 'week', dow: 3, hour: 23 } }, { ...AI, id: 'o', at: 1, name: '古い' }]);
+    await tab(page).click();
+    const check = async (root: string) => {
+      await page.waitForFunction(() => document.getAnimations().length === 0);
+      const bad = await page.locator(root).evaluate((el, width) => [...el.querySelectorAll('*')].filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && !e.closest('svg') && (r.left < -0.5 || r.right > width + 0.5 || (getComputedStyle(e).display !== 'inline' && !e.matches('input, select, .modal-header') && e.scrollWidth > e.clientWidth + 1)); }).map(e => e.className || e.tagName), width);
+      expect(bad).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    };
+    const shot = async (name: string) => { if (process.env.TECHO_SHOT) await page.screenshot({ path: `.cache/shots/${name}-${width}.png` }); };
+    await check('.page'); await shot('cards');
+    await cards(page).nth(2).tap();
+    await check('dialog[open]'); await shot('left');
+    await page.goBack();
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    await menuItem(page, '項目の編集');
+    await check('.screen'); await shot('items');
+    await page.locator('.screen .cash-row').nth(2).tap();
+    await check('dialog[open]'); await shot('edit');
   });
 });

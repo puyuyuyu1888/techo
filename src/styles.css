@@ -976,6 +976,28 @@ textarea.text {
 .cash-editor input[type=month] { appearance: auto; font-size: 16px; }
 .bal-note { margin: 10px 0 0; }
 
+/* ---------- 残量タブ。余裕ありは土曜、使いすぎは赤 ---------- */
+.quota { padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
+.quota-card { display: flex; flex-direction: column; align-items: stretch; gap: 4px; width: 100%; padding: 14px 16px; text-align: left; font-size: 15px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
+.quota-card:active { background: var(--card-lifted); }
+.quota-name { font-size: 16px; font-weight: 500; }
+.quota-left { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 12px; }
+.quota-amount b { font-size: 24px; font-weight: 600; }
+.quota-amount, .quota-line { font-variant-numeric: tabular-nums; }
+.quota-at { font-size: 12px; color: var(--text-sub); white-space: nowrap; }
+.quota-end { display: inline-block; color: var(--text-sub); font-size: 14px; }
+.quota-guide { font-size: 14px; color: var(--text-sub); }
+.quota-pace { color: var(--s-saturday); }
+.quota-pace.over { color: var(--red); }
+.cash-kinds.quota-units { margin-bottom: 0; }
+.quota-units button { min-height: 44px; }
+.quota-timing { margin-top: 14px; font-size: 14px; color: var(--s-muted); }
+.quota-timing > div { display: flex; gap: 28px; }
+.quota-timing .check-label { gap: 8px; font-size: 16px; color: var(--text); }
+.sch .quota-timing .check-label input { width: 20px; height: 20px; }
+.quota-week { display: flex; gap: 8px; margin-top: 4px; }
+.quota-week select { flex: 1; min-width: 0; }
+
 /* ---------- 貼り付けて追加 ---------- */
 .paste-input { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .paste-input .confirm-text, .paste-input .field-error { margin: 0; }

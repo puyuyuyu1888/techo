@@ -14,6 +14,7 @@ import {
   removePreset, removeTitle, renamePreset, savePreset, setPresetEntries, upsertEntry, type Preset,
   changeChecklist, commitCheck, dropEmptyChecks, fillIcMemo, IC_DEFAULT_MEMO, dropOldChecklists, insertCheck, presetViewChecklist, setCheckText, setPresetChecklist, toggleCheck, type CheckItem,
   backupFilename, icCsv, icCsvFilename, parseBackup, serializeBackup,
+  parseQuota, QUOTA_MAX, quotaAmount, quotaAtText, quotaEndText, quotaPerDayText, quotaRemainText, quotaStatus, removeQuotaItem, saveQuotaItem, setQuotaLeft, validQuotaLeft, type QuotaItem, type QuotaReset, type QuotaUnit,
   cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, toggleCashCheck,
   accountsTotal, BALANCE_YEARS, balanceClosing, balanceDateRange, balanceFromRange, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, balanceAccountUsed, carryTotal, groupBalanceRows, type BalanceGroup, type BalanceRow, type BalanceScope, clearBalancePast, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, type Countdown, backupDue, emptyBalance, isUntouched, isMonthKey,
   removeBalanceAccount, removeBalanceRecord, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule, type Balance, type BalanceAccount, type BalanceRecord, type BalanceRule,
@@ -51,6 +52,7 @@ const ICON = {
   daily: 'M17 7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h10c2.76 0 5-2.24 5-5s-2.24-5-5-5zm0 8c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3z',
   recurring: 'M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z',
   today: 'M19 4h-1V2h-2v2H8V2H6v2H5c-1.11 0-1.99.9-1.99 2L3 20a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V10h14v10zM9 14H7v-2h2v2zm4 0h-2v-2h2v2zm4 0h-2v-2h2v2z',
+  quota: 'M13 2.05v3.03c3.39.49 6 3.39 6 6.92 0 .9-.18 1.75-.48 2.54l2.6 1.53c.56-1.24.88-2.62.88-4.07 0-5.18-3.95-9.45-9-9.95zM12 19c-3.87 0-7-3.13-7-7 0-3.53 2.61-6.43 6-6.92V2.05c-5.06.5-9 4.76-9 9.95 0 5.52 4.47 10 9.99 10 3.31 0 6.24-1.61 8.06-4.09l-2.6-1.53C16.17 17.98 14.21 19 12 19z',
   ic: 'M20 4H4c-1.11 0-1.99.89-1.99 2L2 18c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V6c0-1.11-.89-2-2-2zm0 14H4v-6h16v6zm0-10H4V6h16v2z',
   cash: 'M21 18v1c0 1.1-.9 2-2 2H5c-1.11 0-2-.9-2-2V5c0-1.1.89-2 2-2h14c1.1 0 2 .9 2 2v1h-9c-1.11 0-2 .9-2 2v8c0 1.1.89 2 2 2h9zm-9-2h10V8H12v8zm4-2.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z',
   edit: 'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z',
@@ -1855,6 +1857,9 @@ const CHANGELOG: readonly ChangelogDay[] = [
     'リストの ⋮ メニューに「チェック済みを削除」を追加し、チェック済みの項目をまとめて削除できるようにしました',
     '交通ICの ⋮ メニューに「新家計簿用CSVを書き出す」を追加し、PASMO と Suica の利用の記録を、パソコンの「新家計簿」で読み込めるファイルに書き出せるようにしました',
   ] },
+  { date: '2027.01.02', items: [
+    'モバイル回線や AI の残りを入力して、更新日までの残り時間と1日あたりの目安を見られる「残量」タブを追加しました',
+  ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
   const body = useRef<HTMLDivElement>(null);
@@ -2340,6 +2345,107 @@ function BalanceClearConfirm({ balance, today, onSave, onCancel }: Omit<BalanceE
   </Modal>;
 }
 
+/* ---------- 残量タブ（モバイル回線・AI などの残りと、更新日までの目安） ---------- */
+/** 開いているカード：残りの入力か、項目の設定（追加・変更）。 */
+type QuotaCardState = { kind: 'left'; item: QuotaItem } | { kind: 'item'; isNew: boolean; item: QuotaItem };
+const QUOTA_SETUP = '⋮ メニューの「項目の編集」から設定してください';
+function QuotaView({ items, preview, onOpen }: { items: QuotaItem[]; preview: boolean; onOpen: (card: QuotaCardState) => void }) {
+  // 残り時間と目安のため、分の切り替わりと、アプリに戻ってきたときに現在時刻を取り直す
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    if (preview) return;
+    const timer = window.setTimeout(() => setNow(new Date()), 60000 - Date.now() % 60000 + 20);
+    const visible = () => { if (document.visibilityState === 'visible') setNow(new Date()); };
+    document.addEventListener('visibilitychange', visible);
+    return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
+  }, [now, preview]);
+  if (!items.length) return <p className="placeholder">⋮ メニューの「項目の編集」から項目を追加してください</p>;
+  return <div className="quota">{items.map(item => {
+    const s = quotaStatus(item, now);
+    return <button key={item.id} type="button" className="card quota-card" tabIndex={preview ? -1 : undefined}
+      onClick={preview ? undefined : () => onOpen(s.state === 'setup' ? { kind: 'item', isNew: false, item } : { kind: 'left', item })}>
+      <span className="quota-name">{item.name}</span>
+      {s.state === 'setup' && <span className="quota-guide">{QUOTA_SETUP}</span>}
+      {s.state === 'empty' && <span className="quota-guide">残りを入力してください</span>}
+      {s.state === 'stale' && <span className="quota-guide">更新日を過ぎました。残りを入力してください</span>}
+      {s.state === 'ok' && <span className="quota-left">
+        <span className="quota-amount">残り <b>{quotaAmount(item.left!, item.unit)}</b>{item.unit === 'GB' && ` / ${quotaAmount(item.total!, 'GB')}`}</span>
+        <span className="quota-at">{quotaAtText(item.at!)} に入力</span>
+      </span>}
+      {s.end && <span className="quota-line">更新まで あと{quotaRemainText(s.minutes)}<span className="quota-end">（{quotaEndText(item.reset, s.end)}）</span></span>}
+      {s.perDay !== null && <span className="quota-line">1日あたり {quotaPerDayText(s.perDay, item.unit)}</span>}
+      {s.state === 'ok' && <span className={`quota-line quota-pace${s.over ? ' over' : ''}`}>ペース：{s.over ? '使いすぎ' : '余裕あり'}</span>}
+    </button>;
+  })}</div>;
+}
+/** 量の入力欄（数字のキーボードと単位）。 */
+function QuotaInput({ value, unit, label, onChange, inputRef }: { value: string; unit: QuotaUnit; label: string; onChange: (v: string) => void; inputRef?: Ref<HTMLInputElement> }) {
+  return <div className="cash-input"><input ref={inputRef} aria-label={label} inputMode={unit === 'GB' ? 'decimal' : 'numeric'} enterKeyHint="done" autoComplete="off" value={value} onChange={e => onChange(e.target.value)} /><span>{unit}</span></div>;
+}
+/** 残りの入力カード。保存に成功してから閉じる。 */
+function QuotaLeftEditor({ item, onSave, onCancel }: { item: QuotaItem; onSave: (left: number) => Promise<void>; onCancel: () => void }) {
+  const [text, setText] = useState(item.left === null ? '' : String(item.left)), { error, saving, run } = useSubmit();
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => { input.current?.focus(); input.current?.select(); }, []); // すぐに入力し直せるようにする
+  const value = parseQuota(text, item.unit), ok = validQuotaLeft(item, value);
+  const reason = !text.trim() ? '残りを入力してください。' : item.unit === 'GB' ? `0〜${item.total}GB を、小数第1位までで入力してください。` : '0〜100% を、整数で入力してください。';
+  return <Modal className="time-modal" title={`${item.name}の残り`} busy={saving} onClose={onCancel}>
+    <form className="entry-editor cash-editor" aria-label="残りの入力" noValidate onSubmit={e => { e.preventDefault(); if (ok) void run(() => onSave(value!)); }}>
+      <fieldset disabled={saving}>
+        <QuotaInput inputRef={input} value={text} unit={item.unit} label="残り" onChange={setText} />
+        {!ok && <p className="field-error">{reason}</p>}
+        <div className="editor-control-row">
+          <button className="primary" type="submit" disabled={!ok}>決定</button>
+          <button className="secondary" type="button" onClick={onCancel}>キャンセル</button>
+        </div>
+        {error && <p className="field-error" role="alert">{error}</p>}
+      </fieldset>
+    </form>
+  </Modal>;
+}
+/** 項目の設定カード（追加・変更）。「月末」と「曜日」はどちらか1つだけ選べる。 */
+function QuotaItemEditor({ item, isNew, onSave, onDelete, onCancel }: { item: QuotaItem; isNew: boolean; onSave: (item: QuotaItem) => Promise<void>; onDelete: () => Promise<void>; onCancel: () => void }) {
+  const week = item.reset.type === 'week' ? item.reset : null;
+  const [name, setName] = useState(item.name), [unit, setUnit] = useState(item.unit), [total, setTotal] = useState(item.total === null ? '' : String(item.total));
+  const [timing, setTiming] = useState<QuotaReset['type'] | null>(item.reset.type), [dow, setDow] = useState(week?.dow ?? null), [hour, setHour] = useState(week?.hour ?? 0);
+  const amount = parseQuota(total, 'GB'), totalOk = unit === '%' || (amount !== null && amount > 0 && amount <= QUOTA_MAX);
+  const reason = !name.trim() ? '名前を入力してください。' : !totalOk ? (total.trim() ? `全体の量は 0.1〜${QUOTA_MAX}GB を、小数第1位までで入力してください。` : '全体の量を入力してください。')
+    : !timing ? '更新のタイミングを選んでください。' : timing === 'week' && dow === null ? '曜日を選んでください。' : '';
+  return <BalanceForm title="項目" isNew={isNew} removeText={`「${item.name}」を削除しますか？入力した残りも消えます。`} ok={!reason} onCancel={onCancel} onDelete={onDelete}
+    onSave={() => onSave({ ...item, name, unit, total: unit === 'GB' ? amount : null, reset: timing === 'week' ? { type: 'week', dow, hour } : { type: 'month' } })}>
+    <label className="cash-field bal-field"><span>名前</span><input aria-label="名前" placeholder="例：モバイル回線" value={name} onChange={e => setName(e.target.value)} /></label>
+    <div className="cash-field bal-field"><span>単位</span><div className="cash-kinds bal-every quota-units" role="radiogroup" aria-label="単位">
+      {(['GB', '%'] as const).map(u => <button key={u} type="button" role="radio" aria-checked={unit === u} className={unit === u ? 'on' : ''} onClick={() => setUnit(u)}>{u}</button>)}
+    </div></div>
+    {unit === 'GB' && <label className="cash-field bal-field"><span>全体の量</span><QuotaInput value={total} unit="GB" label="全体の量" onChange={setTotal} /></label>}
+    <div className="quota-timing" role="group" aria-label="更新のタイミング">
+      <span>更新のタイミング</span>
+      <div>{([['month', '月末'], ['week', '曜日']] as const).map(([type, label]) => <label key={type} className="check-label"><input type="checkbox" checked={timing === type} onChange={e => setTiming(e.target.checked ? type : null)} />{label}</label>)}</div>
+    </div>
+    {timing === 'week' && <div className="quota-week">
+      <select aria-label="曜日を選ぶ" value={dow ?? ''} onChange={e => setDow(e.target.value === '' ? null : Number(e.target.value))}>
+        <option value="" disabled>曜日</option>{[...DOW].map((d, i) => <option key={d} value={i}>{d}曜日</option>)}
+      </select>
+      <select aria-label="時" value={hour} onChange={e => setHour(Number(e.target.value))}>{Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{h}時</option>)}</select>
+    </div>}
+    {reason && <p className="field-error">{reason}</p>}
+  </BalanceForm>;
+}
+/** 「項目の編集」の画面：項目の一覧（作った順）。 */
+function QuotaItems({ items, onOpen, onBack }: { items: QuotaItem[]; onOpen: (card: QuotaCardState) => void; onBack: () => void }) {
+  const describe = ({ unit, total, reset }: QuotaItem) => [
+    unit === '%' ? '%' : total === null ? 'GB・全体の量が未設定' : `GB・全体 ${quotaAmount(total, 'GB')}`,
+    reset.type === 'month' ? '月末' : reset.dow === null ? '曜日が未設定' : `毎週${DOW[reset.dow]}曜 ${reset.hour}時`].join('・');
+  return <Screen title="項目の編集" onBack={onBack}>
+    <div className="screen-body sch">
+      {items.length ? <div className="card">{items.map(item => <button key={item.id} type="button" className="cash-row bal-set-row" aria-label={`${item.name}　${describe(item)}`} onClick={() => onOpen({ kind: 'item', isNew: false, item })}>
+        <span className="cash-memo">{item.name}<span className="bal-desc">{describe(item)}</span></span><Icon name="right" />
+      </button>)}</div> : <div className="rec-empty">右下の＋ボタンで、項目を追加します</div>}
+    </div>
+    <button type="button" className="fab" aria-label="項目を追加" onClick={() => onOpen({ kind: 'item', isNew: true, item: { id: createId(), name: '', unit: 'GB', total: null, reset: { type: 'month' }, left: null, at: null } })}><Icon name="add" size={28} /></button>
+  </Screen>;
+}
+
 /* ---------- ファイルの書き出し（バックアップと、交通ICの新家計簿用CSVで共通） ---------- */
 function downloadFile(text: string, name: string, type: string): void {
   if (typeof Blob === 'undefined' || typeof URL.createObjectURL !== 'function' || !('download' in document.createElement('a'))) throw new Error('このブラウザーではファイルを保存できません。');
@@ -2381,7 +2487,7 @@ function RestoreCard({ onFile, onStart, onClose }: { onFile: () => void; onStart
 function ImportConfirm({ onConfirm, onCancel }: { onConfirm: () => Promise<void>; onCancel: () => void }) {
   const { error, saving, run } = useSubmit();
   return <Modal className="time-modal" title="データを置き換えますか？" busy={saving} onClose={onCancel}>
-    <p className="confirm-text">今あるすべてのデータ（タブ・メモ・リスト・毎日・定期・予定・タイトル候補・プリセット・現金管理・残高確認）とゴミ箱が、選んだファイルの内容に置き換わります。画像はそのまま残ります。</p>
+    <p className="confirm-text">今あるすべてのデータ（タブ・メモ・リスト・毎日・定期・予定・タイトル候補・プリセット・現金管理・残高確認・交通IC・残量）とゴミ箱が、選んだファイルの内容に置き換わります。画像はそのまま残ります。</p>
     {error && <p className="field-error" role="alert">{error}</p>}
     <div className="confirm-actions"><button type="button" className="secondary" disabled={saving} onClick={onCancel}>キャンセル</button><button type="button" className="danger-fill" disabled={saving} onClick={() => void run(onConfirm)}>{saving ? '置き換え中…' : '置き換える'}</button></div>
   </Modal>;
@@ -2399,6 +2505,7 @@ type ViewContext = {
   data: Data;
   balance: Balance;
   openBalance: (card: BalanceCardState) => void;
+  openQuota: (card: QuotaCardState) => void;
   balanceView: BalanceViewState;
   setBalanceScope: (scope: BalanceScope) => void;
   today: string;
@@ -2467,6 +2574,8 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
   } else if (tab.type === 'balance') {
     body = <BalanceView balance={ctx.balance} today={ctx.today} view={preview ? BALANCE_DEFAULT_VIEW : ctx.balanceView} onScope={ctx.setBalanceScope} preview={preview} onOpen={ctx.openBalance}
       onAdd={() => ctx.openBalance({ kind: 'record', isNew: true, value: { id: createId(), date: todayKey(), kind: 'out', account: '', amount: 0, item: '' } })} />;
+  } else if (tab.type === 'quota') {
+    body = <QuotaView items={ctx.data.quota} preview={preview} onOpen={ctx.openQuota} />;
   } else if (tab.type === 'today') {
     // 今日の日別画面（カレンダー・予定一覧から開く日別画面と同じデータ）。「翌日 ›」で翌日以降も表示できる（隣のタブとして見せるときは今日）
     const day = preview ? ctx.today : ctx.todayTabDay;
@@ -2487,7 +2596,7 @@ function TabView({ tab, preview = false, ctx }: { tab: Tab; preview?: boolean; c
       {editingTitle
         ? <EditBox className="title-edit" value={tabTitle(tab)} label="タイトル" enterKeyHint="done" selectAll={ctx.titleEdit!.selectAll}
           onEnter={ta => ta.blur()} onDone={text => ctx.finishTitle(tab.id, text)} />
-        // リスト・メモのタイトルはタップして変えられる。毎日・定期・現金管理・残高確認・交通ICのタイトルは変えられない
+        // リスト・メモのタイトルはタップして変えられる。毎日・定期・現金管理・残高確認・交通IC・残量のタイトルは変えられない
         : <h1 className={`title${isUserTab(tab) ? '' : ' fixed'}`} data-keep={isUserTab(tab) || undefined}
             onClick={!preview && isUserTab(tab) ? () => ctx.editTitle(tab.id) : undefined}>{tabTitle(tab)}</h1>}
     </header>}
@@ -2673,6 +2782,7 @@ export default function App() {
   const [countdownsOpen, setCountdownsOpen] = useState(false), [countdownEditor, setCountdownEditor] = useState<CountdownEditorState | null>(null); // カウントダウンの一覧の画面と入力カード
   const [cashEditor, setCashEditor] = useState<CashEditorState | null>(null), [cashStartOpen, setCashStartOpen] = useState(false);
   const [cashPastOpen, setCashPastOpen] = useState(false), [cashClearing, setCashClearing] = useState(false), [cashScroll, setCashScroll] = useState(0);
+  const [quotaOpen, setQuotaOpen] = useState(false), [quotaCard, setQuotaCard] = useState<QuotaCardState | null>(null); // 残量：「項目の編集」の画面と、入力カード
   const [icCard, setIcCard] = useState<IcScope>('all'); // 交通ICで選んでいるもの（保存しない。タブを開いたときは、いつも「すべて」）
   const pageRef = useRef<HTMLDivElement>(null), tabbarRef = useRef<HTMLDivElement>(null);
   // 最新のデータ（同じ操作の中で続けて変更しても失わないよう、描画を待たずに更新する）
@@ -3118,6 +3228,7 @@ export default function App() {
     recScroll,
     cashScroll,
     saveCashStart: async start => { if (cashKey === 'all') return; await commitNow(setCashStart(dataRef.current!, start, cashKey)); setCashScroll(n => n + 1); },
+    openQuota: setQuotaCard,
     icCard, setIcCard,
     openCash: record => {
       flush();
@@ -3157,7 +3268,7 @@ export default function App() {
   const showTrash = () => { update(purgeTrash(dataRef.current!)); setMenuView('trash'); };
 
   // 全画面の画面を開いている間は、タブ（⋮ 以外）を押せず、メニューにアプリ全体の項目を出さない
-  const screenOpen = dailyEditor || recEditor || !!titlesOpen || presetsOpen || !!presetView || changelogOpen || cashPastOpen || !!balanceScreen || !!removedOpen || countdownsOpen;
+  const screenOpen = dailyEditor || recEditor || !!titlesOpen || presetsOpen || !!presetView || changelogOpen || cashPastOpen || !!balanceScreen || !!removedOpen || countdownsOpen || quotaOpen;
   const dayScreen = !!activeDay && !screenOpen; // 日別画面を表示しているとき（AI確認用コピー・全削除・プリセットの作成と読み込み）
   const currentPreset = presetView ? data?.presets.find(p => p.id === presetView.id) : undefined;
   const openTitles = (kind: TitleListKey) => { closeMenu(); setTitlesOpen(kind); };
@@ -3256,7 +3367,7 @@ export default function App() {
     setDailyEditor(false); setRecEditor(false); setRuleDetail(null); setChangelogOpen(false); setRemovedOpen(null); setPresetDialog(null); setClearing(null);
     setDayOpen({ calendar: null, agenda: null }); setCalMonth(monthOf(todayKey())); agendaPos.current = null;
     setTitleEdit(null); setOpenParents(new Set()); setRecScroll(n => n + 1); setImageVersion(v => v + 1);
-    setCashEditor(null); setCashStartOpen(false); setCashPastOpen(false); setCashClearing(false); setIcCard('all'); setPaste(null); setCountdownsOpen(false); setCountdownEditor(null);
+    setCashEditor(null); setCashStartOpen(false); setCashPastOpen(false); setCashClearing(false); setIcCard('all'); setPaste(null); setCountdownsOpen(false); setCountdownEditor(null); setQuotaOpen(false); setQuotaCard(null);
     window.scrollTo(0, 0);
     setToast('インポートしました');
     setRestoreAsk(false); recordBackup({ started: true });
@@ -3301,6 +3412,7 @@ export default function App() {
         <MenuItem icon="balance" label="口座と最初の残高" onClick={() => { closeMenu(); setBalanceScreen('accounts'); }} />
         <MenuItem icon="recurring" label="定期引き落とし" onClick={() => { closeMenu(); setBalanceScreen('rules'); }} />
       </>;
+      case 'quota': return <MenuItem icon="edit" label="項目の編集" onClick={() => { closeMenu(); setQuotaOpen(true); }} />;
       default: return null;
     }
   };
@@ -3446,6 +3558,12 @@ export default function App() {
     {data && countdownEditor && <CountdownEditor key={countdownEditor.value.id} state={countdownEditor} today={today} onCancel={() => setCountdownEditor(null)}
       onSave={async value => { await commitNow(saveCountdown(dataRef.current!, value, todayKey())); setCountdownEditor(null); }}
       onDelete={async () => { await commitNow(removeCountdown(dataRef.current!, countdownEditor.value.id)); setCountdownEditor(null); }} />}
+    {data && quotaOpen && <QuotaItems items={data.quota} onOpen={setQuotaCard} onBack={() => setQuotaOpen(false)} />}
+    {data && quotaCard?.kind === 'left' && <QuotaLeftEditor key={quotaCard.item.id} item={quotaCard.item} onCancel={() => setQuotaCard(null)}
+      onSave={async left => { await commitNow(setQuotaLeft(dataRef.current!, quotaCard.item.id, left)); setQuotaCard(null); }} />}
+    {data && quotaCard?.kind === 'item' && <QuotaItemEditor key={quotaCard.item.id} item={quotaCard.item} isNew={quotaCard.isNew} onCancel={() => setQuotaCard(null)}
+      onSave={async item => { await commitNow(saveQuotaItem(dataRef.current!, item)); setQuotaCard(null); }}
+      onDelete={async () => { await commitNow(removeQuotaItem(dataRef.current!, quotaCard.item.id)); setQuotaCard(null); }} />}
     {balanceScreen === 'past' && <BalancePast balance={balance} today={today} view={balanceView} onOpen={openBalance} onBack={() => setBalanceScreen(null)} />}
     {balanceScreen === 'accounts' && <BalanceAccounts balance={balance} onOpen={openBalance} onBack={() => setBalanceScreen(null)} />}
     {balanceScreen === 'rules' && <BalanceRules balance={balance} today={today} onOpen={openBalance} onBack={() => setBalanceScreen(null)} />}
