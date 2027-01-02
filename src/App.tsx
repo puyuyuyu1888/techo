@@ -14,7 +14,7 @@ import {
   removePreset, removeTitle, renamePreset, savePreset, setPresetEntries, upsertEntry, type Preset,
   changeChecklist, commitCheck, dropEmptyChecks, fillIcMemo, IC_DEFAULT_MEMO, dropOldChecklists, insertCheck, presetViewChecklist, setCheckText, setPresetChecklist, toggleCheck, type CheckItem,
   backupFilename, icCsv, icCsvFilename, parseBackup, serializeBackup,
-  parseQuota, QUOTA_MAX, quotaAmount, quotaAtText, quotaEndText, quotaPerDayText, quotaRemainText, quotaStatus, removeQuotaItem, saveQuotaItem, setQuotaLeft, validQuotaLeft, type QuotaItem, type QuotaReset, type QuotaUnit,
+  parseQuota, QUOTA_MAX, QUOTA_STEPS, quotaAmounts, quotaPerDayText, quotaStatus, quotaStepFor, removeQuotaItem, saveQuotaItem, setQuotaUsed, validQuotaUsed, type QuotaItem, type QuotaReset, type QuotaStatus, type QuotaStep, type QuotaUnit,
   cashMonth, clearCashPast, removeCashRecord, saveCashRecord, setCashStart, cashPastInfo, cashPastMonths, formatYen, parseYen, toggleCashCheck,
   accountsTotal, BALANCE_YEARS, balanceClosing, balanceDateRange, balanceFromRange, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, balanceAccountUsed, carryTotal, groupBalanceRows, type BalanceGroup, type BalanceRow, type BalanceScope, clearBalancePast, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, type Countdown, backupDue, emptyBalance, isUntouched, isMonthKey,
   removeBalanceAccount, removeBalanceRecord, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule, type Balance, type BalanceAccount, type BalanceRecord, type BalanceRule,
@@ -1859,6 +1859,10 @@ const CHANGELOG: readonly ChangelogDay[] = [
   ] },
   { date: '2027.01.02', items: [
     'モバイル回線や AI の残りを入力して、更新日までの残り時間と1日あたりの目安を見られる「残量」タブを追加しました',
+    '残量タブで、残りの代わりに使用量を入力するようにし、入力の細かさ（0.01・0.1・1）を項目ごとに選べるようにしました（入力済みの残りは、使用量に置き換わります）',
+    '残量タブのカードに、使用量と期間の経過を見比べられる円グラフを付けました',
+    '残量タブのカードに、入力した日時と更新までの残り時間を出さないようにしました',
+    '残量タブの「1日あたり」の目安を、更新まで1日を切ったときも表示するようにしました',
   ] },
 ];
 function Changelog({ onBack }: { onBack: () => void }) {
@@ -2346,11 +2350,24 @@ function BalanceClearConfirm({ balance, today, onSave, onCancel }: Omit<BalanceE
 }
 
 /* ---------- 残量タブ（モバイル回線・AI などの残りと、更新日までの目安） ---------- */
-/** 開いているカード：残りの入力か、項目の設定（追加・変更）。 */
-type QuotaCardState = { kind: 'left'; item: QuotaItem } | { kind: 'item'; isNew: boolean; item: QuotaItem };
+/** 開いているカード：使用量の入力か、項目の設定（追加・変更）。 */
+type QuotaCardState = { kind: 'used'; item: QuotaItem } | { kind: 'item'; isNew: boolean; item: QuotaItem };
 const QUOTA_SETUP = '⋮ メニューの「項目の編集」から設定してください';
+/** 円グラフ：内側の輪は使った分、外側の細い輪は期間の過ぎた分（どちらも12時の位置から時計回り）。真ん中は残りの割合。 */
+function QuotaRing({ status: { state, used, elapsed } }: { status: QuotaStatus }) {
+  const percent = (x: number) => `${Math.round(Number((x * 100).toFixed(6)))}%`;
+  const arc = (name: string, r: number, ratio: number | null) => <>
+    <circle className={`${name} track`} cx="36" cy="36" r={r} />
+    {ratio !== null && ratio > 0 && <circle className={name} cx="36" cy="36" r={r} pathLength="100" strokeDasharray={`${ratio * 100} 100`} transform="rotate(-90 36 36)" />}
+  </>;
+  const label = state === 'setup' ? '設定が足りません' : `使用 ${used === null ? '未入力' : percent(used)}、期間の経過 ${percent(elapsed!)}`;
+  return <svg className="quota-ring" viewBox="0 0 72 72" width="72" height="72" role="img" aria-label={label}>
+    {arc('elapsed', 34, elapsed)}{arc('used', 26.5, used)}
+    {used === null ? <text className="value" x="36" y="41">—</text> : <><text x="36" y="31">残り</text><text className="value" x="36" y="46">{percent(1 - used)}</text></>}
+  </svg>;
+}
 function QuotaView({ items, preview, onOpen }: { items: QuotaItem[]; preview: boolean; onOpen: (card: QuotaCardState) => void }) {
-  // 残り時間と目安のため、分の切り替わりと、アプリに戻ってきたときに現在時刻を取り直す
+  // 目安と期間の経過のため、分の切り替わりと、アプリに戻ってきたときに現在時刻を取り直す
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     if (preview) return;
@@ -2361,38 +2378,40 @@ function QuotaView({ items, preview, onOpen }: { items: QuotaItem[]; preview: bo
   }, [now, preview]);
   if (!items.length) return <p className="placeholder">⋮ メニューの「項目の編集」から項目を追加してください</p>;
   return <div className="quota">{items.map(item => {
-    const s = quotaStatus(item, now);
+    const s = quotaStatus(item, now), amounts = s.state === 'ok' ? quotaAmounts(item) : null;
     return <button key={item.id} type="button" className="card quota-card" tabIndex={preview ? -1 : undefined}
-      onClick={preview ? undefined : () => onOpen(s.state === 'setup' ? { kind: 'item', isNew: false, item } : { kind: 'left', item })}>
-      <span className="quota-name">{item.name}</span>
-      {s.state === 'setup' && <span className="quota-guide">{QUOTA_SETUP}</span>}
-      {s.state === 'empty' && <span className="quota-guide">残りを入力してください</span>}
-      {s.state === 'stale' && <span className="quota-guide">更新日を過ぎました。残りを入力してください</span>}
-      {s.state === 'ok' && <span className="quota-left">
-        <span className="quota-amount">残り <b>{quotaAmount(item.left!, item.unit)}</b>{item.unit === 'GB' && ` / ${quotaAmount(item.total!, 'GB')}`}</span>
-        <span className="quota-at">{quotaAtText(item.at!)} に入力</span>
-      </span>}
-      {s.end && <span className="quota-line">更新まで あと{quotaRemainText(s.minutes)}<span className="quota-end">（{quotaEndText(item.reset, s.end)}）</span></span>}
-      {s.perDay !== null && <span className="quota-line">1日あたり {quotaPerDayText(s.perDay, item.unit)}</span>}
-      {s.state === 'ok' && <span className={`quota-line quota-pace${s.over ? ' over' : ''}`}>ペース：{s.over ? '使いすぎ' : '余裕あり'}</span>}
+      onClick={preview ? undefined : () => onOpen(s.state === 'setup' ? { kind: 'item', isNew: false, item } : { kind: 'used', item })}>
+      <QuotaRing status={s} />
+      <span className="quota-text">
+        <span className="quota-name">{item.name}</span>
+        {s.state === 'setup' && <span className="quota-guide">{QUOTA_SETUP}</span>}
+        {s.state === 'empty' && <span className="quota-guide">使用量を入力してください</span>}
+        {s.state === 'stale' && <span className="quota-guide">更新日を過ぎました。使用量を入力してください</span>}
+        {amounts && <>
+          <span className="quota-line">使用 <b>{amounts.used}</b>{item.unit === 'GB' && ` / ${item.total}GB`}</span>
+          <span className="quota-line">残り {amounts.left}</span>
+          <span className="quota-line">1日あたり {quotaPerDayText(s.perDay, item.unit)}</span>
+          <span className={`quota-line quota-pace${s.over ? ' over' : ''}`}>ペース：{s.over ? '使いすぎ' : '余裕あり'}</span>
+        </>}
+      </span>
     </button>;
   })}</div>;
 }
-/** 量の入力欄（数字のキーボードと単位）。 */
-function QuotaInput({ value, unit, label, onChange, inputRef }: { value: string; unit: QuotaUnit; label: string; onChange: (v: string) => void; inputRef?: Ref<HTMLInputElement> }) {
-  return <div className="cash-input"><input ref={inputRef} aria-label={label} inputMode={unit === 'GB' ? 'decimal' : 'numeric'} enterKeyHint="done" autoComplete="off" value={value} onChange={e => onChange(e.target.value)} /><span>{unit}</span></div>;
+/** 量の入力欄（step に合った数字のキーボードと単位）。 */
+function QuotaInput({ value, unit, step, label, onChange, inputRef }: { value: string; unit: QuotaUnit; step: QuotaStep; label: string; onChange: (v: string) => void; inputRef?: Ref<HTMLInputElement> }) {
+  return <div className="cash-input"><input ref={inputRef} aria-label={label} inputMode={step === 1 ? 'numeric' : 'decimal'} enterKeyHint="done" autoComplete="off" value={value} onChange={e => onChange(e.target.value)} /><span>{unit}</span></div>;
 }
-/** 残りの入力カード。保存に成功してから閉じる。 */
-function QuotaLeftEditor({ item, onSave, onCancel }: { item: QuotaItem; onSave: (left: number) => Promise<void>; onCancel: () => void }) {
-  const [text, setText] = useState(item.left === null ? '' : String(item.left)), { error, saving, run } = useSubmit();
+/** 使用量の入力カード。保存に成功してから閉じる。 */
+function QuotaUsedEditor({ item, onSave, onCancel }: { item: QuotaItem; onSave: (used: number) => Promise<void>; onCancel: () => void }) {
+  const [text, setText] = useState(item.used === null ? '' : String(item.used)), { error, saving, run } = useSubmit();
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { input.current?.focus(); input.current?.select(); }, []); // すぐに入力し直せるようにする
-  const value = parseQuota(text, item.unit), ok = validQuotaLeft(item, value);
-  const reason = !text.trim() ? '残りを入力してください。' : item.unit === 'GB' ? `0〜${item.total}GB を、小数第1位までで入力してください。` : '0〜100% を、整数で入力してください。';
-  return <Modal className="time-modal" title={`${item.name}の残り`} busy={saving} onClose={onCancel}>
-    <form className="entry-editor cash-editor" aria-label="残りの入力" noValidate onSubmit={e => { e.preventDefault(); if (ok) void run(() => onSave(value!)); }}>
+  const value = parseQuota(text, item.step), ok = validQuotaUsed(item, value);
+  const reason = !text.trim() ? '使用量を入力してください。' : `0〜${item.unit === 'GB' ? item.total : 100}${item.unit} を、${item.step === 1 ? '整数' : `${item.step}単位`}で入力してください。`;
+  return <Modal className="time-modal" title={`${item.name}の使用量`} busy={saving} onClose={onCancel}>
+    <form className="entry-editor cash-editor" aria-label="使用量の入力" noValidate onSubmit={e => { e.preventDefault(); if (ok) void run(() => onSave(value!)); }}>
       <fieldset disabled={saving}>
-        <QuotaInput inputRef={input} value={text} unit={item.unit} label="残り" onChange={setText} />
+        <QuotaInput inputRef={input} value={text} unit={item.unit} step={item.step} label="使用量" onChange={setText} />
         {!ok && <p className="field-error">{reason}</p>}
         <div className="editor-control-row">
           <button className="primary" type="submit" disabled={!ok}>決定</button>
@@ -2408,16 +2427,21 @@ function QuotaItemEditor({ item, isNew, onSave, onDelete, onCancel }: { item: Qu
   const week = item.reset.type === 'week' ? item.reset : null;
   const [name, setName] = useState(item.name), [unit, setUnit] = useState(item.unit), [total, setTotal] = useState(item.total === null ? '' : String(item.total));
   const [timing, setTiming] = useState<QuotaReset['type'] | null>(item.reset.type), [dow, setDow] = useState(week?.dow ?? null), [hour, setHour] = useState(week?.hour ?? 0);
-  const amount = parseQuota(total, 'GB'), totalOk = unit === '%' || (amount !== null && amount > 0 && amount <= QUOTA_MAX);
+  const [step, setStep] = useState(item.step), stepPicked = useRef(!isNew); // 新しい項目では、自分で選ぶまで、単位に合わせた初めの値にする
+  const pickUnit = (u: QuotaUnit) => { setUnit(u); if (!stepPicked.current) setStep(quotaStepFor(u)); };
+  const amount = parseQuota(total, 0.1), totalOk = unit === '%' || (amount !== null && amount > 0 && amount <= QUOTA_MAX);
   const reason = !name.trim() ? '名前を入力してください。' : !totalOk ? (total.trim() ? `全体の量は 0.1〜${QUOTA_MAX}GB を、小数第1位までで入力してください。` : '全体の量を入力してください。')
     : !timing ? '更新のタイミングを選んでください。' : timing === 'week' && dow === null ? '曜日を選んでください。' : '';
-  return <BalanceForm title="項目" isNew={isNew} removeText={`「${item.name}」を削除しますか？入力した残りも消えます。`} ok={!reason} onCancel={onCancel} onDelete={onDelete}
-    onSave={() => onSave({ ...item, name, unit, total: unit === 'GB' ? amount : null, reset: timing === 'week' ? { type: 'week', dow, hour } : { type: 'month' } })}>
+  return <BalanceForm title="項目" isNew={isNew} removeText={`「${item.name}」を削除しますか？入力した使用量も消えます。`} ok={!reason} onCancel={onCancel} onDelete={onDelete}
+    onSave={() => onSave({ ...item, name, unit, step, total: unit === 'GB' ? amount : null, reset: timing === 'week' ? { type: 'week', dow, hour } : { type: 'month' } })}>
     <label className="cash-field bal-field"><span>名前</span><input aria-label="名前" placeholder="例：モバイル回線" value={name} onChange={e => setName(e.target.value)} /></label>
     <div className="cash-field bal-field"><span>単位</span><div className="cash-kinds bal-every quota-units" role="radiogroup" aria-label="単位">
-      {(['GB', '%'] as const).map(u => <button key={u} type="button" role="radio" aria-checked={unit === u} className={unit === u ? 'on' : ''} onClick={() => setUnit(u)}>{u}</button>)}
+      {(['GB', '%'] as const).map(u => <button key={u} type="button" role="radio" aria-checked={unit === u} className={unit === u ? 'on' : ''} onClick={() => pickUnit(u)}>{u}</button>)}
     </div></div>
-    {unit === 'GB' && <label className="cash-field bal-field"><span>全体の量</span><QuotaInput value={total} unit="GB" label="全体の量" onChange={setTotal} /></label>}
+    {unit === 'GB' && <label className="cash-field bal-field"><span>全体の量</span><QuotaInput value={total} unit="GB" step={0.1} label="全体の量" onChange={setTotal} /></label>}
+    <div className="cash-field bal-field"><span>入力の単位</span><div className="cash-kinds bal-every quota-units" role="radiogroup" aria-label="入力の単位">
+      {QUOTA_STEPS.map(s => <button key={s} type="button" role="radio" aria-checked={step === s} className={step === s ? 'on' : ''} onClick={() => { stepPicked.current = true; setStep(s); }}>{s}</button>)}
+    </div></div>
     <div className="quota-timing" role="group" aria-label="更新のタイミング">
       <span>更新のタイミング</span>
       <div>{([['month', '月末'], ['week', '曜日']] as const).map(([type, label]) => <label key={type} className="check-label"><input type="checkbox" checked={timing === type} onChange={e => setTiming(e.target.checked ? type : null)} />{label}</label>)}</div>
@@ -2434,7 +2458,7 @@ function QuotaItemEditor({ item, isNew, onSave, onDelete, onCancel }: { item: Qu
 /** 「項目の編集」の画面：項目の一覧（作った順）。 */
 function QuotaItems({ items, onOpen, onBack }: { items: QuotaItem[]; onOpen: (card: QuotaCardState) => void; onBack: () => void }) {
   const describe = ({ unit, total, reset }: QuotaItem) => [
-    unit === '%' ? '%' : total === null ? 'GB・全体の量が未設定' : `GB・全体 ${quotaAmount(total, 'GB')}`,
+    unit === '%' ? '%' : total === null ? 'GB・全体の量が未設定' : `GB・全体 ${total}GB`,
     reset.type === 'month' ? '月末' : reset.dow === null ? '曜日が未設定' : `毎週${DOW[reset.dow]}曜 ${reset.hour}時`].join('・');
   return <Screen title="項目の編集" onBack={onBack}>
     <div className="screen-body sch">
@@ -2442,7 +2466,7 @@ function QuotaItems({ items, onOpen, onBack }: { items: QuotaItem[]; onOpen: (ca
         <span className="cash-memo">{item.name}<span className="bal-desc">{describe(item)}</span></span><Icon name="right" />
       </button>)}</div> : <div className="rec-empty">右下の＋ボタンで、項目を追加します</div>}
     </div>
-    <button type="button" className="fab" aria-label="項目を追加" onClick={() => onOpen({ kind: 'item', isNew: true, item: { id: createId(), name: '', unit: 'GB', total: null, reset: { type: 'month' }, left: null, at: null } })}><Icon name="add" size={28} /></button>
+    <button type="button" className="fab" aria-label="項目を追加" onClick={() => onOpen({ kind: 'item', isNew: true, item: { id: createId(), name: '', unit: 'GB', total: null, step: quotaStepFor('GB'), reset: { type: 'month' }, used: null, at: null } })}><Icon name="add" size={28} /></button>
   </Screen>;
 }
 
@@ -3559,8 +3583,8 @@ export default function App() {
       onSave={async value => { await commitNow(saveCountdown(dataRef.current!, value, todayKey())); setCountdownEditor(null); }}
       onDelete={async () => { await commitNow(removeCountdown(dataRef.current!, countdownEditor.value.id)); setCountdownEditor(null); }} />}
     {data && quotaOpen && <QuotaItems items={data.quota} onOpen={setQuotaCard} onBack={() => setQuotaOpen(false)} />}
-    {data && quotaCard?.kind === 'left' && <QuotaLeftEditor key={quotaCard.item.id} item={quotaCard.item} onCancel={() => setQuotaCard(null)}
-      onSave={async left => { await commitNow(setQuotaLeft(dataRef.current!, quotaCard.item.id, left)); setQuotaCard(null); }} />}
+    {data && quotaCard?.kind === 'used' && <QuotaUsedEditor key={quotaCard.item.id} item={quotaCard.item} onCancel={() => setQuotaCard(null)}
+      onSave={async used => { await commitNow(setQuotaUsed(dataRef.current!, quotaCard.item.id, used)); setQuotaCard(null); }} />}
     {data && quotaCard?.kind === 'item' && <QuotaItemEditor key={quotaCard.item.id} item={quotaCard.item} isNew={quotaCard.isNew} onCancel={() => setQuotaCard(null)}
       onSave={async item => { await commitNow(saveQuotaItem(dataRef.current!, item)); setQuotaCard(null); }}
       onDelete={async () => { await commitNow(removeQuotaItem(dataRef.current!, quotaCard.item.id)); setQuotaCard(null); }} />}

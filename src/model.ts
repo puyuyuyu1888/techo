@@ -62,13 +62,17 @@ export type CashScope = CashKey | IcScope;
 
 // 残量タブ（モバイル回線や AI の残り）。並びは作った順。total は全体の量（GB のときだけ。% は 100 として扱い null。未設定も null）。
 // reset は更新のタイミング：month は月末の日の終わり、week は毎週 dow 曜日（0〜6。未設定は null）の hour 時。
-// left は入力した残り（最新の1つだけ。未入力は null）、at はそれを入力した日時。
+// step は入力の単位（細かさ）。used は入力した使用量（最新の1つだけ。未入力は null）、at はそれを入力した日時。残りは used から計算する。
 export type QuotaUnit = 'GB' | '%';
+export const QUOTA_STEPS = [0.01, 0.1, 1] as const;
+export type QuotaStep = typeof QUOTA_STEPS[number];
 export type QuotaReset = { type: 'month' } | { type: 'week'; dow: number | null; hour: number };
-export type QuotaItem = { id: string; name: string; unit: QuotaUnit; total: number | null; reset: QuotaReset; left: number | null; at: number | null };
+export type QuotaItem = { id: string; name: string; unit: QuotaUnit; total: number | null; step: QuotaStep; reset: QuotaReset; used: number | null; at: number | null };
+/** 新しく作る項目の、入力の単位の初めの値。 */
+export const quotaStepFor = (unit: QuotaUnit): QuotaStep => unit === 'GB' ? 0.1 : 1;
 export const initialQuota = (): QuotaItem[] => [
-  { id: 'quota-mobile', name: 'モバイル回線', unit: 'GB', total: null, reset: { type: 'month' }, left: null, at: null },
-  { id: 'quota-ai', name: 'AI', unit: '%', total: null, reset: { type: 'week', dow: null, hour: 0 }, left: null, at: null },
+  { id: 'quota-mobile', name: 'モバイル回線', unit: 'GB', total: null, step: 0.01, reset: { type: 'month' }, used: null, at: null },
+  { id: 'quota-ai', name: 'AI', unit: '%', total: null, step: 1, reset: { type: 'week', dow: null, hour: 0 }, used: null, at: null },
 ];
 
 // 予定（予定アプリと同じ形。日別画面のメモ欄は使わないので持たない）。
@@ -204,13 +208,24 @@ const validIc = (x: unknown) => isObject(x) && IC_CARDS.every(c => x[c.id] === u
 export const QUOTA_MAX = 99999.9;
 const isTenth = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && Math.round(x * 10) / 10 === x; // 小数第1位まで
 const validQuotaTotal = (x: unknown): x is number => isTenth(x) && x > 0 && x <= QUOTA_MAX;
-/** 残りとして入れられる数か：GB は 0〜全体の量で小数第1位まで、% は 0〜100 の整数。 */
-export const validQuotaLeft = (item: Pick<QuotaItem, 'unit' | 'total'>, x: unknown): x is number =>
-  item.unit === '%' ? isInt(x, 0, 100) : isTenth(x) && x >= 0 && item.total !== null && x <= item.total;
+const roundTo = (x: number, digits: number) => Math.round(Number((x * 10 ** digits).toFixed(6))) / 10 ** digits; // 小数の計算の誤差を除いて四捨五入する
+const quotaTotal = (item: Pick<QuotaItem, 'unit' | 'total'>) => item.unit === '%' ? 100 : item.total;
+/** 使用量として持てる数か：0〜全体の量（% は 0〜100）で、小数第2位まで。入力の単位は見ない（後で変えても、今の使用量は残すため）。 */
+export const validQuotaUsed = (item: Pick<QuotaItem, 'unit' | 'total'>, x: unknown): x is number => {
+  const total = quotaTotal(item);
+  return typeof x === 'number' && total !== null && x >= 0 && x <= total && roundTo(x, 2) === x;
+};
+/** 「残り」を入力していた形（2027-01-02 の途中まで）を、使用量の形にする。入力した日時はそのまま。 */
+const upgradeQuota = (x: unknown): unknown => Array.isArray(x) ? x.map(i => {
+  if (!isObject(i) || 'used' in i || !('left' in i)) return i;
+  const { left, ...rest } = i, total = quotaTotal(i as QuotaItem);
+  const step = i.id === 'quota-mobile' || i.name === 'モバイル回線' ? 0.01 : i.id === 'quota-ai' || i.name === 'AI' ? 1 : quotaStepFor(i.unit as QuotaUnit);
+  return { id: rest.id, name: rest.name, unit: rest.unit, total: rest.total, step, reset: rest.reset, used: left === null ? null : typeof left === 'number' && total !== null ? roundTo(total - left, 2) : NaN, at: rest.at };
+}) : x;
 const validQuotaReset = (x: unknown): x is QuotaReset => isObject(x) && (x.type === 'month' || (x.type === 'week' && (x.dow === null || isInt(x.dow, 0, 6)) && isInt(x.hour, 0, 23)));
 const validQuota = (x: unknown): x is QuotaItem[] => Array.isArray(x) && new Set(x.map(i => isObject(i) ? i.id : i)).size === x.length &&
-  x.every(i => isObject(i) && isString(i.id) && i.id !== '' && isString(i.name) && (i.unit === 'GB' ? i.total === null || validQuotaTotal(i.total) : i.unit === '%' && i.total === null) && validQuotaReset(i.reset) &&
-    (i.left === null ? i.at === null : validQuotaLeft(i as QuotaItem, i.left) && typeof i.at === 'number' && Math.abs(i.at) <= 8.64e15));
+  x.every(i => isObject(i) && isString(i.id) && i.id !== '' && isString(i.name) && (i.unit === 'GB' ? i.total === null || validQuotaTotal(i.total) : i.unit === '%' && i.total === null) && QUOTA_STEPS.includes(i.step as QuotaStep) && validQuotaReset(i.reset) &&
+    (i.used === null ? i.at === null : validQuotaUsed(i as QuotaItem, i.used) && typeof i.at === 'number' && Math.abs(i.at) <= 8.64e15));
 
 /** 親項目の子の一覧がなければ空の一覧にそろえる。 */
 function normalizeTab<T extends Tab>(tab: T): T {
@@ -235,7 +250,7 @@ export function validateData(value: unknown): Data {
     (value.titles !== undefined && !validTitles(value.titles)) || (value.elapsedTitles !== undefined && !validTitles(value.elapsedTitles)) || (value.days !== undefined && !validDays(value.days)) ||
     (value.startTab !== undefined && !isString(value.startTab)) || (value.presets !== undefined && !validPresets(value.presets)) ||
     (value.countdown !== undefined && !validCountdown(value.countdown)) || (value.countdowns !== undefined && !validCountdowns(value.countdowns)) || (value.cash !== undefined && !validCash(value.cash)) ||
-    (value.ic !== undefined && !validIc(value.ic)) || (value.quota !== undefined && !validQuota(value.quota))) {
+    (value.ic !== undefined && !validIc(value.ic)) || (value.quota !== undefined && !validQuota(upgradeQuota(value.quota)))) {
     throw new Error('保存データの形式が正しくありません。');
   }
   // 毎日・定期のデータがない（段階2までに保存した）データは、空の毎日・定期で始める。
@@ -257,7 +272,7 @@ export function validateData(value: unknown): Data {
   const ic = emptyIc(), savedIc = value.ic as Partial<Record<IcCard, Cash>> | undefined;
   for (const { id } of IC_CARDS) if (savedIc?.[id]) ic[id] = { start: savedIc[id].start, records: savedIc[id].records };
   // 残量がない（2027-01-02 より前の）データは、初めの2つの項目
-  const quota = value.quota as QuotaItem[] | undefined ?? initialQuota();
+  const quota = value.quota === undefined ? initialQuota() : upgradeQuota(value.quota) as QuotaItem[];
   const seen = new Set<string>();
   const tabs: Tab[] = [];
   for (const tab of value.tabs as Tab[]) {
@@ -1527,12 +1542,13 @@ export function isUntouched(data: Data, balance: Balance): boolean {
 }
 
 /* ---------- 残量（モバイル回線・AI など） ---------- */
-/** 残りを入力できる設定がそろっているか。 */
+/** 使用量を入力できる設定がそろっているか。 */
 export const quotaReady = (item: QuotaItem): boolean => (item.unit === '%' || item.total !== null) && (item.reset.type === 'month' || item.reset.dow !== null);
-/** 量の入力を読む（全角の数字・小数点も受け付ける）。GB は小数第1位まで、% は整数。読めなければ null。 */
-export function parseQuota(text: string, unit: QuotaUnit): number | null {
-  const t = text.normalize('NFKC').replace(/[,\s]/g, '').replace('。', '.');
-  return (unit === 'GB' ? /^\d{1,9}(\.\d)?$/ : /^\d{1,9}$/).test(t) ? Number(t) : null;
+const quotaDigits = (step: QuotaStep) => step === 1 ? 0 : step === 0.1 ? 1 : 2;
+/** 量の入力を読む（全角の数字・小数点も受け付ける）。入力の単位より細かい数と、読めないものは null（誤差が出ないよう、文字のまま桁を見る）。 */
+export function parseQuota(text: string, step: QuotaStep): number | null {
+  const m = /^(\d{1,9})(?:\.(\d+))?$/.exec(text.normalize('NFKC').replace(/[,\s]/g, '').replace('。', '.'));
+  return m && (m[2] ?? '').replace(/0+$/, '').length <= quotaDigits(step) ? Number(m[0]) : null;
 }
 /** 今の期間の始まりと終わり（＝次の更新日時）。ちょうど切り替わりの日時は、新しい期間の始まり。曜日が未設定なら null。 */
 export function quotaPeriod(reset: QuotaReset, now: Date): { start: Date; end: Date } | null {
@@ -1545,53 +1561,45 @@ export function quotaPeriod(reset: QuotaReset, now: Date): { start: Date; end: D
   return { start: at(day), end: at(day + 7) };
 }
 export type QuotaStatus = {
-  state: 'setup' | 'empty' | 'stale' | 'ok'; // 設定が足りない・残りが未入力・更新日を過ぎた・表示できる
-  end: Date | null; minutes: number;         // 更新日時と、そこまでの分（今の時刻は分まで）
-  perDay: number | null; over: boolean;      // 1日あたりの目安（1日未満なら null）、使いすぎか
+  state: 'setup' | 'empty' | 'stale' | 'ok'; // 設定が足りない・使用量が未入力・更新日を過ぎた・表示できる
+  elapsed: number | null;                    // 今の期間のうち、過ぎた割合（0〜1。設定が足りなければ null）
+  used: number | null; perDay: number; over: boolean; // 使った割合（0〜1。表示できるときだけ）、1日あたりの目安、使いすぎか
 };
 export function quotaStatus(item: QuotaItem, now: Date): QuotaStatus {
   const period = quotaReady(item) ? quotaPeriod(item.reset, now) : null;
-  if (!period) return { state: 'setup', end: null, minutes: 0, perDay: null, over: false };
-  const start = period.start.getTime(), end = period.end.getTime(), minutes = Math.round((end - Math.floor(now.getTime() / 60000) * 60000) / 60000);
-  const base = { end: period.end, minutes, perDay: null, over: false };
-  if (item.left === null || item.at === null) return { ...base, state: 'empty' };
+  if (!period) return { state: 'setup', elapsed: null, used: null, perDay: 0, over: false };
+  const start = period.start.getTime(), end = period.end.getTime(), minute = Math.floor(now.getTime() / 60000) * 60000, total = quotaTotal(item)!;
+  const base = { elapsed: Math.max(0, minute - start) / (end - start), used: null, perDay: 0, over: false };
+  if (item.used === null || item.at === null) return { ...base, state: 'empty' };
   if (item.at < start) return { ...base, state: 'stale' };
-  // 割り算の誤差で境目がずれないよう、量は0.1単位の整数にして、かけ算で比べる（残り÷全体 と 残りの期間÷期間の長さ）
-  const total = item.unit === '%' ? 100 : item.total!;
-  const over = Math.round(item.left * 10) * (end - start) < Math.round(total * 10) * (end - item.at);
-  return { ...base, state: 'ok', over, perDay: minutes >= 1440 ? item.left / (minutes / 1440) : null };
+  // 割り算の誤差で境目がずれないよう、量は0.01単位の整数にして、かけ算で比べる（使用量÷全体 と 期間の始まりから入力した日時まで÷期間の長さ）
+  const over = Math.round(item.used * 100) * (end - start) > Math.round(total * 100) * (item.at - start);
+  // 更新日時まで1日未満なら、1日として計算する
+  return { ...base, state: 'ok', used: item.used / total, over, perDay: roundTo(total - item.used, 2) / Math.max(1, (end - minute) / 86_400_000) };
 }
-/** 「3日5時間」「5時間」「40分」。 */
-export function quotaRemainText(minutes: number): string {
-  if (minutes < 60) return `${minutes}分`;
-  const days = Math.floor(minutes / 1440), hours = Math.floor(minutes % 1440 / 60);
-  return `${days ? `${days}日` : ''}${hours ? `${hours}時間` : ''}`;
+/** カードに出す使用量と残り。桁は入力の単位に合わせる（残りは、表示する使用量と足して全体の量になるように計算する）。 */
+export function quotaAmounts(item: QuotaItem): { used: string; left: string } {
+  const digits = quotaDigits(item.step), used = roundTo(item.used!, digits);
+  return { used: used.toFixed(digits) + item.unit, left: roundTo(Math.max(0, quotaTotal(item)! - used), digits).toFixed(digits) + item.unit };
 }
-/** 更新日時：月末は切り替わりの前の日「1/31まで」、曜日は「1/5(月) 13:00」。 */
-export function quotaEndText(reset: QuotaReset, end: Date): string {
-  const d = reset.type === 'month' ? new Date(end.getFullYear(), end.getMonth(), end.getDate() - 1) : end, day = `${d.getMonth() + 1}/${d.getDate()}`;
-  return reset.type === 'month' ? `${day}まで` : `${day}(${DOW[d.getDay()]}) ${d.getHours()}:${pad2(d.getMinutes())}`;
-}
-export const quotaAmount = (n: number, unit: QuotaUnit) => `${n}${unit}`;
-export const quotaPerDayText = (n: number, unit: QuotaUnit) => `約${n.toFixed(unit === 'GB' ? 2 : 1)}${unit}`;
-/** 「1/2 7:50」。 */
-export const quotaAtText = (at: number) => { const d = new Date(at); return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${pad2(d.getMinutes())}`; };
-/** 残りを入力する（入力した日時と一緒に、最新の1つだけを持つ）。 */
-export function setQuotaLeft(data: Data, id: string, left: number, now = Date.now()): Data {
+export const quotaPerDayText = (n: number, unit: QuotaUnit) => { const digits = unit === 'GB' ? 2 : 1; return `約${roundTo(n, digits).toFixed(digits)}${unit}`; };
+/** 使用量を入力する（入力した日時と一緒に、最新の1つだけを持つ）。 */
+export function setQuotaUsed(data: Data, id: string, used: number, now = Date.now()): Data {
   return { ...data, quota: data.quota.map(i => {
     if (i.id !== id) return i;
-    if (!validQuotaLeft(i, left)) throw new Error('残りの量が正しくありません。');
-    return { ...i, left, at: now };
+    if (!validQuotaUsed(i, used) || roundTo(used, quotaDigits(i.step)) !== used) throw new Error('使用量が正しくありません。');
+    return { ...i, used, at: now };
   }) };
 }
-/** 項目の設定を追加・変更する（同じ ID があれば置き換え、なければ最後に足す）。今の残りは引き継ぎ、新しい設定の範囲の外になったら未入力に戻す。 */
-export function saveQuotaItem(data: Data, value: Pick<QuotaItem, 'id' | 'name' | 'unit' | 'total' | 'reset'>): Data {
+/** 項目の設定を追加・変更する（同じ ID があれば置き換え、なければ最後に足す）。今の使用量は引き継ぎ、新しい設定の範囲の外になったら未入力に戻す（入力の単位を変えても、そのまま残す）。 */
+export function saveQuotaItem(data: Data, value: Pick<QuotaItem, 'id' | 'name' | 'unit' | 'total' | 'step' | 'reset'>): Data {
   const name = value.name.trim(), total = value.unit === '%' ? null : value.total;
   if (!name) throw new Error('名前を入力してください。');
   if (value.unit === 'GB' && !validQuotaTotal(total)) throw new Error('全体の量を入力してください。');
   if (!validQuotaReset(value.reset) || (value.reset.type === 'week' && value.reset.dow === null)) throw new Error('更新のタイミングを選んでください。');
-  const old = data.quota.find(i => i.id === value.id), set = { id: value.id, name, unit: value.unit, total, reset: value.reset };
-  const next: QuotaItem = old && validQuotaLeft(set, old.left) ? { ...set, left: old.left, at: old.at } : { ...set, left: null, at: null };
+  if (!QUOTA_STEPS.includes(value.step)) throw new Error('入力の単位を選んでください。');
+  const old = data.quota.find(i => i.id === value.id), set = { id: value.id, name, unit: value.unit, total, step: value.step, reset: value.reset };
+  const next: QuotaItem = old && validQuotaUsed(set, old.used) ? { ...set, used: old.used, at: old.at } : { ...set, used: null, at: null };
   return { ...data, quota: old ? data.quota.map(i => i === old ? next : i) : [...data.quota, next] };
 }
 export const removeQuotaItem = (data: Data, id: string): Data => ({ ...data, quota: data.quota.filter(i => i.id !== id) });

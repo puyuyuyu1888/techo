@@ -14,7 +14,7 @@ import {
   applyPreset, buildAiReview, clearEntries, LAST_PRESET_ENTRY, longDateLabel, moveById, orderTitles, presetViewEntries, removePreset, removeTitle,
   renamePreset, savePreset, setPresetEntries, type Entry, backupFilename, parseBackup, serializeBackup, emptyBalance,
   accountsTotal, balanceClosing, balanceMonths, balancePastInfo, balancePastMonths, balanceRows, balanceRuleDate, clearBalancePast, removeBalanceRule, saveBalanceAccount, saveBalanceRecord, saveBalanceRule,
-  initialQuota, parseQuota, quotaAtText, quotaEndText, quotaPerDayText, quotaPeriod, quotaReady, quotaRemainText, quotaStatus, removeQuotaItem, saveQuotaItem, setQuotaLeft, type QuotaItem, type QuotaReset,
+  initialQuota, parseQuota, quotaAmounts, quotaPerDayText, quotaPeriod, quotaReady, quotaStatus, removeQuotaItem, saveQuotaItem, setQuotaUsed, type QuotaItem, type QuotaReset,
   fillIcMemo, icCsv, icCsvFilename, icCardOf, moveCashRecord, hasBoldLine, isBoldAt, memoLines, memoOffset, toggleBold, groupBalanceRows, removeBalanceAccount, validateBalance, COUNTDOWN_MAX, daysUntil, dropPastCountdowns, removeCountdown, saveCountdown, sortedCountdowns, backupDue, isUntouched, shiftMonth, type Balance, type BalanceRule,
   cashOf, emptyCash, emptyIc, cashMonth, cashOpening, cashPastInfo, cashPastMonths, clearCashPast, formatYen, parseYen, removeCashRecord, saveCashRecord, setCashStart, cashBalance, toggleCashCheck, type CashRecord,
   chosenStartTab, inTodaySchedule, minutesToNext, openStartTab, setStartTab, startTabChoices, TODAY_LEAD_MIN,
@@ -1165,29 +1165,50 @@ describe('交通IC', () => {
 });
 
 describe('残量', () => {
-  const GB = (left: number | null, at: Date | null, total: number | null = 20): QuotaItem => ({ id: 'g', name: '回線', unit: 'GB', total, reset: { type: 'month' }, left, at: at && at.getTime() });
-  const AI = (left: number | null, at: Date | null, reset: QuotaReset = { type: 'week', dow: 1, hour: 13 }): QuotaItem => ({ id: 'a', name: 'AI', unit: '%', total: null, reset, left, at: at && at.getTime() });
+  const GB = (used: number | null, at: Date | null, total: number | null = 20, step: QuotaItem['step'] = 0.1): QuotaItem => ({ id: 'g', name: '回線', unit: 'GB', total, step, reset: { type: 'month' }, used, at: at && at.getTime() });
+  const AI = (used: number | null, at: Date | null, reset: QuotaReset = { type: 'week', dow: 1, hour: 13 }, step: QuotaItem['step'] = 1): QuotaItem => ({ id: 'a', name: 'エーアイ', unit: '%', total: null, step, reset, used, at: at && at.getTime() });
   const period = (reset: QuotaReset, now: Date) => { const p = quotaPeriod(reset, now)!; return [p.start, p.end]; };
   const MON13: QuotaReset = { type: 'week', dow: 1, hour: 13 };
   it('初めは「モバイル回線」「AI」の2つ（設定はまだ足りない）。残量のない古いデータ・バックアップも同じ。0件はそのまま', () => {
-    expect(initialData().quota.map(i => [i.name, i.unit, i.reset.type, quotaReady(i)])).toEqual([['モバイル回線', 'GB', 'month', false], ['AI', '%', 'week', false]]);
+    expect(initialData().quota.map(i => [i.name, i.unit, i.step, i.reset.type, quotaReady(i)])).toEqual([['モバイル回線', 'GB', 0.01, 'month', false], ['AI', '%', 1, 'week', false]]);
     const { quota: _q, ...old } = initialData();
     expect(validateData({ ...old, tabs: old.tabs.filter(t => t.type !== 'quota') }).tabs.at(-1)).toEqual({ id: 'quota', type: 'quota' });
     expect(validateData(old).quota).toEqual(initialQuota());
     expect(parseBackup(JSON.stringify({ format: 'techo-backup', schemaVersion: 1, data: old })).data.quota).toEqual(initialQuota());
     expect(validateData({ ...old, quota: [] }).quota).toEqual([]);
-    const d = { ...initialData(), quota: [GB(8.4, new Date(2027, 0, 2)), AI(62, new Date(2027, 0, 2))] };
+    const d = { ...initialData(), quota: [GB(11.65, new Date(2027, 0, 2)), AI(38, new Date(2027, 0, 2))] };
     expect(parseBackup(serializeBackup(d)).data).toEqual(d);
     expect(isUntouched(initialData(), emptyBalance())).toBe(true);
     expect(isUntouched(d, emptyBalance())).toBe(false);
-    for (const bad of [[GB(8.45, new Date())], [GB(21, new Date())], [AI(1.5, new Date())], [{ ...GB(1, new Date()), at: null }], [GB(null, null), GB(null, null)], [AI(null, null, { type: 'week', dow: 7, hour: 0 })]]) expect(() => validateData({ ...old, quota: bad })).toThrow();
+    for (const bad of [[GB(8.455, new Date())], [GB(21, new Date())], [AI(101, new Date())], [{ ...GB(1, new Date()), step: 0.5 }], [{ ...GB(1, new Date()), step: undefined }], [{ ...GB(1, new Date()), at: null }], [GB(null, null), GB(null, null)], [AI(null, null, { type: 'week', dow: 7, hour: 0 })]]) expect(() => validateData({ ...old, quota: bad })).toThrow();
   });
-  it('月末：その月の1日0:00から翌月1日0:00まで。12月→1月、うるう年の2月。「1/31まで」と前の日を出す', () => {
-    const month = { type: 'month' } as const, label = (now: Date) => quotaEndText(month, quotaPeriod(month, now)!.end);
+  it('「残り」を入れていた形は、使用量に置き換える（入力した日時はそのまま）。バックアップも同じ', () => {
+    const at = new Date(2027, 0, 2, 7, 50).getTime(), month = { type: 'month' }, week = { type: 'week', dow: 1, hour: 13 };
+    const old = (id: string, name: string, unit: string, total: number | null, reset: object, left: number | null) => ({ id, name, unit, total, reset, left, at: left === null ? null : at });
+    const list = [
+      old('quota-mobile', 'モバイル回線', 'GB', 20, month, 8.4), old('quota-ai', 'AI', '%', null, week, 62),
+      old('x', 'タブレット', 'GB', 3.3, week, 1.1), old('y', 'ほか', '%', null, month, 0), old('z', '未入力', 'GB', null, month, null),
+      old('quota-mobile2', 'モバイル回線', 'GB', 5, month, 5),
+    ];
+    const data = { ...initialData(), quota: list }, want = [[11.6, 0.01, at], [38, 1, at], [2.2, 0.1, at], [100, 1, at], [null, 0.1, null], [0, 0.01, at]];
+    const read = validateData(data).quota;
+    expect(read.map(i => [i.used, i.step, i.at])).toEqual(want);
+    expect(read.some(i => 'left' in i)).toBe(false);
+    expect(read.map(i => [i.id, i.name, i.unit, i.total, i.reset])).toEqual(list.map(i => [i.id, i.name, i.unit, i.total, i.reset]));
+    expect(parseBackup(JSON.stringify({ format: 'techo-backup', schemaVersion: 1, data })).data.quota).toEqual(read);
+    expect(validateData({ ...data, quota: read }).quota).toEqual(read);
+    // 何も入力していない初めの2つは、新しい形でも「初めのまま」
+    const fresh = [old('quota-mobile', 'モバイル回線', 'GB', null, month, null), old('quota-ai', 'AI', '%', null, { type: 'week', dow: null, hour: 0 }, null)];
+    expect(isUntouched(validateData({ ...data, quota: fresh }), emptyBalance())).toBe(true);
+    for (const left of [-1, 21, '8', undefined]) expect(() => validateData({ ...data, quota: [{ ...list[0], left }] })).toThrow();
+  });
+  it('月末：その月の1日0:00から翌月1日0:00まで。12月→1月、うるう年の2月', () => {
+    const month = { type: 'month' } as const;
     expect(period(month, new Date(2027, 0, 15, 8))).toEqual([new Date(2027, 0, 1), new Date(2027, 1, 1)]);
     expect(period(month, new Date(2026, 11, 31, 23, 59, 59))).toEqual([new Date(2026, 11, 1), new Date(2027, 0, 1)]);
     expect(period(month, new Date(2027, 0, 1))).toEqual([new Date(2027, 0, 1), new Date(2027, 1, 1)]);
-    expect([new Date(2027, 0, 15), new Date(2026, 11, 31, 23, 59), new Date(2027, 1, 10), new Date(2028, 1, 29, 12)].map(label)).toEqual(['1/31まで', '12/31まで', '2/28まで', '2/29まで']);
+    expect(period(month, new Date(2027, 1, 10))).toEqual([new Date(2027, 1, 1), new Date(2027, 2, 1)]);
+    expect(period(month, new Date(2028, 1, 29, 12))).toEqual([new Date(2028, 1, 1), new Date(2028, 2, 1)]);
   });
   it('曜日：直前と次の切り替わり。ちょうどは新しい期間の始まり。同じ曜日の前と後、月・年をまたぐとき', () => {
     const jan4 = new Date(2027, 0, 4, 13), jan11 = new Date(2027, 0, 11, 13), dec28 = new Date(2026, 11, 28, 13); // 2027-01-04 は月曜
@@ -1196,61 +1217,83 @@ describe('残量', () => {
     expect(period(MON13, jan4)).toEqual([jan4, jan11]);
     expect(period(MON13, new Date(2027, 0, 4, 20))).toEqual([jan4, jan11]);
     expect(period(MON13, new Date(2027, 0, 10, 23))).toEqual([jan4, jan11]);
-    expect(quotaEndText(MON13, jan4)).toBe('1/4(月) 13:00');
     for (let dow = 0; dow < 7; dow++) for (let h = 0; h < 24 * 8; h += 5) {
       const now = new Date(2026, 11, 29, h), [start, end] = period({ type: 'week', dow, hour: 5 }, now);
       expect([start.getDay(), start.getHours(), end.getTime() - start.getTime(), start <= now && now < end]).toEqual([dow, 5, 7 * 86400000, true]);
     }
     expect(quotaPeriod({ type: 'week', dow: null, hour: 0 }, jan4)).toBeNull();
   });
-  it('残り時間（1日以上・1日未満・1時間未満）と、1日あたりの目安。1日未満では目安を出さない', () => {
-    const at = new Date(2027, 0, 2), on = (now: Date, item = AI(62, at)) => { const s = quotaStatus(item, now); return [quotaRemainText(s.minutes), s.perDay && quotaPerDayText(s.perDay, item.unit)]; };
-    expect(on(new Date(2027, 0, 1, 8, 0, 30))).toEqual(['3日5時間', '約19.3%']);    // 62 ÷ (77/24)
-    expect(on(new Date(2027, 0, 2, 1))).toEqual(['2日12時間', '約24.8%']);            // 2.5日なら 2.5 で割る
-    expect(on(new Date(2027, 0, 3, 13))).toEqual(['1日', '約62.0%']);
-    expect(on(new Date(2027, 0, 3, 13, 1))).toEqual(['23時間', null]);
-    expect(on(new Date(2027, 0, 4, 12, 0))).toEqual(['1時間', null]);
-    expect(on(new Date(2027, 0, 4, 12, 20, 40))).toEqual(['40分', null]);
-    expect(on(new Date(2027, 0, 4, 12, 59, 59))).toEqual(['1分', null]);
-    expect(on(new Date(2027, 0, 4), GB(8.4, at))).toEqual(['28日', '約0.30GB']);
-    expect(quotaAtText(new Date(2027, 0, 2, 7, 5).getTime())).toBe('1/2 7:05');
+  it('1日あたり：残り ÷ 更新日時までの日数。1日未満は1日として計算する（残りをそのまま出す）', () => {
+    const at = new Date(2027, 0, 2), on = (now: Date, item = AI(38, at)) => quotaPerDayText(quotaStatus(item, now).perDay, item.unit);
+    expect(on(new Date(2027, 0, 1, 8, 0, 30))).toBe('約19.3%');    // 62 ÷ (77/24)
+    expect(on(new Date(2027, 0, 2, 1))).toBe('約24.8%');            // 2.5日なら 2.5 で割る
+    for (const now of [new Date(2027, 0, 3, 13), new Date(2027, 0, 3, 13, 1), new Date(2027, 0, 4, 12, 59, 59)]) expect(on(now)).toBe('約62.0%');
+    expect(on(new Date(2027, 0, 4), GB(11.6, at))).toBe('約0.30GB'); // 8.4 ÷ 28
+    expect(on(new Date(2027, 0, 31, 12), GB(11.65, at, 20, 0.01))).toBe('約8.35GB');
+    expect(on(new Date(2027, 0, 31, 12), GB(20, at))).toBe('約0.00GB');
   });
-  it('ペース：入力した日時の時点で、量の残りの割合が期間の残りの割合以上なら余裕あり（境目を含む）', () => {
+  it('使用・残りの桁は入力の単位に合わせ、足すと全体の量になる', () => {
+    const at = new Date(2027, 0, 2);
+    expect(quotaAmounts(GB(11.6, at, 20, 0.01))).toEqual({ used: '11.60GB', left: '8.40GB' });
+    expect(quotaAmounts(GB(0.3, at, 1))).toEqual({ used: '0.3GB', left: '0.7GB' });
+    expect(quotaAmounts(GB(12, at, 20, 1))).toEqual({ used: '12GB', left: '8GB' });
+    expect(quotaAmounts(AI(38, at))).toEqual({ used: '38%', left: '62%' });
+    expect(quotaAmounts(AI(38.25, at, undefined, 0.01))).toEqual({ used: '38.25%', left: '61.75%' });
+    expect(quotaAmounts(GB(11.65, at, 20, 0.1))).toEqual({ used: '11.7GB', left: '8.3GB' }); // 単位を粗く変えた後
+  });
+  it('ペース：入力した日時の時点で、使った割合が期間の過ぎた割合以下なら余裕あり（境目を含む）', () => {
     const half = new Date(2027, 0, 1, 1), now = new Date(2027, 0, 2); // 12/28(月) 13:00 〜 1/4(月) 13:00 の真ん中
     expect(quotaStatus(AI(50, half), now)).toMatchObject({ state: 'ok', over: false });
-    expect(quotaStatus(AI(49, half), now).over).toBe(true);
+    expect(quotaStatus(AI(51, half), now).over).toBe(true);
     expect(quotaStatus(AI(50, new Date(half.getTime() - 1)), now).over).toBe(true);
-    // 30日の月の、残り3日（10%）：20GB の 2GB が境目。時間がたっても、判断は入力した日時のまま
+    // 30日の月の27日が過ぎたとき（90%）：20GB の 18GB が境目。時間がたっても、判断は入力した日時のまま
     const d27 = new Date(2027, 3, 28), end = new Date(2027, 3, 30, 23);
-    expect([2, 1.9].map(left => quotaStatus(GB(left, d27), end).over)).toEqual([false, true]);
-    expect(quotaStatus(GB(0.3, new Date(2027, 3, 28), 3), end).over).toBe(false); // 小数の誤差でずれない
+    expect([18, 18.1].map(used => quotaStatus(GB(used, d27), end).over)).toEqual([false, true]);
+    expect([2.7, 2.71].map(used => quotaStatus(GB(used, d27, 3, 0.01), end).over)).toEqual([false, true]); // 小数の誤差でずれない
+    expect(quotaStatus(GB(0, new Date(2027, 3, 1)), end).over).toBe(false);
+  });
+  it('円グラフの割合：使った分と、今の時点の期間の経過（0%・100% を含む）', () => {
+    const at = new Date(2027, 3, 1), s = (used: number, now: Date) => { const { used: u, elapsed } = quotaStatus(GB(used, at), now); return [u, elapsed]; };
+    expect(s(0, at)).toEqual([0, 0]);
+    expect(s(11.6, new Date(2027, 3, 16))).toEqual([0.58, 0.5]);
+    expect(s(20, new Date(2027, 3, 28))).toEqual([1, 0.9]);
+    expect(quotaStatus(AI(38, new Date(2027, 0, 1)), new Date(2027, 0, 1, 1))).toMatchObject({ used: 0.38, elapsed: 0.5 });
   });
   it('設定が足りない・未入力・更新日を過ぎた。入力し直すと戻る', () => {
-    const now = new Date(2027, 1, 1), old = GB(8.4, new Date(2027, 0, 31, 23, 59));
-    expect(quotaStatus(GB(null, null, null), now)).toMatchObject({ state: 'setup', end: null });
+    const now = new Date(2027, 3, 16), old = GB(11.6, new Date(2027, 2, 31, 23, 59));
+    expect(quotaStatus(GB(null, null, null), now)).toMatchObject({ state: 'setup', used: null, elapsed: null });
     expect(quotaStatus(AI(null, null, { type: 'week', dow: null, hour: 0 }), now).state).toBe('setup');
-    expect(quotaStatus(GB(null, null), now)).toMatchObject({ state: 'empty', end: new Date(2027, 2, 1) });
-    expect(quotaStatus(old, new Date(2027, 0, 31, 23, 59, 59)).state).toBe('ok');
-    expect(quotaStatus(old, now)).toMatchObject({ state: 'stale', end: new Date(2027, 2, 1), perDay: null });
-    const d = setQuotaLeft({ ...initialData(), quota: [old] }, 'g', 20, now.getTime());
-    expect(quotaStatus(d.quota[0], now)).toMatchObject({ state: 'ok', over: false });
+    expect(quotaStatus(GB(null, null), now)).toMatchObject({ state: 'empty', used: null, elapsed: 0.5 });
+    expect(quotaStatus(old, new Date(2027, 2, 31, 23, 59, 59)).state).toBe('ok');
+    expect(quotaStatus(old, new Date(2027, 3, 1))).toMatchObject({ state: 'stale', used: null, elapsed: 0 });
+    const d = setQuotaUsed({ ...initialData(), quota: [old] }, 'g', 0, now.getTime());
+    expect(quotaStatus(d.quota[0], now)).toMatchObject({ state: 'ok', used: 0, over: false });
   });
-  it('入力の読み取りと範囲：GB は0〜全体・小数第1位、% は0〜100の整数', () => {
-    expect(['8.4', '８．４', '20', '0', '8.45', '-1', '', '1.', 'a'].map(t => parseQuota(t, 'GB'))).toEqual([8.4, 8.4, 20, 0, null, null, null, null, null]);
-    expect(['62', '62.5', '１００'].map(t => parseQuota(t, '%'))).toEqual([62, null, 100]);
+  it('入力の読み取り：入力の単位より細かい数は読まない。ちょうどの数は、小数の誤差で弾かない', () => {
+    expect(['8.4', '８．４', '20', '0', '11.60', '11.65', '-1', '', '1.', 'a'].map(t => parseQuota(t, 0.1))).toEqual([8.4, 8.4, 20, 0, 11.6, null, null, null, null, null]);
+    expect(['11.65', '11.655', '5'].map(t => parseQuota(t, 0.01))).toEqual([11.65, null, 5]);
+    expect(['62', '62.5', '１００'].map(t => parseQuota(t, 1))).toEqual([62, null, 100]);
+    for (const [step, digits] of [[0.01, 2], [0.1, 1], [1, 0]] as const) for (let n = 0; n <= 100 * 10 ** digits; n++) {
+      const text = (n / 10 ** digits).toFixed(digits), value = parseQuota(text, step)!;
+      const item = setQuotaUsed({ ...initialData(), quota: [GB(null, null, 100, step)] }, 'g', value, 5).quota[0];
+      if (item.used !== Number(text) || quotaAmounts(item).used !== `${text}GB`) throw new Error(`${text} が使えない`);
+    }
+  });
+  it('使用量の範囲：GB は0〜全体の量、% は0〜100。入力の単位より細かい数は保存しない', () => {
     const d: Data = { ...initialData(), quota: [GB(null, null), AI(null, null)] };
-    for (const [id, n] of [['g', 20.1], ['g', -0.1], ['g', 1.25], ['a', 101], ['a', 1.5]] as const) expect(() => setQuotaLeft(d, id, n)).toThrow();
-    expect(setQuotaLeft(d, 'g', 0, 5).quota).toEqual([{ ...GB(0, null), at: 5 }, AI(null, null)]);
+    for (const [id, n] of [['g', 20.1], ['g', -0.1], ['g', 11.65], ['a', 101], ['a', 1.5], ['a', NaN]] as const) expect(() => setQuotaUsed(d, id, n)).toThrow();
+    expect(setQuotaUsed(d, 'g', 0, 5).quota).toEqual([{ ...GB(0, null), at: 5 }, AI(null, null)]);
+    expect(setQuotaUsed(d, 'a', 100, 5).quota[1]).toMatchObject({ used: 100, at: 5 });
   });
-  it('項目の追加・変更・削除。残りは引き継ぎ、範囲の外になったら未入力に戻す', () => {
-    const at = new Date(2027, 0, 2), d: Data = { ...initialData(), quota: [GB(8.4, at), AI(62, at)] };
-    const added = saveQuotaItem(d, { id: 'n', name: ' 新しい ', unit: 'GB', total: 5.5, reset: MON13 });
-    expect(added.quota.at(-1)).toEqual({ id: 'n', name: '新しい', unit: 'GB', total: 5.5, reset: MON13, left: null, at: null });
-    expect(saveQuotaItem(d, { ...GB(null, null, 8.4), name: '改' }).quota[0]).toEqual({ ...GB(8.4, at, 8.4), name: '改' });
-    expect(saveQuotaItem(d, GB(null, null, 8.3)).quota[0]).toEqual(GB(null, null, 8.3));
-    expect(saveQuotaItem(d, { ...GB(null, null), unit: '%' }).quota[0]).toMatchObject({ unit: '%', total: null, left: null, at: null });
-    expect(saveQuotaItem(d, { ...AI(null, null), unit: 'GB', total: 50 }).quota[1]).toMatchObject({ unit: 'GB', total: 50, left: null, at: null });
-    for (const bad of [{ name: ' ' }, { total: null }, { total: 0 }, { total: 1.25 }, { reset: { type: 'week', dow: null, hour: 1 } as QuotaReset }]) expect(() => saveQuotaItem(d, { ...GB(null, null), ...bad })).toThrow();
+  it('項目の追加・変更・削除。使用量は引き継ぎ、範囲の外になったら未入力に戻す。入力の単位を変えても残す', () => {
+    const at = new Date(2027, 0, 2), d: Data = { ...initialData(), quota: [GB(11.65, at, 20, 0.01), AI(62, at)] };
+    const added = saveQuotaItem(d, { id: 'n', name: ' 新しい ', unit: 'GB', total: 5.5, step: 1, reset: MON13 });
+    expect(added.quota.at(-1)).toEqual({ id: 'n', name: '新しい', unit: 'GB', total: 5.5, step: 1, reset: MON13, used: null, at: null });
+    for (const step of [0.1, 1] as const) expect(saveQuotaItem(d, GB(null, null, 20, step)).quota[0]).toEqual(GB(11.65, at, 20, step));
+    expect(saveQuotaItem(d, { ...GB(null, null, 11.7), name: '改' }).quota[0]).toEqual({ ...GB(11.65, at, 11.7), name: '改' });
+    expect(saveQuotaItem(d, GB(null, null, 11.6)).quota[0]).toEqual(GB(null, null, 11.6));
+    expect(saveQuotaItem(d, { ...AI(null, null), unit: 'GB', total: 50 }).quota[1]).toMatchObject({ unit: 'GB', total: 50, used: null, at: null });
+    for (const bad of [{ name: ' ' }, { total: null }, { total: 0 }, { total: 1.25 }, { step: 0.5 as 1 }, { reset: { type: 'week', dow: null, hour: 1 } as QuotaReset }]) expect(() => saveQuotaItem(d, { ...GB(null, null), ...bad })).toThrow();
     expect(removeQuotaItem(d, 'g').quota.map(i => i.id)).toEqual(['a']);
   });
 });

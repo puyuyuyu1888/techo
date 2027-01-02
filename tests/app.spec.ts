@@ -976,7 +976,7 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       '日曜日に、その週のバックアップがまだのときはお知らせを出し、すぐに書き出せるようにしました',
       '新しく始めたときに、バックアップのファイルから元に戻せるようにしました',
     ]);
-    await expect(history.locator('.changelog-day li')).toHaveCount(119);
+    await expect(history.locator('.changelog-day li')).toHaveCount(123);
     await expect(entriesOn('2026.12.26')).toHaveText([
       '「亀崎駅出発」を入れると10分前に「出発」を、「出発」を入れると90分前に「起床」を、自動で追加するようにしました',
       '「起床」と「出発」の間の経過時間に、「準備」が自動で入るようにしました',
@@ -1008,7 +1008,12 @@ test.describe('メニューの並び・バックアップ・更新履歴', () =>
       'リストの ⋮ メニューに「チェック済みを削除」を追加し、チェック済みの項目をまとめて削除できるようにしました',
       '交通ICの ⋮ メニューに「新家計簿用CSVを書き出す」を追加し、PASMO と Suica の利用の記録を、パソコンの「新家計簿」で読み込めるファイルに書き出せるようにしました',
     ]);
-    await expect(entriesOn('2027.01.02')).toHaveText(['モバイル回線や AI の残りを入力して、更新日までの残り時間と1日あたりの目安を見られる「残量」タブを追加しました']);
+    await expect(entriesOn('2027.01.02')).toHaveText(['モバイル回線や AI の残りを入力して、更新日までの残り時間と1日あたりの目安を見られる「残量」タブを追加しました',
+      '残量タブで、残りの代わりに使用量を入力するようにし、入力の細かさ（0.01・0.1・1）を項目ごとに選べるようにしました（入力済みの残りは、使用量に置き換わります）',
+      '残量タブのカードに、使用量と期間の経過を見比べられる円グラフを付けました',
+      '残量タブのカードに、入力した日時と更新までの残り時間を出さないようにしました',
+      '残量タブの「1日あたり」の目安を、更新まで1日を切ったときも表示するようにしました',
+    ]);
     await expect(history.locator('.changelog-day li').nth(53)).toHaveText('メモアプリと予定アプリを統合し、「手帳」として公開しました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').first()).toHaveText('メモ：選んだタブが、タブ列の真ん中に来るようにしました');
     await expect(history.locator('.changelog-day').nth(4).locator('li').last()).toHaveText(/^予定：/);
@@ -6785,11 +6790,16 @@ test.describe('交通IC', () => {
 test.describe('残量', () => {
   const at = (s: string) => new Date(`${s}+09:00`);
   const NOW = at('2027-01-02T07:50:10');
-  const GB = { id: 'g', name: 'モバイル回線', unit: 'GB', total: 20, reset: { type: 'month' }, left: 8.4, at: NOW.getTime() };
-  const AI = { id: 'a', name: 'AI', unit: '%', total: null, reset: { type: 'week', dow: 1, hour: 13 }, left: 62, at: NOW.getTime() };
+  const GB = { id: 'g', name: 'モバイル回線', unit: 'GB', total: 20, step: 0.01, reset: { type: 'month' }, used: 11.6, at: NOW.getTime() };
+  const AI = { id: 'a', name: 'AI', unit: '%', total: null, step: 1, reset: { type: 'week', dow: 1, hour: 13 }, used: 38, at: NOW.getTime() };
   const tab = (page: Page) => page.getByRole('tab', { name: '残量' });
   const cards = (page: Page) => page.locator('.page .quota-card');
-  const lines = (page: Page, i: number) => cards(page).nth(i).innerText().then(t => t.split(/\s*\n\s*/));
+  const lines = (page: Page, i: number) => cards(page).nth(i).locator('.quota-text').innerText().then(t => t.split(/\s*\n\s*/));
+  /** 円グラフ：使った分・期間の経過（%。なければ null）、真ん中の文字、読み上げの説明。 */
+  const ring = (page: Page, i: number) => cards(page).nth(i).locator('.quota-ring').evaluate(el => {
+    const arc = (name: string) => { const c = el.querySelector(`.${name}:not(.track)`); return c && Math.round(parseFloat(c.getAttribute('stroke-dasharray')!) * 10) / 10; };
+    return [arc('used'), arc('elapsed'), [...el.querySelectorAll('text')].map(t => t.textContent).join(' '), el.getAttribute('aria-label')];
+  });
   const box = (page: Page, name: string) => page.getByRole('dialog', { name, exact: true });
   const quota = async (page: Page) => (await savedData(page)).quota;
   const ok = async (page: Page) => { await page.locator('dialog[open]').getByRole('button', { name: '決定' }).click(); await expect(page.locator('dialog[open]')).toHaveCount(0); };
@@ -6818,6 +6828,7 @@ test.describe('残量', () => {
     await expect(activeTab(page).locator('.badge')).toHaveCount(0);
     const guide = '⋮ メニューの「項目の編集」から設定してください';
     expect([await lines(page, 0), await lines(page, 1)]).toEqual([['モバイル回線', guide], ['AI', guide]]);
+    for (const i of [0, 1]) expect(await ring(page, i)).toEqual([null, null, '—', '設定が足りません']);
     // モバイル回線：全体の量だけ足りない。月末では、曜日と時の欄は出ない
     await cards(page).first().tap();
     const c = box(page, '項目の修正');
@@ -6830,7 +6841,7 @@ test.describe('残量', () => {
     await expect(c.getByRole('button', { name: '決定' })).toBeDisabled();
     await c.getByLabel('全体の量').fill('20');
     await ok(page);
-    expect(await lines(page, 0)).toEqual(['モバイル回線', '残りを入力してください', '更新まで あと29日16時間（1/31まで）']);
+    expect(await lines(page, 0)).toEqual(['モバイル回線', '使用量を入力してください']);
     // AI：曜日が未設定。% では全体の量の欄は出ない。チェックはどちらか1つ
     await cards(page).nth(1).tap();
     await expect(c.getByLabel('全体の量')).toHaveCount(0);
@@ -6846,8 +6857,9 @@ test.describe('残量', () => {
     await c.getByLabel('曜日を選ぶ').selectOption('月曜日');
     await c.getByLabel('時', { exact: true }).selectOption('13時');
     await ok(page);
-    expect(await lines(page, 1)).toEqual(['AI', '残りを入力してください', '更新まで あと2日5時間（1/4(月) 13:00）']);
-    expect((await quota(page))[1]).toMatchObject({ reset: { type: 'week', dow: 1, hour: 13 }, left: null, at: null });
+    expect(await lines(page, 1)).toEqual(['AI', '使用量を入力してください']);
+    expect((await quota(page))[1]).toMatchObject({ reset: { type: 'week', dow: 1, hour: 13 }, used: null, at: null });
+    expect(await ring(page, 1)).toEqual([null, 68.4, '—', '使用 未入力、期間の経過 68%']);
     // 初めに開くタブ・並べ替え
     await menuItem(page, 'タブの並び替え');
     await expect(page.locator('.reorder-row .name').last()).toHaveText('残量');
@@ -6861,60 +6873,86 @@ test.describe('残量', () => {
     await expect(activeTab(page)).toHaveText('残量');
   });
 
-  test('残りの入力：カードの表示、範囲のチェック、ペースの色。分が変わると残り時間も変わる', async ({ page }) => {
-    await put(page, [{ ...GB, left: null, at: null }, AI]);
+  test('使用量の入力：カードの表示、範囲と細かさのチェック、ペースの色、円グラフ。更新日を過ぎたら案内する', async ({ page }) => {
+    await put(page, [{ ...GB, used: null, at: null }, AI]);
     await tab(page).click();
     await cards(page).first().tap();
-    const c = box(page, 'モバイル回線の残り'), input = c.getByLabel('残り', { exact: true }), done = c.getByRole('button', { name: '決定' });
+    const c = box(page, 'モバイル回線の使用量'), input = c.getByLabel('使用量', { exact: true }), done = c.getByRole('button', { name: '決定' });
     await expect(input).toBeFocused();
     await expect(input).toHaveValue('');
     await expect(input).toHaveAttribute('inputmode', 'decimal');
-    await expect(c.getByText('残りを入力してください。')).toBeVisible();
-    for (const bad of ['20.1', '8.45', '-1', 'あ']) {
+    await expect(c.getByText('使用量を入力してください。')).toBeVisible();
+    await expect(done).toBeDisabled();
+    for (const bad of ['20.01', '11.655', '-1', 'あ']) {
       await input.fill(bad);
-      await expect(c.getByText('0〜20GB を、小数第1位までで入力してください。')).toBeVisible();
+      await expect(c.getByText('0〜20GB を、0.01単位で入力してください。')).toBeVisible();
       await expect(done).toBeDisabled();
     }
-    await input.fill('8.4');
+    await input.fill('11.65');
     await expect(c.locator('.field-error')).toHaveCount(0);
     await ok(page);
-    expect((await quota(page))[0]).toEqual(GB);
-    expect(await lines(page, 0)).toEqual(['モバイル回線', '残り 8.4GB / 20GB', '1/2 7:50 に入力', '更新まで あと29日16時間（1/31まで）', '1日あたり 約0.28GB', 'ペース：使いすぎ']);
-    expect(await lines(page, 1)).toEqual(['AI', '残り 62%', '1/2 7:50 に入力', '更新まで あと2日5時間（1/4(月) 13:00）', '1日あたり 約28.0%', 'ペース：余裕あり']);
-    const color = (i: number) => cards(page).nth(i).locator('.quota-pace').evaluate(e => getComputedStyle(e).color);
+    expect((await quota(page))[0]).toEqual({ ...GB, used: 11.65 });
+    await cards(page).first().tap();
+    await expect(input).toHaveValue('11.65');
+    await input.fill('11.6');
+    await ok(page);
+    // 入力した日時と、更新までの残り時間は出さない
+    expect(await lines(page, 0)).toEqual(['モバイル回線', '使用 11.60GB / 20GB', '残り 8.40GB', '1日あたり 約0.28GB', 'ペース：使いすぎ']);
+    expect(await lines(page, 1)).toEqual(['AI', '使用 38%', '残り 62%', '1日あたり 約28.0%', 'ペース：余裕あり']);
+    await expect(page.locator('.page .quota')).not.toContainText(/に入力|更新まで|あと/);
+    expect(await ring(page, 0)).toEqual([58, 4.3, '残り 42%', '使用 58%、期間の経過 4%']);
+    expect(await ring(page, 1)).toEqual([38, 68.4, '残り 62%', '使用 38%、期間の経過 68%']);
+    const style = (i: number, sel: string, prop: string) => cards(page).nth(i).locator(sel).evaluate((e, p) => getComputedStyle(e).getPropertyValue(p), prop);
     const css = (name: string) => page.evaluate(n => { const e = document.createElement('i'); e.style.color = `var(${n})`; document.body.append(e); const c = getComputedStyle(e).color; e.remove(); return c; }, name);
-    expect([await color(0), await color(1)]).toEqual([await css('--red'), await css('--s-saturday')]);
-    // %：今の残りが入っている。整数だけ。キャンセルでは変わらない
+    expect([await style(0, '.quota-pace', 'color'), await style(1, '.quota-pace', 'color')]).toEqual([await css('--red'), await css('--s-saturday')]);
+    expect([await style(0, '.used:not(.track)', 'stroke'), await style(0, '.elapsed:not(.track)', 'stroke'), await style(0, '.used.track', 'stroke'), await style(0, '.elapsed.track', 'stroke')])
+      .toEqual([await css('--accent'), await css('--accent-text'), await css('--line'), await css('--line')]);
+    // %：今の使用量が入っている。1単位なら整数だけ。キャンセルでは変わらない
     await cards(page).nth(1).tap();
-    const p = box(page, 'AIの残り');
-    await expect(p.getByLabel('残り', { exact: true })).toHaveValue('62');
-    for (const bad of ['101', '1.5']) { await p.getByLabel('残り', { exact: true }).fill(bad); await expect(p.getByText('0〜100% を、整数で入力してください。')).toBeVisible(); await expect(p.getByRole('button', { name: '決定' })).toBeDisabled(); }
+    const p = box(page, 'AIの使用量'), percent = p.getByLabel('使用量', { exact: true });
+    await expect(percent).toHaveValue('38');
+    await expect(percent).toHaveAttribute('inputmode', 'numeric');
+    for (const bad of ['101', '1.5']) { await percent.fill(bad); await expect(p.getByText('0〜100% を、整数で入力してください。')).toBeVisible(); await expect(p.getByRole('button', { name: '決定' })).toBeDisabled(); }
     await p.getByRole('button', { name: 'キャンセル' }).click();
     expect((await quota(page))[1]).toEqual(AI);
-    // 時間がたつと変わる（1日未満では目安を出さない）
+    // 更新まで1日未満では、残りがそのまま目安になる
     const later = async (s: string) => { await page.clock.setFixedTime(at(s)); await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); };
-    await later('2027-01-04T07:10:00');
-    await expect.poll(() => lines(page, 1)).toEqual(['AI', '残り 62%', '1/2 7:50 に入力', '更新まで あと5時間（1/4(月) 13:00）', 'ペース：余裕あり']);
-    await later('2027-01-04T12:20:00');
-    await expect.poll(async () => (await lines(page, 1))[3]).toBe('更新まで あと40分（1/4(月) 13:00）');
-    // ちょうど更新日時：残りを入力し直すまで案内を出す。自動では戻さない
+    await later('2027-01-04T07:00:00');
+    await expect.poll(() => lines(page, 1)).toEqual(['AI', '使用 38%', '残り 62%', '1日あたり 約62.0%', 'ペース：余裕あり']);
+    expect(await ring(page, 1)).toEqual([38, 96.4, '残り 62%', '使用 38%、期間の経過 96%']);
+    // ちょうど更新日時：使用量を入力し直すまで案内を出す。自動では戻さない
     await later('2027-01-04T13:00:00');
-    await expect.poll(() => lines(page, 1)).toEqual(['AI', '更新日を過ぎました。残りを入力してください', '更新まで あと7日（1/11(月) 13:00）']);
+    await expect.poll(() => lines(page, 1)).toEqual(['AI', '更新日を過ぎました。使用量を入力してください']);
+    expect(await ring(page, 1)).toEqual([null, null, '—', '使用 未入力、期間の経過 0%']);
     expect((await quota(page))[1]).toEqual(AI);
-    await cards(page).nth(1).tap();
-    await p.getByLabel('残り', { exact: true }).fill('100');
-    await ok(page);
-    await expect.poll(() => lines(page, 1)).toEqual(['AI', '残り 100%', '1/4 13:00 に入力', '更新まで あと7日（1/11(月) 13:00）', '1日あたり 約14.3%', 'ペース：余裕あり']);
+    for (const [used, want] of [['0', [null, null, '残り 100%', '使用 0%、期間の経過 0%']], ['100', [100, null, '残り 0%', '使用 100%、期間の経過 0%']]] as const) {
+      await cards(page).nth(1).tap();
+      await percent.fill(used);
+      await ok(page);
+      await expect.poll(() => ring(page, 1)).toEqual(want);
+    }
+    expect(await lines(page, 1)).toEqual(['AI', '使用 100%', '残り 0%', '1日あたり 約0.0%', 'ペース：使いすぎ']);
   });
 
-  test('1分ごとに残り時間が自動で変わる', async ({ page }) => {
-    await put(page, [AI]);
-    await page.clock.setFixedTime(at('2027-01-04T12:20:59'));
+  test('「残り」を入れていた前のデータは、使用量に置き換えて表示する', async ({ page }) => {
+    const old = ({ used: _u, step: _s, ...i }: typeof GB | typeof AI, left: number) => ({ ...i, left });
+    await put(page, [old(GB, 8.4), old(AI, 62)]);
+    await tab(page).click();
+    expect((await lines(page, 0)).slice(0, 3)).toEqual(['モバイル回線', '使用 11.60GB / 20GB', '残り 8.40GB']);
+    expect((await lines(page, 1)).slice(0, 3)).toEqual(['AI', '使用 38%', '残り 62%']);
+    await expect.poll(() => quota(page)).toEqual([GB, AI]);
+  });
+
+  test('1分ごとに、1日あたりと期間の経過が自動で変わる', async ({ page }) => {
+    await put(page, [{ ...AI, step: 0.01 }]);
+    await page.clock.setFixedTime(at('2027-01-03T00:59:59'));
     await page.reload();
     await tab(page).click();
-    await expect.poll(async () => (await lines(page, 0))[3]).toBe('更新まで あと40分（1/4(月) 13:00）');
-    await page.clock.setFixedTime(at('2027-01-04T12:21:00'));
-    await expect.poll(async () => (await lines(page, 0))[3]).toBe('更新まで あと39分（1/4(月) 13:00）');
+    const length = () => cards(page).first().locator('.elapsed:not(.track)').evaluate(e => parseFloat(e.getAttribute('stroke-dasharray')!));
+    await expect.poll(length).toBeCloseTo((131 * 60 + 59) / (168 * 60) * 100, 6);
+    await page.clock.setFixedTime(at('2027-01-03T01:00:00'));
+    await expect.poll(length).toBeCloseTo(132 / 168 * 100, 6);
+    expect((await lines(page, 0))[3]).toBe('1日あたり 約41.3%'); // 62 ÷ 1.5
   });
 
   test('項目の編集：追加・変更・削除。全体の量や単位を変えて範囲の外になると未入力に戻る。0件なら案内を出す', async ({ page }) => {
@@ -6930,6 +6968,14 @@ test.describe('残量', () => {
     await expect(add.getByText('名前を入力してください。')).toBeVisible();
     await add.getByLabel('名前').fill('タブレット');
     await add.getByLabel('全体の量').fill('3.5');
+    // 入力の単位：自分で選ぶまでは、GB は 0.1、% は 1
+    const step = (b: Locator) => b.getByRole('radiogroup', { name: '入力の単位' }).getByRole('radio', { checked: true });
+    await expect(add.getByRole('radiogroup', { name: '入力の単位' }).getByRole('radio')).toHaveText(['0.01', '0.1', '1']);
+    await expect(step(add)).toHaveText('0.1');
+    await add.getByRole('radio', { name: '%' }).tap();
+    await expect(step(add)).toHaveText('1');
+    await add.getByRole('radio', { name: 'GB' }).tap();
+    await expect(step(add)).toHaveText('0.1');
     await add.getByRole('checkbox', { name: '月末' }).tap();
     await expect(add.getByText('更新のタイミングを選んでください。')).toBeVisible();
     await add.getByRole('checkbox', { name: '曜日' }).tap();
@@ -6938,18 +6984,20 @@ test.describe('残量', () => {
     await expect.poll(names).toEqual(['モバイル回線　GB・全体 20GB・月末', 'AI　%・毎週月曜 13時', 'タブレット　GB・全体 3.5GB・毎週日曜 0時']);
     // 範囲の中なら残りはそのまま、外なら未入力
     await rows.first().tap();
-    await edit.getByLabel('全体の量').fill('8.4');
+    await expect(step(edit)).toHaveText('0.01');
+    await edit.getByLabel('全体の量').fill('11.6');
+    await edit.getByRole('radio', { name: '1', exact: true }).tap();
     await ok(page);
-    expect((await quota(page))[0]).toEqual({ ...GB, total: 8.4 });
+    expect((await quota(page))[0]).toEqual({ ...GB, total: 11.6, step: 1 }); // 入力の単位を変えても、使用量は残る
     await rows.first().tap();
-    await edit.getByLabel('全体の量').fill('8');
+    await edit.getByLabel('全体の量').fill('11.5');
     await ok(page);
-    expect((await quota(page))[0]).toEqual({ ...GB, total: 8, left: null, at: null });
+    expect((await quota(page))[0]).toEqual({ ...GB, total: 11.5, step: 1, used: null, at: null });
     await rows.nth(1).tap();
     await edit.getByRole('radio', { name: 'GB' }).tap();
-    await edit.getByLabel('全体の量').fill('50');
+    await edit.getByLabel('全体の量').fill('30');
     await ok(page);
-    expect((await quota(page))[1]).toEqual({ ...AI, unit: 'GB', total: 50, left: null, at: null });
+    expect((await quota(page))[1]).toEqual({ ...AI, unit: 'GB', total: 30, used: null, at: null });
     // 削除は確認あり
     for (const left of [2, 1, 0]) {
       await rows.first().tap();
@@ -6977,17 +7025,17 @@ test.describe('残量', () => {
     await expect.poll(() => savedActive(page)).toBe('quota');
     await cards(page).first().tap();
     await page.evaluate(() => { IDBObjectStore.prototype.put = function () { throw new DOMException('いっぱい', 'QuotaExceededError'); }; });
-    await page.locator('dialog[open]').getByLabel('残り', { exact: true }).fill('5');
+    await page.locator('dialog[open]').getByLabel('使用量', { exact: true }).fill('5');
     await page.locator('dialog[open]').getByRole('button', { name: '決定' }).click();
     await expect(page.locator('dialog[open]').getByRole('alert')).toBeVisible();
     await page.locator('dialog[open]').getByRole('button', { name: 'キャンセル' }).click();
-    await expect(cards(page).first()).toContainText('残り 8.4GB / 20GB');
+    await expect(cards(page).first()).toContainText('使用 11.60GB / 20GB');
   });
 
   for (const width of [320, 390, 412]) test(`幅 ${width}px：カード・入力カード・項目の編集が崩れない`, async ({ page }) => {
     await page.setViewportSize({ width, height: 740 });
     const long = 'とても長い名前の項目をここに書いて折り返しを確かめる';
-    await put(page, [GB, AI, { ...GB, id: 'l', name: long, total: 99999.9, left: 99999.9, reset: { type: 'week', dow: 3, hour: 23 } }, { ...AI, id: 'o', at: 1, name: '古い' }]);
+    await put(page, [GB, AI, { ...GB, id: 'l', name: long, total: 99999.9, used: 99999.9, reset: { type: 'week', dow: 3, hour: 23 } }, { ...AI, id: 'o', at: 1, name: '古い' }, { ...GB, id: 's', name: '設定なし', total: null, used: null, at: null }]);
     await tab(page).click();
     const check = async (root: string) => {
       await page.waitForFunction(() => document.getAnimations().length === 0);
@@ -6997,8 +7045,14 @@ test.describe('残量', () => {
     };
     const shot = async (name: string) => { if (process.env.TECHO_SHOT) await page.screenshot({ path: `.cache/shots/${name}-${width}.png` }); };
     await check('.page'); await shot('cards');
+    // 円グラフと文字が重ならない
+    for (const c of await cards(page).all()) {
+      const r = (await c.locator('.quota-ring').boundingBox())!, t = (await c.locator('.quota-text').boundingBox())!;
+      expect([r.width, r.height, t.x - (r.x + r.width) >= 8]).toEqual([72, 72, true]);
+    }
+    if (process.env.TECHO_SHOT) { await cards(page).last().scrollIntoViewIfNeeded(); await shot('cards2'); }
     await cards(page).nth(2).tap();
-    await check('dialog[open]'); await shot('left');
+    await check('dialog[open]'); await shot('used');
     await page.goBack();
     await expect(page.locator('dialog[open]')).toHaveCount(0);
     await menuItem(page, '項目の編集');

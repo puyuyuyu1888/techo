@@ -978,14 +978,20 @@ textarea.text {
 
 /* ---------- 残量タブ。余裕ありは土曜、使いすぎは赤 ---------- */
 .quota { padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
-.quota-card { display: flex; flex-direction: column; align-items: stretch; gap: 4px; width: 100%; padding: 14px 16px; text-align: left; font-size: 15px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
+.quota-card { display: flex; align-items: center; gap: 14px; width: 100%; padding: 14px; text-align: left; font-size: 15px; line-height: 1.5; color: var(--text); }
+.quota-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+/* 円グラフ：内側の輪は使った分、外側の細い輪は期間の過ぎた分 */
+.quota-ring { flex: none; width: 72px; height: 72px; }
+.quota-ring circle { fill: none; }
+.quota-ring .used { stroke: var(--accent); stroke-width: 9; }
+.quota-ring .elapsed { stroke: var(--accent-text); stroke-width: 3; }
+.quota-ring .track { stroke: var(--line); }
+.quota-ring text { fill: var(--text-sub); font-size: 9px; text-anchor: middle; }
+.quota-ring .value { fill: var(--text); font-size: 14px; font-weight: 600; }
 .quota-card:active { background: var(--card-lifted); }
 .quota-name { font-size: 16px; font-weight: 500; }
-.quota-left { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 12px; }
-.quota-amount b { font-size: 24px; font-weight: 600; }
-.quota-amount, .quota-line { font-variant-numeric: tabular-nums; }
-.quota-at { font-size: 12px; color: var(--text-sub); white-space: nowrap; }
-.quota-end { display: inline-block; color: var(--text-sub); font-size: 14px; }
+.quota-line { font-variant-numeric: tabular-nums; }
+.quota-line b { font-size: 18px; font-weight: 600; }
 .quota-guide { font-size: 14px; color: var(--text-sub); }
 .quota-pace { color: var(--s-saturday); }
 .quota-pace.over { color: var(--red); }
